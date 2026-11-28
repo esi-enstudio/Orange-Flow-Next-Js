@@ -21,6 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.documents import (
+    LETTERHEAD_MODES,
     DocumentLetterhead,
     DocumentSignatory,
     DocumentTemplate,
@@ -59,6 +60,7 @@ def serialize_template(template: DocumentTemplate, latest: Optional[dict] = None
         "scope": "global" if template.house_id is None else "house",
         "name": template.name,
         "template_mode": template.template_mode,
+        "letterhead_mode": template.letterhead_mode,
         "description": template.description,
         "is_default": template.is_default,
         "is_active": template.is_active,
@@ -352,6 +354,7 @@ async def create_template(
     house_id: Optional[int],
     name: str,
     template_mode: str,
+    letterhead_mode: str = "house",
     description: Optional[str],
     is_default: bool,
     content_json: dict,
@@ -359,6 +362,7 @@ async def create_template(
     version_notes: Optional[str],
     publish: bool,
     user,
+    registry=None,
 ) -> tuple:
     """Create a template with its first version. Validates the body first."""
     if house_id is None and not is_super_admin_user(user):
@@ -380,17 +384,19 @@ async def create_template(
 
     if template_mode not in ("PREDEFINED", "VISUAL"):
         raise HTTPException(status_code=422, detail={"code": "INVALID_MODE", "message": "Invalid template mode"})
+    letterhead_mode = _validated_letterhead_mode(letterhead_mode)
 
     await _assert_name_free(db, document_type_id=document_type_id, house_id=house_id, name=name)
 
-    ast = _validated_ast(content_json)
-    schema = _validated_schema(variables_schema, ast)
+    ast = _validated_ast(content_json, registry=registry)
+    schema = _validated_schema(variables_schema, ast, registry=registry)
 
     template = DocumentTemplate(
         document_type_id=document_type_id,
         house_id=house_id,
         name=name,
         template_mode=template_mode,
+        letterhead_mode=letterhead_mode,
         description=description,
         is_default=is_default,
         is_active=True,
@@ -438,6 +444,8 @@ async def update_template(
     for field in ("description", "is_default", "is_active"):
         if field in changes and changes[field] is not None:
             setattr(template, field, changes[field])
+    if changes.get("letterhead_mode") is not None:
+        template.letterhead_mode = _validated_letterhead_mode(changes["letterhead_mode"])
     template.updated_by = user.id
     await db.flush()
     return template
@@ -462,11 +470,12 @@ async def add_version(
     variables_schema: dict,
     version_notes: Optional[str],
     publish: bool,
+    registry=None,
 ) -> DocumentTemplateVersion:
     assert_template_writable(template, house_id, user)
 
-    ast = _validated_ast(content_json)
-    schema = _validated_schema(variables_schema, ast)
+    ast = _validated_ast(content_json, registry=registry)
+    schema = _validated_schema(variables_schema, ast, registry=registry)
 
     await db.execute(
         select(DocumentTemplate.id)
@@ -532,6 +541,7 @@ async def duplicate_template(
         house_id=house_id,
         name=name,
         template_mode=template.template_mode,
+        letterhead_mode=template.letterhead_mode,
         description=template.description,
         is_default=False,
         content_json=source_version.content_json,
@@ -542,9 +552,22 @@ async def duplicate_template(
     )
 
 
-def _validated_ast(content_json) -> dict:
+def _validated_letterhead_mode(value) -> str:
+    if value not in LETTERHEAD_MODES:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "INVALID_LETTERHEAD_MODE",
+                "message": "Invalid letterhead mode",
+                "fields": {"letterhead_mode": "Must be one of: " + ", ".join(LETTERHEAD_MODES)},
+            },
+        )
+    return value
+
+
+def _validated_ast(content_json, registry=None) -> dict:
     try:
-        return document_ast.validate_ast(content_json)
+        return document_ast.validate_ast(content_json, registry=registry)
     except document_ast.AstError as exc:
         raise HTTPException(
             status_code=422,
@@ -552,9 +575,11 @@ def _validated_ast(content_json) -> dict:
         ) from exc
 
 
-def _validated_schema(variables_schema, ast: dict) -> dict:
+def _validated_schema(variables_schema, ast: dict, registry=None) -> dict:
     try:
-        return document_ast.validate_variables_schema(variables_schema, ast)
+        return document_ast.validate_variables_schema(
+            variables_schema, ast, registry=registry
+        )
     except document_ast.AstError as exc:
         raise HTTPException(
             status_code=422,

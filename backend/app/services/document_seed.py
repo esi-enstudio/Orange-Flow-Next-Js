@@ -15,6 +15,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.documents import (
+    DocumentField,
     DocumentTemplate,
     DocumentTemplateVersion,
     DocumentType,
@@ -190,6 +191,57 @@ def resignation_template_payload() -> tuple:
     return ast, schema
 
 
+async def seed_field_registry(db: AsyncSession) -> None:
+    """Insert one global built-in row per static AST variable.
+
+    Idempotent: a global key that already exists is left untouched, including
+    when a user has deactivated or otherwise edited it. Soft-deleted keys are
+    also kept so a deleted built-in is never silently resurrected.
+    """
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 7_312_604_119})
+
+    existing_keys = {
+        row[0]
+        for row in (
+            await db.execute(
+                select(DocumentField.key).where(DocumentField.house_id.is_(None))
+            )
+        ).all()
+    }
+
+    created = 0
+    for key, spec in document_ast.VARIABLES.items():
+        if key in existing_keys:
+            continue
+        field_type = spec.get("type") or "text"
+        db.add(
+            DocumentField(
+                house_id=None,
+                key=key,
+                label=spec.get("label") or key,
+                label_bn=spec.get("label_bn"),
+                source=spec.get("source"),
+                field_type=field_type,
+                data_type=field_type,
+                options_json=list(spec.get("options") or []),
+                default_value=spec.get("default"),
+                is_readonly=bool(spec.get("readonly", False)),
+                is_required=bool(spec.get("required", False)),
+                is_active=True,
+                is_built_in=True,
+            )
+        )
+        created += 1
+
+    # The caller owns the transaction: `seed_documents_module()` commits once
+    # after all module seed steps. A bare flush keeps the new rows visible to
+    # direct callers in the same session without splitting that transaction.
+    await db.flush()
+    if created:
+        logger.info("Document field registry seed: %s built-in field(s) created", created)
+
+
 async def _ensure_global_template(
     db: AsyncSession,
     *,
@@ -265,11 +317,16 @@ async def seed_documents_module(db: AsyncSession) -> dict:
     if db.get_bind().dialect.name == "postgresql":
         await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 7_312_604_119})
 
+    # A house override may reuse a global code, so seeding is driven by the
+    # global scope only - a house row must never suppress a global default.
     existing_codes = {
         row[0]
         for row in (
             await db.execute(
-                select(DocumentType.code).where(DocumentType.is_deleted.is_(False))
+                select(DocumentType.code).where(
+                    DocumentType.is_deleted.is_(False),
+                    DocumentType.house_id.is_(None),
+                )
             )
         ).all()
     }
@@ -298,7 +355,9 @@ async def seed_documents_module(db: AsyncSession) -> dict:
         document_type = (
             await db.execute(
                 select(DocumentType).where(
-                    DocumentType.code == code, DocumentType.is_deleted.is_(False)
+                    DocumentType.code == code,
+                    DocumentType.house_id.is_(None),
+                    DocumentType.is_deleted.is_(False),
                 )
             )
         ).scalar_one_or_none()
@@ -315,6 +374,7 @@ async def seed_documents_module(db: AsyncSession) -> dict:
             created=created,
         )
 
+    await seed_field_registry(db)
     await db.commit()
 
     if any(created.values()):

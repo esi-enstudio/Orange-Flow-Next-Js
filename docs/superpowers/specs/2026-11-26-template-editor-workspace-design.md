@@ -84,7 +84,7 @@ Rules:
 |---|---|
 | `source_kind` | `dynamic` or `manual`; required for an image block |
 | dynamic `source` | must be in `IMAGE_SOURCES`; `asset_id` must be null |
-| manual `asset_id` | positive int; `source` must be null; asset must belong to the rendered template |
+| manual `asset_id` | null while unassigned in the editor, otherwise a positive int; `source` must be null; a present asset must belong to the rendered template |
 | `align` | existing `ALIGNMENTS`, default `center` |
 | `max_width_mm` / `max_height_mm` | clamped 20–190 / 20–260 |
 | `required` / `fallback_text` | bool default `true`; plain text ≤ 200 chars, escaped at render |

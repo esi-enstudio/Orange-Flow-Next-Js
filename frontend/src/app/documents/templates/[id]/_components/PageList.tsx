@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useLanguage } from "@/i18n/useLanguage";
 import {
   AST_V2,
+  MAX_BLOCKS,
   makeBlock,
   makeBlockId,
   splitPages,
@@ -26,7 +27,7 @@ interface PageListProps {
  */
 function normalizePages(pages: AstBlock[][]): AstBlock[][] {
   const stripped = pages.map((page) => page.filter((block) => block.type !== "page_break"));
-  if (stripped.length === 0) return [[]];
+  if (stripped.length === 0) return [];
   return stripped.map((page, index) => index < stripped.length - 1
     ? [...page, { id: makeBlockId(), type: "page_break" }]
     : page);
@@ -38,16 +39,20 @@ export default function PageList({
   const { t } = useLanguage();
   const pages = splitPages(blocks);
   const disabled = !editable || saving;
+  const baseBlocks = [...blocks];
+  while (baseBlocks.length > 0 && baseBlocks[baseBlocks.length - 1].type === "page_break") baseBlocks.pop();
+  const addingFirstPage = baseBlocks.length === 0;
+  const addPageBlocked = baseBlocks.length + (addingFirstPage ? 1 : 2) > MAX_BLOCKS;
 
   const addPage = () => {
-    if (disabled) return;
-    const base = [...blocks];
-    while (base.length > 0 && base[base.length - 1].type === "page_break") base.pop();
-    const newPageIndex = splitPages(base).length;
+    if (disabled || addPageBlocked) return;
+    const newPageIndex = addingFirstPage ? 0 : splitPages(baseBlocks).length;
     onAstChange((current) => ({
       ...current,
       schema_version: AST_V2,
-      blocks: [...base, makeBlock("page_break"), makeBlock("image")],
+      blocks: addingFirstPage
+        ? [makeBlock("image")]
+        : [...baseBlocks, makeBlock("page_break"), makeBlock("image")],
     }));
     onSelectPage(newPageIndex);
   };
@@ -81,13 +86,19 @@ export default function PageList({
         <button
           type="button"
           onClick={addPage}
-          disabled={disabled}
-          className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg border border-primary-200 bg-primary-50 px-3 text-xs font-semibold text-primary-700 hover:bg-primary-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-primary-900 dark:bg-primary-950/40 dark:text-primary-200"
+          disabled={disabled || addPageBlocked}
+          title={addPageBlocked ? t("document_template_editor.validation.block_limit") : undefined}
+          className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg border border-primary-200 bg-primary-50 px-3 text-xs font-semibold text-primary-700 hover:bg-primary-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-primary-700 dark:bg-primary-900/30 dark:text-primary-200 dark:hover:bg-primary-900/60"
         >
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           {t("document_template_editor.add_page")}
         </button>
       </div>
+      {pages.length === 0 ? (
+        <p className="rounded-xl bg-gray-50 p-3 text-xs text-gray-500 dark:bg-slate-950 dark:text-gray-400">
+          {t("document_template_editor.no_pages_hint")}
+        </p>
+      ) : (
       <ul className="space-y-1.5">
         {pages.map((page, index) => {
           const isSelected = selectedPage === index;
@@ -97,7 +108,7 @@ export default function PageList({
               key={`page-${index}`}
               className={`flex items-center gap-1 rounded-xl border p-1.5 ${
                 isSelected
-                  ? "border-primary-400 bg-primary-50/70 dark:bg-primary-950/20"
+                  ? "border-primary-400 bg-primary-50/70 dark:border-primary-600 dark:bg-primary-900/30"
                   : "border-gray-200 dark:border-slate-700"
               }`}
             >
@@ -142,7 +153,7 @@ export default function PageList({
                 title={t("document_template_editor.remove_page")}
                 disabled={disabled || pages.length === 1}
                 onClick={() => removePage(index)}
-                className="min-h-11 min-w-11 cursor-pointer rounded-lg text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-red-950/30"
+                className="min-h-11 min-w-11 cursor-pointer rounded-lg text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40 dark:text-red-400 dark:hover:bg-red-500/10"
               >
                 <Trash2 className="mx-auto h-4 w-4" aria-hidden="true" />
               </button>
@@ -150,6 +161,7 @@ export default function PageList({
           );
         })}
       </ul>
+      )}
     </section>
   );
 }

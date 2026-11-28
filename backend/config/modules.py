@@ -233,6 +233,7 @@ MODULE_LEAF_ROUTES: dict = {
         "/documents",
         "/documents/create",
         "/documents/templates",
+        "/documents/types",
         "/documents/letterheads",
         "/documents/signatories",
     ),
@@ -377,6 +378,7 @@ LEAF_TO_API_PREFIXES: dict = {
         "/api/v1/documents/types",
         "/api/v1/documents/variables",
     ),
+    "/documents/types": ("/api/v1/documents/types",),
     "/documents/letterheads": ("/api/v1/documents/letterheads",),
     "/documents/signatories": ("/api/v1/documents/signatories",),
     "/documents/create": (

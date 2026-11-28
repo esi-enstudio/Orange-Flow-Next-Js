@@ -1,8 +1,9 @@
 """Document Automation models (templates, letterheads, generated documents).
 
-Eight tables cover the whole flow:
+Nine tables cover the whole flow:
 
 ``document_types``             what kind of paper this is (NOC, RELEASE, ...)
+``document_fields``            dynamic field / image-source registry
 ``document_templates``         template metadata, global (house_id NULL) or house-scoped
 ``document_template_versions`` immutable AST + variable schema, append-only
 ``document_letterheads``       organisation branding, global or house-scoped
@@ -43,6 +44,7 @@ from app.models.base import Base
 from app.utils.timezone import now_naive
 
 TEMPLATE_MODES = ("PREDEFINED", "VISUAL")
+LETTERHEAD_MODES = ("none", "global", "house")
 DOCUMENT_STATUSES = ("DRAFT", "GENERATED", "VOID")
 
 
@@ -52,7 +54,12 @@ class DocumentType(Base):
     __tablename__ = "document_types"
 
     id = Column(Integer, primary_key=True)
-    code = Column(String(50), nullable=False, unique=True, comment="Stable code, e.g. NOC")
+    # Scoped uniqueness is enforced by the partial indexes created in
+    # `_migrate_document_type_scope()`: a house override reuses its global
+    # type's code, so a single global UNIQUE constraint cannot apply here.
+    code = Column(String(50), nullable=False, comment="Stable code, e.g. NOC")
+    house_id = Column(Integer, ForeignKey("houses.id"), nullable=True, index=True)
+    base_type_id = Column(Integer, ForeignKey("document_types.id"), nullable=True, index=True)
     name = Column(String(150), nullable=False)
     name_bn = Column(String(150), nullable=True)
     number_prefix = Column(String(20), nullable=False, default="DOC", comment="Used in NOC-2026-0001")
@@ -64,6 +71,60 @@ class DocumentType(Base):
     is_deleted = Column(Boolean, nullable=False, default=False, index=True)
     deleted_at = Column(DateTime, nullable=True)
     deleted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+
+class DocumentField(Base):
+    """A dynamic field / image source in the document generation registry.
+
+    ``house_id IS NULL`` marks a global built-in; a row with a house id overrides
+    the global field with the same ``key``. Scoped uniqueness is enforced by the
+    partial indexes created in `_migrate_document_fields()` (PostgreSQL treats
+    NULL house ids as distinct, so a plain unique constraint cannot cover the
+    global scope) and by service validation for every dialect.
+    """
+
+    __tablename__ = "document_fields"
+
+    id = Column(Integer, primary_key=True)
+    # No standalone index: ix_document_fields_scope (house_id, is_active) is
+    # the leading-column index for every house-scoped lookup on this table.
+    house_id = Column(Integer, ForeignKey("houses.id"), nullable=True)
+    key = Column(String(100), nullable=False, comment="Stable registry key")
+    label = Column(String(200), nullable=False)
+    label_bn = Column(String(200), nullable=True)
+    source = Column(
+        String(200), nullable=True, comment="Dotted resolver path; NULL means user input"
+    )
+    # The API exposes this as `type`; the ORM/DB column is `field_type` per the
+    # approved design's column list.
+    field_type = Column(
+        String(20),
+        nullable=False,
+        default="text",
+        comment="Form widget: text/textarea/date/number/select/image",
+    )
+    data_type = Column(
+        String(20),
+        nullable=False,
+        default="text",
+        comment="Value category; image sources use 'image'",
+    )
+    options_json = Column(JSONB, nullable=False, default=list)
+    default_value = Column(String(500), nullable=True)
+    is_readonly = Column(Boolean, nullable=False, default=False)
+    is_required = Column(Boolean, nullable=False, default=False)
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
+    is_built_in = Column(Boolean, nullable=False, default=False)
+
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    updated_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=now_naive)
+    updated_at = Column(DateTime, default=now_naive, onupdate=now_naive)
+    is_deleted = Column(Boolean, nullable=False, default=False, index=True)
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+    __table_args__ = (Index("ix_document_fields_scope", "house_id", "is_active"),)
 
 
 class DocumentTemplate(Base):
@@ -78,6 +139,9 @@ class DocumentTemplate(Base):
     house_id = Column(Integer, ForeignKey("houses.id"), nullable=True, index=True)
     name = Column(String(200), nullable=False)
     template_mode = Column(String(20), nullable=False, default="PREDEFINED")
+    # Generation branding mode. ``house`` preserves the legacy house-image-first
+    # behaviour; the boot migration backfills old rows to the same value.
+    letterhead_mode = Column(String(16), nullable=False, default="house")
     description = Column(Text, nullable=True)
     is_default = Column(Boolean, nullable=False, default=False)
     is_active = Column(Boolean, nullable=False, default=True, index=True)

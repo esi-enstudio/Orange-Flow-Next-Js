@@ -59,9 +59,21 @@ def test_unknown_dynamic_source_is_rejected():
         )
 
 
-def test_manual_block_without_asset_id_is_rejected():
+def test_manual_block_without_asset_id_is_a_valid_unassigned_draft():
+    result = document_ast.validate_ast(
+        _ast([{"type": "image", "source_kind": "manual"}])
+    )
+    block = result["blocks"][0]
+    assert block["source_kind"] == "manual"
+    assert block["source"] is None
+    assert block["asset_id"] is None
+
+
+def test_manual_block_with_zero_asset_id_is_still_rejected():
     with pytest.raises(AstError, match="asset_id"):
-        document_ast.validate_ast(_ast([{"type": "image", "source_kind": "manual"}]))
+        document_ast.validate_ast(
+            _ast([{"type": "image", "source_kind": "manual", "asset_id": 0}])
+        )
 
 
 def test_dynamic_block_with_asset_id_is_rejected():

@@ -17,13 +17,18 @@ import { useLanguage } from "@/i18n/useLanguage";
 import apiClient from "@/lib/api";
 import { getDocumentErrorMessage } from "@/lib/documents";
 import TemplateDeleteButton from "../_components/TemplateDeleteButton";
-import OptionsPanel from "./_components/OptionsPanel";
+import OptionsPanel, {
+  type DocumentFieldEntry,
+  type EditorTemplate,
+  type FieldErrors,
+  type RegistryPayload,
+  type TemplateMetadataPatch,
+} from "./_components/OptionsPanel";
 import {
   EMPTY_AST,
   splitPages,
   type DocumentAst,
   type TemplateAsset,
-  type TemplateInfo,
   type TemplateVersion,
   type VariableField,
   type VariableOption,
@@ -45,6 +50,62 @@ function parseTemplateId(value: string | string[] | undefined): number | null {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
+function getDocumentErrorCode(error: unknown): string {
+  if (typeof error !== "object" || error === null || !("response" in error)) return "";
+  const response = (error as { response?: unknown }).response;
+  if (typeof response !== "object" || response === null || !("data" in response)) return "";
+  const data = (response as { data?: unknown }).data;
+  if (typeof data !== "object" || data === null) return "";
+  const record = data as Record<string, unknown>;
+  if (typeof record.error_code === "string") return record.error_code;
+  if (typeof record.detail === "object" && record.detail !== null) {
+    const detail = record.detail as Record<string, unknown>;
+    if (typeof detail.code === "string") return detail.code;
+  }
+  return "";
+}
+
+function getErrorFieldKeys(error: unknown): string[] {
+  if (typeof error !== "object" || error === null || !("response" in error)) return [];
+  const response = (error as { response?: unknown }).response;
+  if (typeof response !== "object" || response === null || !("data" in response)) return [];
+  const data = (response as { data?: unknown }).data;
+  if (typeof data !== "object" || data === null) return [];
+  const record = data as Record<string, unknown>;
+  const fields = record._fieldErrors
+    ?? (typeof record.detail === "object" && record.detail !== null
+      ? (record.detail as Record<string, unknown>).fields
+      : undefined);
+
+  if (Array.isArray(fields)) {
+    const keys = fields.map((item: unknown) => {
+      if (typeof item === "string") return item;
+      if (typeof item !== "object" || item === null) return "";
+      const loc = (item as Record<string, unknown>).loc;
+      if (!Array.isArray(loc)) return "";
+      const parts = loc.filter((part) => part !== "body" && part !== "query");
+      return String(parts[parts.length - 1] ?? "");
+    });
+    return [...new Set(keys.filter(Boolean))];
+  }
+  if (fields && typeof fields === "object") return Object.keys(fields);
+  return [];
+}
+
+function translateDocumentMutationError(
+  error: unknown,
+  t: (path: string) => string,
+  fallbackPath: string,
+): string {
+  const code = getDocumentErrorCode(error);
+  if (code) {
+    const key = `document_template_editor.errors.${code}`;
+    const translated = t(key);
+    if (translated !== key) return translated;
+  }
+  return t(`document_template_editor.${fallbackPath}`);
+}
+
 export default function DocumentTemplateEditorPage() {
   const { t } = useLanguage();
   const { hasPermission, loading: authLoading, selectedHouse, user } = useAuth();
@@ -58,6 +119,9 @@ export default function DocumentTemplateEditorPage() {
   );
   const canView = hasPermission("documents.templates.view");
   const canManage = hasPermission("documents.templates.manage");
+  const canViewFields = hasPermission("documents.fields.view")
+    || hasPermission("documents.fields.manage");
+  const canManageFields = hasPermission("documents.fields.manage");
   const isSuperAdmin = Boolean(user?.roles?.some((role) => {
     const roleName = role.name.toLowerCase();
     return roleName === "super admin" || roleName === "super_admin";
@@ -68,17 +132,24 @@ export default function DocumentTemplateEditorPage() {
     return result;
   }, [selectedHouseId]);
 
-  const [template, setTemplate] = useState<TemplateInfo | null>(null);
+  const [template, setTemplate] = useState<EditorTemplate | null>(null);
   const [ast, setAst] = useState<DocumentAst>(EMPTY_AST);
   const [fields, setFields] = useState<VariableField[]>([]);
   const [variables, setVariables] = useState<VariableOption[]>([]);
-  const [versions, setVersions] = useState<TemplateVersion[]>([]);
   const [assets, setAssets] = useState<TemplateAsset[]>([]);
-  const [sourceVersion, setSourceVersion] = useState<number | null>(null);
   const [selectedPage, setSelectedPage] = useState(0);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const [versionNotes, setVersionNotes] = useState("");
-  const [previewValues] = useState<Record<string, string>>({});
+  const [previewValues, setPreviewValues] = useState<Record<string, string>>({});
+  const [versions, setVersions] = useState<TemplateVersion[]>([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [versionsError, setVersionsError] = useState("");
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
+  const [registry, setRegistry] = useState<DocumentFieldEntry[]>([]);
+  const [registryLoading, setRegistryLoading] = useState(false);
+  const [registryError, setRegistryError] = useState("");
+  const [registryErrors, setRegistryErrors] = useState<FieldErrors>({});
+  const [templateErrors, setTemplateErrors] = useState<FieldErrors>({});
   const [liveHtml, setLiveHtml] = useState("");
   const [savedHtml, setSavedHtml] = useState("");
   const [previewMode, setPreviewMode] = useState<"live" | "saved">("live");
@@ -96,14 +167,6 @@ export default function DocumentTemplateEditorPage() {
   const [successMessage, setSuccessMessage] = useState("");
   const previewRequest = useRef(0);
 
-  const loadVersions = useCallback(async () => {
-    if (!templateId) return [] as TemplateVersion[];
-    const response = await apiClient.get(`v1/documents/templates/${templateId}/versions`, { headers });
-    const rows = response.data.data as TemplateVersion[];
-    setVersions(rows);
-    return rows;
-  }, [headers, templateId]);
-
   const loadAssets = useCallback(async () => {
     if (!templateId) return;
     try {
@@ -114,6 +177,55 @@ export default function DocumentTemplateEditorPage() {
     }
   }, [headers, templateId]);
 
+  const loadVersions = useCallback(async () => {
+    if (!templateId) {
+      setVersions([]);
+      return;
+    }
+    setVersionsLoading(true);
+    setVersionsError("");
+    try {
+      const response = await apiClient.get(
+        `v1/documents/templates/${templateId}/versions`,
+        { headers },
+      );
+      const rows = (response.data.data as TemplateVersion[]) ?? [];
+      setVersions(rows);
+      setSelectedVersion((current) => current ?? rows[0]?.version_number ?? null);
+    } catch {
+      setVersions([]);
+      setVersionsError(t("document_template_editor.versions_error"));
+    } finally {
+      setVersionsLoading(false);
+    }
+  }, [headers, t, templateId]);
+
+  const loadRegistry = useCallback(async () => {
+    if (!canViewFields) {
+      setRegistry([]);
+      return;
+    }
+    setRegistryLoading(true);
+    setRegistryError("");
+    try {
+      const response = await apiClient.get("v1/documents/fields", {
+        params: { page: 1, per_page: 100 },
+        headers,
+      });
+      setRegistry((response.data.data as DocumentFieldEntry[]) ?? []);
+    } catch {
+      setRegistry([]);
+      setRegistryError(t("document_template_editor.field_registry_error"));
+    } finally {
+      setRegistryLoading(false);
+    }
+  }, [canViewFields, headers, t]);
+
+  const loadVariables = useCallback(async () => {
+    const response = await apiClient.get("v1/documents/variables", { headers });
+    setVariables((response.data.data as VariableOption[]) ?? []);
+  }, [headers]);
+
   const loadTemplate = useCallback(async () => {
     if (!templateId) {
       setLoading(false);
@@ -122,15 +234,21 @@ export default function DocumentTemplateEditorPage() {
     }
     setLoading(true);
     setErrorMessage("");
+    setSelectedVersion(null);
+    setVersions([]);
+    setRegistry([]);
+    setRegistryErrors({});
+    setTemplateErrors({});
     try {
-      const [templateResponse, variablesResponse] = await Promise.all([
+      const [templateResponse] = await Promise.all([
         apiClient.get(`v1/documents/templates/${templateId}`, { headers }),
-        apiClient.get("v1/documents/variables"),
+        loadVariables(),
       ]);
-      const loaded = templateResponse.data.data as TemplateInfo;
+      const loaded = templateResponse.data.data as EditorTemplate;
       setTemplate(loaded);
-      setVariables(variablesResponse.data.data);
-      await Promise.all([loadVersions(), loadAssets()]);
+      void loadVersions();
+      void loadRegistry();
+      await loadAssets();
       const latestVersion = loaded.latest_version?.version_number;
       if (latestVersion) {
         const versionResponse = await apiClient.get(
@@ -140,12 +258,10 @@ export default function DocumentTemplateEditorPage() {
         const version = versionResponse.data.data;
         setAst(version.content_json);
         setFields(version.variables_schema?.fields || []);
-        setSourceVersion(latestVersion);
         setSelectedBlockId(version.content_json.blocks[0]?.id || null);
       } else {
         setAst(loaded.content_json || EMPTY_AST);
         setFields([]);
-        setSourceVersion(null);
         setSelectedBlockId(loaded.content_json?.blocks?.[0]?.id || null);
       }
       setSelectedPage(0);
@@ -154,7 +270,7 @@ export default function DocumentTemplateEditorPage() {
     } finally {
       setLoading(false);
     }
-  }, [headers, loadAssets, loadVersions, t, templateId]);
+  }, [headers, loadAssets, loadRegistry, loadVariables, loadVersions, t, templateId]);
 
   useEffect(() => {
     if (authLoading || !canView) return;
@@ -163,7 +279,7 @@ export default function DocumentTemplateEditorPage() {
 
   // Live unsaved preview: never writes a version or an audit row.
   useEffect(() => {
-    if (!template || loading || !templateId) return;
+    if (!template || loading || !templateId || splitPages(ast.blocks).length === 0) return;
     const requestId = ++previewRequest.current;
     const timer = window.setTimeout(() => {
       apiClient.post("v1/documents/render/preview-ast", {
@@ -172,6 +288,7 @@ export default function DocumentTemplateEditorPage() {
         variables_schema: { fields },
         employee_id: selectedEmployeeId,
         document_data: previewValues,
+        include_letterhead: false,
       }, { headers })
         .then((response) => {
           if (requestId !== previewRequest.current) return;
@@ -182,7 +299,7 @@ export default function DocumentTemplateEditorPage() {
         })
         .catch((error: unknown) => {
           if (requestId !== previewRequest.current) return;
-          setLiveError(getDocumentErrorMessage(error, t("document_template_editor.preview_error")));
+          setLiveError(translateDocumentMutationError(error, t, "preview_error"));
         });
     }, 350);
     return () => window.clearTimeout(timer);
@@ -210,6 +327,7 @@ export default function DocumentTemplateEditorPage() {
   const globalReadOnly = template?.scope === "global" && !isSuperAdmin;
   const editable = canManage && !globalReadOnly;
   const pages = splitPages(ast.blocks);
+  const hasPages = pages.length > 0;
   const pageCount = Math.max(1, pages.length);
   const currentPage = Math.min(selectedPage + 1, pageCount);
   const selectedAudience = ast.audience ?? "all";
@@ -223,40 +341,163 @@ export default function DocumentTemplateEditorPage() {
       sublabel: [employee.dms_code, employee.itop_number].filter(Boolean).join(" · "),
     }));
 
+  const translateMutationError = (error: unknown, fallbackKey: string) =>
+    translateDocumentMutationError(error, t, fallbackKey);
+
+  const mapFieldErrors = (error: unknown, kind: "field" | "template"): FieldErrors => {
+    const code = getDocumentErrorCode(error);
+    const mapped: FieldErrors = {};
+    getErrorFieldKeys(error).forEach((key) => {
+      let messageKey: string;
+      if (kind === "field") {
+        if (key === "key") {
+          messageKey = code === "FIELD_KEY_TAKEN" ? "errors.FIELD_KEY_TAKEN" : "field_key_invalid";
+        } else if (key === "label") {
+          messageKey = "field_label_required";
+        } else if (key === "label_bn") {
+          messageKey = "field_label_bn_too_long";
+        } else if (key === "type" || key === "data_type") {
+          messageKey = "field_type_invalid";
+        } else if (key === "source") {
+          messageKey = "field_source_invalid";
+        } else if (key === "options") {
+          messageKey = "field_options_invalid";
+        } else if (key === "default_value") {
+          messageKey = "field_default_too_long";
+        } else if (key === "scope") {
+          messageKey = "field_scope_invalid";
+        } else {
+          messageKey = "errors.VALIDATION_ERROR";
+        }
+      } else if (key === "name") {
+        messageKey = code === "TEMPLATE_NAME_TAKEN" ? "errors.TEMPLATE_NAME_TAKEN" : "metadata_name_required";
+      } else if (key === "description") {
+        messageKey = "metadata_description_too_long";
+      } else if (key === "letterhead_mode") {
+        messageKey = code === "INVALID_LETTERHEAD_MODE"
+          ? "errors.INVALID_LETTERHEAD_MODE"
+          : "errors.VALIDATION_ERROR";
+      } else {
+        messageKey = "errors.VALIDATION_ERROR";
+      }
+      mapped[key] = t(`document_template_editor.${messageKey}`);
+    });
+    return mapped;
+  };
+
+  const registryRequestHeaders = (entry: DocumentFieldEntry | null) =>
+    entry?.house_id === null ? {} : headers;
+
+  const saveRegistryField = async (
+    payload: RegistryPayload,
+    fieldId: number | null,
+  ): Promise<boolean> => {
+    if (!canManageFields || !editable) return false;
+    const entry = fieldId === null ? null : registry.find((item) => item.id === fieldId) ?? null;
+    if (entry && entry.house_id === null && !isSuperAdmin) {
+      setRegistryErrors({ form: t("document_template_editor.errors.FIELD_FORBIDDEN") });
+      return false;
+    }
+    if ((!entry || entry.house_id !== null) && !selectedHouseId) {
+      setRegistryErrors({ form: t("document_template_editor.errors.HOUSE_CONTEXT_REQUIRED") });
+      return false;
+    }
+    setRegistryErrors({});
+    setSuccessMessage("");
+    try {
+      const body = { ...payload, scope: entry?.house_id === null ? "global" : "house" };
+      const requestHeaders = registryRequestHeaders(entry);
+      if (entry) {
+        await apiClient.patch(`v1/documents/fields/${fieldId}`, body, { headers: requestHeaders });
+      } else {
+        await apiClient.post("v1/documents/fields", body, { headers: requestHeaders });
+      }
+      setSuccessMessage(t("document_template_editor.field_saved"));
+      // Refresh is best-effort: the mutation is already committed, so a
+      // transient refetch failure must not turn it into SAVE_FAILED.
+      try {
+        await loadRegistry();
+        await loadVariables();
+      } catch {
+        // Keep the success result; the next load will pick up the saved data.
+      }
+      return true;
+    } catch (error: unknown) {
+      setRegistryErrors({
+        ...mapFieldErrors(error, "field"),
+        form: translateMutationError(error, "errors.SAVE_FAILED"),
+      });
+      return false;
+    }
+  };
+
+  const deleteRegistryField = async (entry: DocumentFieldEntry): Promise<boolean> => {
+    if (!canManageFields || !editable || entry.id === null) return false;
+    if (entry.house_id === null && !isSuperAdmin) {
+      setRegistryErrors({ form: t("document_template_editor.errors.FIELD_FORBIDDEN") });
+      return false;
+    }
+    if (entry.house_id !== null && !selectedHouseId) {
+      setRegistryErrors({ form: t("document_template_editor.errors.HOUSE_CONTEXT_REQUIRED") });
+      return false;
+    }
+    setRegistryErrors({});
+    setSuccessMessage("");
+    try {
+      await apiClient.delete(`v1/documents/fields/${entry.id}`, {
+        headers: registryRequestHeaders(entry),
+      });
+      setSuccessMessage(t("document_template_editor.field_deleted"));
+      // Refresh is best-effort: the mutation is already committed, so a
+      // transient refetch failure must not turn it into SAVE_FAILED.
+      try {
+        await loadRegistry();
+        await loadVariables();
+      } catch {
+        // Keep the success result; the next load will pick up the saved data.
+      }
+      return true;
+    } catch (error: unknown) {
+      setRegistryErrors({ form: translateMutationError(error, "errors.SAVE_FAILED") });
+      return false;
+    }
+  };
+
+  const updateTemplateMetadata = async (patch: TemplateMetadataPatch): Promise<boolean> => {
+    if (!templateId || !editable || !canManage) return false;
+    setTemplateErrors({});
+    setSuccessMessage("");
+    try {
+      const response = await apiClient.patch(`v1/documents/templates/${templateId}`, patch, {
+        headers: template?.scope === "global" ? {} : headers,
+      });
+      const updated = response.data.data as EditorTemplate;
+      setTemplate((current) => current ? { ...current, ...updated } : updated);
+      setSuccessMessage(t("document_template_editor.metadata_saved"));
+      return true;
+    } catch (error: unknown) {
+      setTemplateErrors({
+        ...mapFieldErrors(error, "template"),
+        form: translateMutationError(error, "errors.SAVE_FAILED"),
+      });
+      return false;
+    }
+  };
+
   const loadSavedPreview = async (versionNumber: number) => {
-    if (!templateId) return;
+    if (!templateId || splitPages(ast.blocks).length === 0) return;
     setSavedError("");
     try {
       const response = await apiClient.post("v1/documents/render/preview", {
         template_id: templateId,
         version_number: versionNumber,
         document_data: previewValues,
+        include_letterhead: false,
       }, { headers });
       setSavedHtml(response.data.data.html || "");
       setPreviewMode("saved");
     } catch (error: unknown) {
       setSavedError(getDocumentErrorMessage(error, t("document_template_editor.preview_error")));
-    }
-  };
-
-  const loadSavedVersion = async (versionNumber: number) => {
-    if (!templateId) return;
-    setErrorMessage("");
-    setSuccessMessage("");
-    try {
-      const response = await apiClient.get(
-        `v1/documents/templates/${templateId}/versions/${versionNumber}`,
-        { headers },
-      );
-      const version = response.data.data;
-      setAst(version.content_json);
-      setFields(version.variables_schema?.fields || []);
-      setSourceVersion(versionNumber);
-      setSelectedBlockId(version.content_json.blocks[0]?.id || null);
-      setSelectedPage(0);
-      await loadSavedPreview(versionNumber);
-    } catch (error: unknown) {
-      setErrorMessage(getDocumentErrorMessage(error, t("document_template_editor.load_error")));
     }
   };
 
@@ -278,37 +519,17 @@ export default function DocumentTemplateEditorPage() {
         { headers },
       );
       const saved = response.data.data as TemplateVersion;
-      setSourceVersion(saved.version_number);
+      setSelectedVersion(saved.version_number);
+      void loadVersions();
       setVersionNotes("");
-      await loadVersions();
       setSuccessMessage(publish
         ? t("document_template_editor.published_success")
         : t("document_template_editor.saved"));
       await loadSavedPreview(saved.version_number);
     } catch (error: unknown) {
-      setErrorMessage(getDocumentErrorMessage(error, t(
-        publish ? "document_template_editor.publish_error" : "document_template_editor.save_error",
-      )));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const publishVersion = async (versionNumber: number) => {
-    if (!templateId || !editable) return;
-    setSaving(true);
-    setErrorMessage("");
-    setSuccessMessage("");
-    try {
-      await apiClient.post(
-        `v1/documents/templates/${templateId}/versions/${versionNumber}/publish`,
-        {},
-        { headers },
-      );
-      await loadVersions();
-      setSuccessMessage(t("document_template_editor.published_success"));
-    } catch (error: unknown) {
-      setErrorMessage(getDocumentErrorMessage(error, t("document_template_editor.publish_error")));
+      setErrorMessage(translateMutationError(
+        error, publish ? "publish_error" : "save_error",
+      ));
     } finally {
       setSaving(false);
     }
@@ -356,8 +577,8 @@ export default function DocumentTemplateEditorPage() {
     setSelectedBlockId(firstEditable?.id ?? null);
   };
 
-  const previewHtml = previewMode === "live" ? liveHtml : savedHtml;
-  const previewErrorMessage = previewMode === "live" ? liveError : savedError;
+  const previewHtml = hasPages ? (previewMode === "live" ? liveHtml : savedHtml) : "";
+  const previewErrorMessage = hasPages ? (previewMode === "live" ? liveError : savedError) : "";
 
   return (
     <div className="space-y-4">
@@ -443,7 +664,14 @@ export default function DocumentTemplateEditorPage() {
                 <h2 className="truncate text-sm font-bold text-gray-900 dark:text-gray-100">
                   {t("document_template_editor.live_preview")}
                 </h2>
-                <p className="truncate text-xs text-gray-500 dark:text-gray-400">{template.name}</p>
+                <p className="flex min-w-0 items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+                  <span className="truncate">{template.name}</span>
+                  {selectedVersion !== null && (
+                    <span className="shrink-0 rounded-md bg-gray-100 px-1.5 py-0.5 font-semibold text-gray-600 dark:bg-slate-800 dark:text-gray-300">
+                      {t("document_template_editor.version_tag", { version: selectedVersion })}
+                    </span>
+                  )}
+                </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
@@ -459,8 +687,8 @@ export default function DocumentTemplateEditorPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => sourceVersion && void loadSavedPreview(sourceVersion)}
-                  disabled={!sourceVersion}
+                  onClick={() => selectedVersion && void loadSavedPreview(selectedVersion)}
+                  disabled={!selectedVersion || !hasPages}
                   className={`min-h-11 cursor-pointer rounded-lg px-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${
                     previewMode === "saved"
                       ? "bg-primary-600 text-white"
@@ -478,35 +706,37 @@ export default function DocumentTemplateEditorPage() {
                 >
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 </button>
-                <div className="flex items-center gap-0.5 rounded-lg border border-gray-200 p-0.5 dark:border-slate-700">
-                  <button
-                    type="button"
-                    onClick={() => selectPage(Math.max(0, selectedPage - 1))}
-                    disabled={currentPage <= 1}
-                    aria-label={t("common.prev")}
-                    title={t("common.prev")}
-                    className="min-h-11 min-w-11 cursor-pointer rounded-lg text-gray-600 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-gray-300 dark:hover:bg-slate-800"
-                  >
-                    <ChevronLeft className="mx-auto h-4 w-4" aria-hidden="true" />
-                  </button>
-                  <span className="min-w-20 px-1 text-center text-xs font-semibold text-gray-700 dark:text-gray-200">
-                    {t("document_template_editor.page_counter", { current: currentPage, total: pageCount })}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => selectPage(Math.min(pageCount - 1, selectedPage + 1))}
-                    disabled={currentPage >= pageCount}
-                    aria-label={t("common.next")}
-                    title={t("common.next")}
-                    className="min-h-11 min-w-11 cursor-pointer rounded-lg text-gray-600 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-gray-300 dark:hover:bg-slate-800"
-                  >
-                    <ChevronRight className="mx-auto h-4 w-4" aria-hidden="true" />
-                  </button>
-                </div>
+                {hasPages && (
+                  <div className="flex items-center gap-0.5 rounded-lg border border-gray-200 p-0.5 dark:border-slate-700">
+                    <button
+                      type="button"
+                      onClick={() => selectPage(Math.max(0, selectedPage - 1))}
+                      disabled={currentPage <= 1}
+                      aria-label={t("common.prev")}
+                      title={t("common.prev")}
+                      className="min-h-11 min-w-11 cursor-pointer rounded-lg text-gray-600 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-gray-300 dark:hover:bg-slate-800"
+                    >
+                      <ChevronLeft className="mx-auto h-4 w-4" aria-hidden="true" />
+                    </button>
+                    <span className="min-w-20 px-1 text-center text-xs font-semibold text-gray-700 dark:text-gray-200">
+                      {t("document_template_editor.page_counter", { current: currentPage, total: pageCount })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => selectPage(Math.min(pageCount - 1, selectedPage + 1))}
+                      disabled={currentPage >= pageCount}
+                      aria-label={t("common.next")}
+                      title={t("common.next")}
+                      className="min-h-11 min-w-11 cursor-pointer rounded-lg text-gray-600 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-gray-300 dark:hover:bg-slate-800"
+                    >
+                      <ChevronRight className="mx-auto h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
-            {missingImages.length > 0 && previewMode === "live" && (
+            {hasPages && missingImages.length > 0 && previewMode === "live" && (
               <p role="status" className="rounded-xl bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
                 {t("document_template_editor.missing_images", { sources: missingImages.join(", ") })}
               </p>
@@ -524,6 +754,10 @@ export default function DocumentTemplateEditorPage() {
                   sandbox=""
                   className="mx-auto aspect-[210/297] w-full min-w-0 max-w-[794px] bg-white shadow-lg"
                 />
+              ) : !hasPages ? (
+                <div className="flex min-h-96 items-center justify-center rounded-xl border border-dashed border-gray-300 p-6 text-center text-sm text-gray-500 dark:border-slate-700 dark:text-gray-400">
+                  {t("document_template_editor.no_pages_hint")}
+                </div>
               ) : (
                 <div className="flex min-h-96 items-center justify-center rounded-xl bg-white p-6 text-center text-sm text-gray-500 dark:bg-slate-900 dark:text-gray-400">
                   {t("document_template_editor.preview_loading")}
@@ -538,8 +772,6 @@ export default function DocumentTemplateEditorPage() {
               ast={ast}
               fields={fields}
               variables={variables}
-              versions={versions}
-              sourceVersion={sourceVersion}
               assets={assets}
               employeeItems={employeeItems}
               employeeQuery={employeeQuery}
@@ -555,15 +787,35 @@ export default function DocumentTemplateEditorPage() {
               versionNotes={versionNotes}
               onVersionNotesChange={setVersionNotes}
               onSave={(publish) => void saveVersion(publish)}
-              onPublishVersion={(versionNumber) => void publishVersion(versionNumber)}
-              onLoadVersion={(versionNumber) => void loadSavedVersion(versionNumber)}
               onUploadAsset={uploadAsset}
               onDeleteAsset={deleteAsset}
               uploadError={assetUploadError}
               editable={editable}
               saving={saving}
-              globalReadOnly={globalReadOnly}
-              canManage={canManage}
+              canManageTemplates={canManage}
+              isSuperAdmin={isSuperAdmin}
+              previewValues={previewValues}
+              onPreviewValueChange={(key, value) => setPreviewValues((current) => ({
+                ...current,
+                [key]: value,
+              }))}
+              versions={versions}
+              versionsLoading={versionsLoading}
+              versionsError={versionsError}
+              selectedVersion={selectedVersion}
+              onSelectVersion={setSelectedVersion}
+              registry={registry}
+              registryLoading={registryLoading}
+              registryError={registryError}
+              canViewFields={canViewFields}
+              canManageFields={canManageFields}
+              houseFieldWriteReady={Boolean(selectedHouseId)}
+              registryErrors={registryErrors}
+              onClearRegistryErrors={() => setRegistryErrors({})}
+              onRegistrySave={saveRegistryField}
+              onRegistryDelete={deleteRegistryField}
+              templateErrors={templateErrors}
+              onUpdateTemplate={updateTemplateMetadata}
             />
           </div>
         </div>

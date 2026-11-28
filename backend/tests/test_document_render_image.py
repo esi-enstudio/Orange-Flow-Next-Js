@@ -1,5 +1,7 @@
 """Image blocks in rendered document HTML: embedding, fallback, v1 stability."""
 
+import pytest
+
 from app.services import document_ast, document_render
 
 
@@ -70,3 +72,67 @@ def test_v1_body_is_byte_identical():
         '<p class="doc-p" style="text-align:left;font-size:12.0pt;'
         'line-height:1.7;">Hello</p>'
     )
+
+
+def test_registry_image_source_renders_only_with_merged_registry():
+    registry = {
+        "passport_scan": {
+            "label": "Passport Scan",
+            "label_bn": "",
+            "source": "employee.document:passport",
+            "type": "image",
+            "data_type": "image",
+            "options": [],
+            "default_value": "",
+            "is_readonly": False,
+            "is_required": False,
+            "is_built_in": False,
+        }
+    }
+    ast = document_ast.validate_ast(
+        {
+            "schema_version": 2,
+            "page": {"orientation": "portrait"},
+            "blocks": [
+                {
+                    "type": "image",
+                    "source_kind": "dynamic",
+                    "source": "passport_scan",
+                }
+            ],
+        },
+        registry=registry,
+    )
+    html = document_render.render_html(
+        ast,
+        {},
+        images={"passport_scan": "data:image/jpeg;base64,QUJD"},
+        embed_fonts=False,
+        registry=registry,
+    )
+    assert '<img src="data:image/jpeg;base64,QUJD"' in _body(html)
+
+    with pytest.raises(document_ast.AstError, match="Unknown image source"):
+        document_render.render_html(ast, {}, embed_fonts=False)
+
+
+def test_custom_text_key_uses_schema_allow_list():
+    registry = {"custom_note": {"label": "Custom Note", "type": "text"}}
+    ast = document_ast.validate_ast(
+        {
+            "schema_version": 2,
+            "page": {"orientation": "portrait"},
+            "blocks": [{"type": "paragraph", "text": "Note: {{ custom_note }}"}],
+        },
+        registry=registry,
+    )
+    context = {"custom_note": "Approved"}
+
+    with pytest.raises(document_ast.AstError, match="Unknown template variables"):
+        document_render.render_html(ast, context, embed_fonts=False)
+
+    html = document_render.render_html(
+        ast, context, embed_fonts=False, allowed_variables={"custom_note"}
+    )
+    assert "Note: Approved" in _body(html)
+

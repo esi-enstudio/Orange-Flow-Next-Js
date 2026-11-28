@@ -28,7 +28,6 @@ interface Template {
   document_type_id: number;
   scope: "global" | "house";
   name: string;
-  template_mode: "PREDEFINED" | "VISUAL";
   is_default: boolean;
   is_active: boolean;
   latest_version: {
@@ -109,7 +108,9 @@ export default function DocumentTemplatesPage() {
           params: { page: pageNumber, per_page: 10, search: keyword || undefined },
           headers: selectedHouseId ? { "X-House-ID": String(selectedHouseId) } : {},
         }),
-        apiClient.get("v1/documents/types"),
+        apiClient.get("v1/documents/types", {
+          headers: selectedHouseId ? { "X-House-ID": String(selectedHouseId) } : {},
+        }),
       ]);
       setTemplates(templateResponse.data.data);
       setPagination(templateResponse.data.pagination);
@@ -433,10 +434,9 @@ export default function DocumentTemplatesPage() {
                     </td>
                     <td className="px-2 py-1">
                       <Link href={`/documents/templates/${template.id}`} className="font-medium text-primary-700 hover:underline dark:text-primary-300">{template.name}</Link>
-                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                        {template.template_mode === "VISUAL" ? t("documents.visual") : t("documents.predefined")}
-                        {template.is_default ? ` · ${t("documents.default")}` : ""}
-                      </p>
+                      {template.is_default && (
+                        <p className="text-[11px] text-gray-500 dark:text-gray-400">{t("documents.default")}</p>
+                      )}
                     </td>
                     <td className="px-2 py-1 text-gray-700 dark:text-gray-300">{typeNames.get(template.document_type_id) || "-"}</td>
                     <td className="px-2 py-1 text-gray-700 dark:text-gray-300">{t(`documents.${template.scope}`)}</td>
@@ -472,10 +472,9 @@ export default function DocumentTemplatesPage() {
                   />
                   <h2 className="font-semibold text-gray-900 dark:text-gray-100"><Link href={`/documents/templates/${template.id}`} className="hover:text-primary-700 hover:underline dark:hover:text-primary-300">{template.name}</Link></h2>
                 </label>
-                <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
-                  {template.template_mode === "VISUAL" ? t("documents.visual") : t("documents.predefined")}
-                  {template.is_default ? ` · ${t("documents.default")}` : ""}
-                </p>
+                {template.is_default && (
+                  <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">{t("documents.default")}</p>
+                )}
                 <dl className="mt-3 grid grid-cols-2 gap-3 text-xs">
                   <div>
                     <dt className="text-gray-500 dark:text-gray-400">{t("documents.type")}</dt>

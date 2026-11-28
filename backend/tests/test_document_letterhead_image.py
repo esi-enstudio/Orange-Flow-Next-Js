@@ -221,6 +221,39 @@ async def test_template_preview_uses_house_image(api, db, storage):
     assert 'class="house-letterhead"' in preview.json()["data"]["html"]
 
 
+async def test_template_preview_can_omit_house_image(api, db, storage):
+    client, state = api
+    house = await make_house(db)
+    state["user"] = _user(house)
+    await document_seed.seed_documents_module(db)
+    template = (await db.execute(select(DocumentTemplate))).scalars().first()
+    assert template is not None
+    headers = {"X-House-ID": str(house.id)}
+
+    uploaded = await client.post(
+        "/api/v1/documents/letterheads/house-image",
+        headers=headers,
+        files={"file": ("letterhead.png", _image_bytes(), "image/png")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+
+    shown = await client.post(
+        "/api/v1/documents/render/preview",
+        headers=headers,
+        json={"template_id": template.id},
+    )
+    assert shown.status_code == 200, shown.text
+    assert 'class="house-letterhead"' in shown.json()["data"]["html"]
+
+    hidden = await client.post(
+        "/api/v1/documents/render/preview",
+        headers=headers,
+        json={"template_id": template.id, "include_letterhead": False},
+    )
+    assert hidden.status_code == 200, hidden.text
+    assert 'class="house-letterhead"' not in hidden.json()["data"]["html"]
+
+
 async def test_house_image_requires_letterhead_manage_permission(api, db, storage):
     client, state = api
     house = await make_house(db)

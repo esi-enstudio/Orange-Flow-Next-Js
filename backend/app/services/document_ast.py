@@ -50,18 +50,27 @@ BLOCK_TYPES = (
     "signature",
     "page_break",
     "image",
+    "table",
+    "list",
 )
 IMAGE_SOURCES = ("resignation_letter", "employee_nid")
 IMAGE_SOURCE_KINDS = ("dynamic", "manual")
 AUDIENCES = ("all", "rso", "bp")
 ALIGNMENTS = ("left", "center", "right", "justify")
 ORIENTATIONS = ("portrait", "landscape")
-FIELD_TYPES = ("text", "textarea", "date", "number", "select")
+FIELD_TYPES = ("text", "textarea", "date", "number", "select", "image", "checkbox")
 
 MAX_BLOCKS = 300
 MAX_FIELDS = 100
 MAX_TEXT = 20000
 MAX_OPTIONS = 100
+MAX_CELL_TEXT = 2000
+MAX_TABLE_ROWS = 50
+MAX_TABLE_COLS = 20
+MAX_LIST_ITEMS = 100
+MIN_COL_WIDTH_MM = 10
+MAX_COL_WIDTH_MM = 190
+DEFAULT_COL_WIDTH_MM = 170
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 
@@ -182,7 +191,11 @@ def _asset_id(value) -> int:
     return value
 
 
-def _clean_block(raw, schema_version: int = AST_SCHEMA_VERSION) -> Optional[dict]:
+def _clean_block(
+    raw,
+    schema_version: int = AST_SCHEMA_VERSION,
+    image_sources=frozenset(),
+) -> Optional[dict]:
     """Normalise one block. Returns None for an unknown block type."""
     if not isinstance(raw, dict):
         raise AstError("Every block must be an object")
@@ -224,12 +237,15 @@ def _clean_block(raw, schema_version: int = AST_SCHEMA_VERSION) -> Optional[dict
         asset_id = None
         if source_kind == "dynamic":
             source = raw.get("source")
-            if source not in IMAGE_SOURCES:
+            if source not in IMAGE_SOURCES and source not in image_sources:
                 raise AstError(f"Unknown image source: {source!r}")
             if raw.get("asset_id") is not None:
                 raise AstError("asset_id is only valid for manual image blocks")
         else:
-            asset_id = _asset_id(raw.get("asset_id"))
+            # An unassigned manual image is a valid draft state; a present
+            # asset id must still be a positive integer.
+            raw_asset_id = raw.get("asset_id")
+            asset_id = None if raw_asset_id is None else _asset_id(raw_asset_id)
         block["source_kind"] = source_kind
         block["source"] = source
         block["asset_id"] = asset_id
@@ -238,6 +254,57 @@ def _clean_block(raw, schema_version: int = AST_SCHEMA_VERSION) -> Optional[dict
         block["max_height_mm"] = int(_number(raw.get("max_height_mm"), 240, 20, 260))
         block["required"] = _flag(raw.get("required"), True)
         block["fallback_text"] = _text(raw.get("fallback_text"), 200)
+    elif block_type == "table":
+        rows_raw = raw.get("rows")
+        if not isinstance(rows_raw, list):
+            raise AstError("Table rows must be a list")
+        if len(rows_raw) > MAX_TABLE_ROWS:
+            raise AstError(f"A table may have at most {MAX_TABLE_ROWS} rows")
+        rows = []
+        cols = 0
+        for row in rows_raw:
+            if not isinstance(row, list):
+                raise AstError("Every table row must be a list")
+            if len(row) > MAX_TABLE_COLS:
+                raise AstError(f"A table row may have at most {MAX_TABLE_COLS} columns")
+            cols = max(cols, len(row))
+            rows.append([_text(cell, MAX_CELL_TEXT) for cell in row])
+        block["rows"] = [row + [""] * (cols - len(row)) for row in rows]
+        block["header_row"] = _flag(raw.get("header_row"), False)
+        widths_raw = raw.get("widths_mm")
+        widths = (
+            [
+                _number(
+                    width,
+                    DEFAULT_COL_WIDTH_MM,
+                    MIN_COL_WIDTH_MM,
+                    MAX_COL_WIDTH_MM,
+                )
+                for width in widths_raw[:cols]
+            ]
+            if isinstance(widths_raw, list)
+            else []
+        )
+        widths.extend(
+            _number(
+                DEFAULT_COL_WIDTH_MM,
+                DEFAULT_COL_WIDTH_MM,
+                MIN_COL_WIDTH_MM,
+                MAX_COL_WIDTH_MM,
+            )
+            for _ in range(cols - len(widths))
+        )
+        block["widths_mm"] = widths
+        block["align"] = _align(raw.get("align"), "left")
+    elif block_type == "list":
+        items_raw = raw.get("items")
+        if not isinstance(items_raw, list):
+            raise AstError("List items must be a list")
+        if len(items_raw) > MAX_LIST_ITEMS:
+            raise AstError(f"A list may have at most {MAX_LIST_ITEMS} items")
+        block["items"] = [_text(item, MAX_CELL_TEXT) for item in items_raw]
+        block["ordered"] = _flag(raw.get("ordered"), False)
+        block["align"] = _align(raw.get("align"), "left")
     # page_break carries nothing else
 
     return block
@@ -247,7 +314,19 @@ def _clean_block(raw, schema_version: int = AST_SCHEMA_VERSION) -> Optional[dict
 # AST validation
 # --------------------------------------------------------------------------- #
 
-def validate_ast(payload) -> dict:
+def _registry_image_keys(registry: Optional[dict]) -> frozenset:
+    """Image-source keys from a merged registry, in addition to the built-ins."""
+    if not registry:
+        return frozenset()
+    return frozenset(
+        key
+        for key, spec in registry.items()
+        if isinstance(spec, dict)
+        and (spec.get("data_type") == "image" or spec.get("type") == "image")
+    )
+
+
+def validate_ast(payload, registry: Optional[dict] = None) -> dict:
     """Normalise a client supplied AST. Raises `AstError` on anything invalid."""
     if not isinstance(payload, dict):
         raise AstError("Template content must be an object")
@@ -279,7 +358,8 @@ def validate_ast(payload) -> dict:
     if audience not in AUDIENCES:
         raise AstError(f"Unknown audience: {audience!r}")
 
-    blocks = [_clean_block(raw, schema_version) for raw in blocks_raw]
+    image_sources = _registry_image_keys(registry)
+    blocks = [_clean_block(raw, schema_version, image_sources) for raw in blocks_raw]
 
     return {
         "schema_version": schema_version,
@@ -330,11 +410,22 @@ def collect_required_image_keys(ast: dict) -> set:
 # Variables
 # --------------------------------------------------------------------------- #
 
-def collect_variables(ast: dict) -> set:
-    """Every ``{{ key }}`` token used anywhere in the template."""
+def collect_variables(ast: dict, registry: Optional[dict] = None) -> set:
+    """Every ``{{ key }}`` token used anywhere in the template.
+
+    `registry` is accepted so service callers can pass the same merged registry
+    through the whole validation chain. Token collection itself is independent
+    of the registry: an unknown token must stay visible so the schema validator
+    can reject it.
+    """
     found: set = set()
     for block in ast.get("blocks", []):
         texts = [block.get("text") or ""]
+        if block.get("type") == "table":
+            for row in block.get("rows", []):
+                texts.extend(cell for cell in row if isinstance(cell, str))
+        elif block.get("type") == "list":
+            texts.extend(item for item in block.get("items", []) if isinstance(item, str))
         fallback = block.get("fallback")
         if isinstance(fallback, dict):
             texts.extend(str(value or "") for value in fallback.values())
@@ -343,8 +434,17 @@ def collect_variables(ast: dict) -> set:
     return found
 
 
-def validate_variables_schema(payload, ast: Optional[dict] = None) -> dict:
-    """Normalise the generation-form definition and cross-check it with the AST."""
+def validate_variables_schema(
+    payload,
+    ast: Optional[dict] = None,
+    registry: Optional[dict] = None,
+) -> dict:
+    """Normalise the generation-form definition and cross-check it with the AST.
+
+    With ``registry=None`` the static `VARIABLES` map is used, so old stored
+    versions and pure callers keep validating exactly as before.
+    """
+    specs = VARIABLES if registry is None else registry
     if payload is None:
         payload = {"fields": []}
     if not isinstance(payload, dict):
@@ -365,11 +465,11 @@ def validate_variables_schema(payload, ast: Optional[dict] = None) -> dict:
             raise AstError(f"Invalid variable key: {key!r}")
         if key in seen:
             raise AstError(f"Duplicate variable key: {key}")
-        if key not in VARIABLES:
+        if key not in specs:
             raise AstError(f"Unknown variable key: {key}")
         seen.add(key)
 
-        spec = VARIABLES[key]
+        spec = specs[key]
         source = raw.get("source", spec.get("source"))
         if source != spec.get("source"):
             raise AstError(f"Variable source cannot be changed for '{key}'")
@@ -379,6 +479,8 @@ def validate_variables_schema(payload, ast: Optional[dict] = None) -> dict:
             raise AstError(f"Invalid type for variable '{key}': {field_type!r}")
 
         options_raw = raw.get("options")
+        if options_raw is None:
+            options_raw = spec.get("options")
         options = []
         if isinstance(options_raw, list):
             options = [str(item)[:100] for item in options_raw[:MAX_OPTIONS] if str(item).strip()]
@@ -391,23 +493,31 @@ def validate_variables_schema(payload, ast: Optional[dict] = None) -> dict:
                 "label": _text(raw.get("label") or spec.get("label") or key, 200),
                 "label_bn": _text(raw.get("label_bn") or spec.get("label_bn") or "", 200),
                 "type": field_type,
-                "required": _flag(raw.get("required"), False),
+                "required": _flag(
+                    raw.get("required"),
+                    bool(spec.get("is_required", spec.get("required", False))),
+                ),
                 "source": source,
-                "readonly": bool(spec.get("readonly")) or _flag(raw.get("readonly")),
-                "default": _text(raw.get("default"), 500),
+                "readonly": bool(
+                    spec.get("readonly", spec.get("is_readonly", False))
+                ) or _flag(raw.get("readonly")),
+                "default": _text(
+                    raw.get("default") or spec.get("default") or spec.get("default_value"),
+                    500,
+                ),
                 "options": options,
             }
         )
 
     if ast is not None:
-        used = collect_variables(ast)
+        used = collect_variables(ast, registry=specs)
         undeclared = sorted(used - seen)
         if undeclared:
             raise AstError(
                 "These variables are used in the template but not declared: "
                 + ", ".join(undeclared)
             )
-        unknown = sorted(key for key in used if key not in VARIABLES)
+        unknown = sorted(key for key in used if key not in specs)
         if unknown:
             raise AstError("Unknown variables: " + ", ".join(unknown))
 

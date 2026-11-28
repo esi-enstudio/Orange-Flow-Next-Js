@@ -18,7 +18,7 @@ existing resignation letterhead output for the same document.
 import html
 import logging
 import os
-from typing import Optional
+from typing import Collection, Optional
 
 from app.services import document_ast
 from app.services.resignation_pdf import DESIGNATIONS, _base_values, _font_face, _image_data_uri, bn_date
@@ -136,10 +136,19 @@ def resolve_context(
     return context, missing
 
 
-def _substitute(text: str, context: dict) -> str:
-    """Escape the text, then fill whitelisted placeholders with escaped values."""
+def _substitute(
+    text: str,
+    context: dict,
+    allowed: Optional[Collection[str]] = None,
+) -> str:
+    """Escape the text, then fill whitelisted placeholders with escaped values.
+
+    ``allowed`` comes from the frozen variables schema on render paths; without
+    it the historical static ``VARIABLES`` allow-list is used.
+    """
+    allowed_keys = set(document_ast.VARIABLES) if allowed is None else set(allowed)
     variables = set(document_ast.PLACEHOLDER_RE.findall(text))
-    unknown = variables - document_ast.VARIABLES.keys()
+    unknown = variables - allowed_keys
     if unknown:
         raise document_ast.AstError(
             "Unknown template variables: " + ", ".join(sorted(unknown))
@@ -167,7 +176,7 @@ def _block_style(block: dict) -> str:
     )
 
 
-def _signature_html(block: dict, context: dict, signatory) -> str:
+def _signature_html(block: dict, context: dict, signatory, allowed=None) -> str:
     parts = []
     if block.get("show_image", True) and signatory is not None:
         uri = _image_data_uri_from_path(getattr(signatory, "signature_path", None))
@@ -185,7 +194,7 @@ def _signature_html(block: dict, context: dict, signatory) -> str:
     else:
         fallback = block.get("fallback") or {}
         lines = [
-            _substitute(fallback.get(key, ""), context)
+            _substitute(fallback.get(key, ""), context, allowed)
             for key in ("name", "designation", "organization", "phone")
         ]
         lines = [line for line in lines if line.strip()]
@@ -201,7 +210,7 @@ def _signature_html(block: dict, context: dict, signatory) -> str:
     )
 
 
-def _image_html(block: dict, context: dict, images: dict) -> str:
+def _image_html(block: dict, context: dict, images: dict, allowed=None) -> str:
     """Render a resolved private image, or its escaped fallback text."""
     key = (
         f"manual:{block['asset_id']}"
@@ -221,13 +230,59 @@ def _image_html(block: dict, context: dict, images: dict) -> str:
             f'<figure class="doc-image" style="{style}">'
             f'<img src="{html.escape(uri, quote=True)}" alt=""></figure>'
         )
-    fallback = _substitute(block.get("fallback_text", ""), context)
+    fallback = _substitute(block.get("fallback_text", ""), context, allowed)
     if not fallback.strip():
         return ""
     return f'<figure class="doc-image" style="{style}"><figcaption>{fallback}</figcaption></figure>'
 
 
-def _block_html(block: dict, context: dict, signatory, images: Optional[dict] = None) -> str:
+def _table_html(block: dict, context: dict, allowed=None) -> str:
+    """Render a validated table; every cell goes through the escaping path."""
+    style = (
+        "table-layout:fixed;border-collapse:collapse;width:100%;"
+        f"text-align:{block.get('align', 'left')};margin:0 0 3mm 0"
+    )
+    parts = [f'<table class="doc-table" style="{style}">']
+    widths = block.get("widths_mm") or []
+    if widths:
+        parts.append("<colgroup>")
+        parts.extend(f'<col style="width:{width}mm">' for width in widths)
+        parts.append("</colgroup>")
+    cell_style = "border:0.3mm solid #000;padding:1.5mm;overflow-wrap:break-word"
+    for index, row in enumerate(block.get("rows", [])):
+        tag = "th" if block.get("header_row") and index == 0 else "td"
+        parts.append("<tr>")
+        parts.extend(
+            f'<{tag} style="{cell_style}">{_substitute(cell, context, allowed)}</{tag}>'
+            for cell in row
+        )
+        parts.append("</tr>")
+    parts.append("</table>")
+    return "".join(parts)
+
+
+def _list_html(block: dict, context: dict, allowed=None) -> str:
+    """Render a validated list; every item goes through the escaping path."""
+    tag = "ol" if block.get("ordered") else "ul"
+    style = (
+        f"text-align:{block.get('align', 'left')};"
+        "margin:0 0 3mm 0;padding-left:6mm"
+    )
+    items = "".join(
+        f'<li style="margin:0 0 1mm 0;overflow-wrap:break-word">'
+        f"{_substitute(item, context, allowed)}</li>"
+        for item in block.get("items", [])
+    )
+    return f'<{tag} class="doc-list" style="{style}">{items}</{tag}>'
+
+
+def _block_html(
+    block: dict,
+    context: dict,
+    signatory,
+    images: Optional[dict] = None,
+    allowed: Optional[Collection[str]] = None,
+) -> str:
     block_type = block["type"]
 
     if block_type in ("heading", "paragraph"):
@@ -236,7 +291,7 @@ def _block_html(block: dict, context: dict, signatory, images: Optional[dict] = 
         weight = "font-weight:700;" if block.get("bold") else ""
         return (
             f'<{tag} class="{css_class}" style="{_block_style(block)}{weight}">'
-            f'{_substitute(block.get("text", ""), context)}</{tag}>'
+            f'{_substitute(block.get("text", ""), context, allowed)}</{tag}>'
         )
 
     if block_type == "spacer":
@@ -246,13 +301,19 @@ def _block_html(block: dict, context: dict, signatory, images: Optional[dict] = 
         return f'<hr class="doc-divider" style="border-top:{block.get("size", 1)}px solid #000">'
 
     if block_type == "signature":
-        return _signature_html(block, context, signatory)
+        return _signature_html(block, context, signatory, allowed)
 
     if block_type == "page_break":
         return '<div class="page-break"></div>'
 
     if block_type == "image":
-        return _image_html(block, context, images or {})
+        return _image_html(block, context, images or {}, allowed)
+
+    if block_type == "table":
+        return _table_html(block, context, allowed)
+
+    if block_type == "list":
+        return _list_html(block, context, allowed)
 
     # Unreachable: validate_ast rejects unknown types.
     return ""
@@ -364,14 +425,22 @@ def render_html(
     embed_fonts: bool = True,
     house_letterhead_path: Optional[str] = None,
     images: Optional[dict[str, str]] = None,
+    registry: Optional[dict[str, dict]] = None,
+    allowed_variables: Optional[Collection[str]] = None,
 ) -> str:
     """Full printable HTML for one document.
 
     `embed_fonts=False` is for the in-app preview; the PDF path must keep the
-    default so the Bangla font travels with the document.
+    default so the Bangla font travels with the document. `registry` is the
+    field map used to validate image sources; `allowed_variables` is the set of
+    placeholder keys from the frozen variables schema. Both default to the
+    static definitions so old stored versions and pure callers are unchanged.
     """
-    ast = document_ast.validate_ast(ast)
-    unknown = document_ast.collect_variables(ast) - document_ast.VARIABLES.keys()
+    allowed = set(document_ast.VARIABLES)
+    if allowed_variables is not None:
+        allowed.update(allowed_variables)
+    ast = document_ast.validate_ast(ast, registry=registry)
+    unknown = document_ast.collect_variables(ast, registry=registry) - allowed
     if unknown:
         raise document_ast.AstError(
             "Unknown template variables: " + ", ".join(sorted(unknown))
@@ -380,7 +449,9 @@ def render_html(
     # A house image is the single source of truth for branded output. The
     # legacy text header/footer is only a fallback when no image was uploaded.
     body = [house_image or letterhead_html(letterhead)]
-    body.extend(_block_html(block, context, signatory, images) for block in ast["blocks"])
+    body.extend(
+        _block_html(block, context, signatory, images, allowed) for block in ast["blocks"]
+    )
     if not house_image:
         body.append(footer_html(letterhead))
     document_title = html.escape(_text(title or "Document"))

@@ -59,6 +59,7 @@ class TemplatePreviewIn(BaseModel):
     letterhead_id: Optional[int] = None
     employee_id: Optional[int] = None
     document_data: Dict[str, str] = Field(default_factory=dict)
+    include_letterhead: bool = True
 
 
 class PreviewAstIn(BaseModel):
@@ -70,6 +71,7 @@ class PreviewAstIn(BaseModel):
     signatory_id: Optional[int] = None
     document_data: Dict[str, str] = Field(default_factory=dict)
     values: Dict[str, str] = Field(default_factory=dict)
+    include_letterhead: bool = True
 
 
 class GeneratedDocumentCreateIn(BaseModel):

@@ -1,10 +1,12 @@
 """POST /render/preview-ast renders unsaved edits without touching the database."""
 
+import io
 from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from PIL import Image
 from sqlalchemy import func, select
 
 from app.models.activity_log import ActivityLog
@@ -13,7 +15,7 @@ from app.models.employee import Employee
 from app.models.house import House
 from app.routers.deps import get_current_user, get_db
 from app.routers.documents import router
-from app.services import document_seed, document_service as svc
+from app.services import document_render, document_seed, document_service as svc
 
 PERMISSIONS = (
     "documents.view",
@@ -130,6 +132,78 @@ def _draft_ast():
             {"type": "image", "source_kind": "manual", "asset_id": 1},
         ],
     }
+
+
+@pytest.fixture
+def letterhead_storage(tmp_path, monkeypatch):
+    monkeypatch.setattr(document_render, "PRIVATE_ROOT", str(tmp_path))
+    root = tmp_path / "letterheads"
+    root.mkdir(parents=True, exist_ok=True)
+    buffer = io.BytesIO()
+    Image.new("RGB", (800, 200), "white").save(buffer, format="PNG")
+    (root / "sample.png").write_bytes(buffer.getvalue())
+
+
+@pytest.mark.asyncio
+async def test_preview_ast_can_omit_house_letterhead(api, db, letterhead_storage):
+    client, state = api
+    house = await _house(db)
+    template = await _template(db, house)
+    house.letterhead_image_path = "letterheads/sample.png"
+    await db.commit()
+    await db.refresh(house)
+    state["user"] = _user(house.id)
+    headers = {"X-House-ID": str(house.id)}
+    payload = {"template_id": template.id, "content_json": _draft_ast()}
+
+    shown = await client.post(
+        "/api/v1/documents/render/preview-ast", headers=headers, json=payload
+    )
+    assert shown.status_code == 200, shown.text
+    assert 'class="house-letterhead"' in shown.json()["data"]["html"]
+
+    hidden = await client.post(
+        "/api/v1/documents/render/preview-ast",
+        headers=headers,
+        json={**payload, "include_letterhead": False},
+    )
+    assert hidden.status_code == 200, hidden.text
+    html = hidden.json()["data"]["html"]
+    assert 'class="house-letterhead"' not in html
+    assert "Unsaved body" in html
+
+
+@pytest.mark.asyncio
+async def test_preview_ast_unassigned_manual_image_has_no_missing_images(api, db):
+    client, state = api
+    house = await _house(db)
+    template = await _template(db, house)
+    state["user"] = _user(house.id)
+    payload = {
+        "template_id": template.id,
+        "content_json": {
+            "schema_version": 2,
+            "page": {"orientation": "portrait"},
+            "blocks": [
+                {
+                    "type": "image",
+                    "source_kind": "manual",
+                    "asset_id": None,
+                    "required": True,
+                }
+            ],
+        },
+    }
+
+    response = await client.post(
+        "/api/v1/documents/render/preview-ast",
+        headers={"X-House-ID": str(house.id)},
+        json=payload,
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["missing_images"] == []
+    assert "resignation_letter" not in data["html"]
 
 
 @pytest.mark.asyncio

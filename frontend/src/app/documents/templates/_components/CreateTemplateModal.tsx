@@ -41,7 +41,6 @@ type FormState = {
   description: string;
   scope: "house" | "global";
   houseId: string;
-  template_mode: "PREDEFINED" | "VISUAL";
   audience: Audience;
   is_default: boolean;
   publish: boolean;
@@ -73,7 +72,6 @@ export default function CreateTemplateModal({
     description: "",
     scope: selectedHouseId ? "house" : canCreateGlobal ? "global" : "house",
     houseId: selectedHouseId ? String(selectedHouseId) : "",
-    template_mode: "PREDEFINED",
     audience: "all",
     is_default: false,
     publish: true,
@@ -105,7 +103,6 @@ export default function CreateTemplateModal({
       description: "",
       scope: defaultHouseId ? "house" : canCreateGlobal ? "global" : "house",
       houseId: defaultHouseId ? String(defaultHouseId) : "",
-      template_mode: "PREDEFINED",
       audience: "all",
       is_default: false,
       publish: true,
@@ -179,7 +176,6 @@ export default function CreateTemplateModal({
           document_type_id: Number(form.document_type_id),
           scope: form.scope,
           name: form.name.trim(),
-          template_mode: form.template_mode,
           description: form.description.trim() || null,
           is_default: form.is_default,
           content_json: { blocks: [], audience: form.audience },
@@ -305,80 +301,65 @@ export default function CreateTemplateModal({
                   )}
                 </label>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                      {t("documents.scope")}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {t("documents.scope")}
+                    <select
+                      disabled={saving}
+                      value={form.scope}
+                      onChange={(event) => setField("scope", event.target.value as FormState["scope"])}
+                      aria-invalid={Boolean(fieldError("scope"))}
+                      aria-describedby={
+                        [fieldError("scope") ? "create-template-scope-error" : null, scopeHintId]
+                          .filter(Boolean)
+                          .join(" ") || undefined
+                      }
+                      className={`${fieldClass} mt-1.5`}
+                    >
+                      <option value="house">{t("documents.house")}</option>
+                      {canCreateGlobal && <option value="global">{t("documents.global")}</option>}
+                    </select>
+                    {fieldError("scope") && (
+                      <span id="create-template-scope-error" role="alert" className="mt-1 block text-xs text-red-600 dark:text-red-400">
+                        {fieldError("scope")}
+                      </span>
+                    )}
+                  </label>
+                  {form.scope === "house" && (
+                    <label className="mt-3 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {t("documents.select_house")}
+                      <span className="ml-1 text-red-500">*</span>
                       <select
                         disabled={saving}
-                        value={form.scope}
-                        onChange={(event) => setField("scope", event.target.value as FormState["scope"])}
-                        aria-invalid={Boolean(fieldError("scope"))}
+                        value={form.houseId}
+                        onChange={(event) => setField("houseId", event.target.value)}
+                        aria-invalid={Boolean(fieldError("houseId"))}
                         aria-describedby={
-                          [fieldError("scope") ? "create-template-scope-error" : null, scopeHintId]
+                          [fieldError("houseId") ? "create-template-house-error" : null, scopeHintId]
                             .filter(Boolean)
                             .join(" ") || undefined
                         }
                         className={`${fieldClass} mt-1.5`}
                       >
-                        <option value="house">{t("documents.house")}</option>
-                        {canCreateGlobal && <option value="global">{t("documents.global")}</option>}
+                        <option value="">{t("documents.select_house")}</option>
+                        {sortedHouses.map((house) => (
+                          <option key={house.id} value={house.id}>
+                            {house.code ? `${house.name} (${house.code})` : house.name}
+                          </option>
+                        ))}
                       </select>
-                      {fieldError("scope") && (
-                        <span id="create-template-scope-error" role="alert" className="mt-1 block text-xs text-red-600 dark:text-red-400">
-                          {fieldError("scope")}
+                      {fieldError("houseId") && (
+                        <span id="create-template-house-error" role="alert" className="mt-1 block text-xs text-red-600 dark:text-red-400">
+                          {fieldError("houseId")}
                         </span>
                       )}
                     </label>
-                    {form.scope === "house" && (
-                      <label className="mt-3 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        {t("documents.select_house")}
-                        <span className="ml-1 text-red-500">*</span>
-                        <select
-                          disabled={saving}
-                          value={form.houseId}
-                          onChange={(event) => setField("houseId", event.target.value)}
-                          aria-invalid={Boolean(fieldError("houseId"))}
-                          aria-describedby={
-                            [fieldError("houseId") ? "create-template-house-error" : null, scopeHintId]
-                              .filter(Boolean)
-                              .join(" ") || undefined
-                          }
-                          className={`${fieldClass} mt-1.5`}
-                        >
-                          <option value="">{t("documents.select_house")}</option>
-                          {sortedHouses.map((house) => (
-                            <option key={house.id} value={house.id}>
-                              {house.code ? `${house.name} (${house.code})` : house.name}
-                            </option>
-                          ))}
-                        </select>
-                        {fieldError("houseId") && (
-                          <span id="create-template-house-error" role="alert" className="mt-1 block text-xs text-red-600 dark:text-red-400">
-                            {fieldError("houseId")}
-                          </span>
-                        )}
-                      </label>
-                    )}
-                    {scopeHintId && (
-                      <p id={scopeHintId} className="mt-1 break-words text-xs text-gray-500 dark:text-gray-400">
-                        {t("documents.house_scope_hint", { house: chosenHouseName })}
-                      </p>
-                    )}
-                  </div>
-
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    {t("documents.template_mode")}
-                    <select
-                      disabled={saving}
-                      value={form.template_mode}
-                      onChange={(event) => setField("template_mode", event.target.value as FormState["template_mode"])}
-                      className={`${fieldClass} mt-1.5`}
-                    >
-                      <option value="PREDEFINED">{t("documents.predefined")}</option>
-                      <option value="VISUAL">{t("documents.visual")}</option>
-                    </select>
-                  </label>
+                  )}
+                  {scopeHintId && (
+                    <p id={scopeHintId} className="mt-1 break-words text-xs text-gray-500 dark:text-gray-400">
+                      {t("documents.house_scope_hint", { house: chosenHouseName })}
+                    </p>
+                  )}
                 </div>
 
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">

@@ -176,6 +176,7 @@ export const navItems: NavItem[] = [
       { title: "Document History", translationKey: "nav.document_history", href: "/documents", permission: "documents.view" },
       { title: "Create Document", translationKey: "nav.document_create", href: "/documents/create", permission: "documents.create" },
       { title: "Document Templates", translationKey: "nav.document_templates", href: "/documents/templates", permission: "documents.templates.view" },
+      { title: "Document Types", translationKey: "nav.document_types", href: "/documents/types", permission: "documents.types.view" },
       { title: "Letterheads", translationKey: "nav.document_letterheads", href: "/documents/letterheads", permission: "documents.letterheads.manage", icon: Building2 },
       { title: "Signatories", translationKey: "nav.document_signatories", href: "/documents/signatories", permission: "documents.signatories.manage", icon: PenTool },
     ],

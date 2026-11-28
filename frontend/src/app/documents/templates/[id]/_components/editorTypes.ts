@@ -7,11 +7,13 @@ export type BlockType =
   | "divider"
   | "signature"
   | "page_break"
-  | "image";
+  | "image"
+  | "table"
+  | "list";
 export type Orientation = "portrait" | "landscape";
 export type Audience = "all" | "rso" | "bp";
 export type SourceKind = "manual" | "dynamic";
-export type DynamicSource = "resignation_letter" | "employee_nid";
+export type DynamicSource = string;
 
 export type AstBlock = Record<string, unknown> & {
   id: string;
@@ -31,6 +33,11 @@ export type AstBlock = Record<string, unknown> & {
   max_height_mm?: number;
   required?: boolean;
   fallback_text?: string;
+  rows?: string[][];
+  header_row?: boolean;
+  widths_mm?: number[];
+  items?: string[];
+  ordered?: boolean;
 };
 
 export interface DocumentAst {
@@ -65,6 +72,7 @@ export interface VariableOption {
   type: string;
   source: string | null;
   readonly: boolean;
+  data_type?: "text" | "image";
 }
 
 export interface TemplateInfo {
@@ -95,8 +103,25 @@ export interface TemplateAsset {
 }
 
 export const AST_V2 = 2;
+export const MAX_BLOCKS = 300;
+export const MAX_TABLE_ROWS = 50;
+export const MAX_TABLE_COLS = 20;
+export const MAX_LIST_ITEMS = 100;
+export const MAX_CELL_TEXT = 2000;
+export const MIN_COL_WIDTH_MM = 10;
+export const MAX_COL_WIDTH_MM = 190;
+export const DEFAULT_COL_WIDTH_MM = 85;
+export const MIN_FONT_SIZE = 6;
+export const MAX_FONT_SIZE = 40;
+export const MIN_LINE_HEIGHT = 1;
+export const MAX_LINE_HEIGHT = 3;
+export const V2_BLOCK_TYPES: BlockType[] = ["image", "table", "list"];
 export const DYNAMIC_SOURCES: DynamicSource[] = ["resignation_letter", "employee_nid"];
-export const AUDIENCES: Audience[] = ["all", "rso", "bp"];
+
+export function clampNumber(value: number, fallback: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
 
 export const EMPTY_AST: DocumentAst = {
   schema_version: AST_V2,
@@ -132,10 +157,22 @@ export function makeBlock(type: BlockType): AstBlock {
   }
   if (type === "image") {
     return {
-      id, type, source_kind: "dynamic", source: "resignation_letter", asset_id: null,
+      id, type, source_kind: "manual", source: null, asset_id: null,
       align: "center", max_width_mm: 170, max_height_mm: 240,
       required: true, fallback_text: "",
     };
+  }
+  if (type === "table") {
+    return {
+      id, type,
+      rows: [["", ""], ["", ""]],
+      header_row: true,
+      widths_mm: [DEFAULT_COL_WIDTH_MM, DEFAULT_COL_WIDTH_MM],
+      align: "left",
+    };
+  }
+  if (type === "list") {
+    return { id, type, items: [""], ordered: false, align: "left" };
   }
   return { id, type: "page_break" };
 }
@@ -146,6 +183,7 @@ export function makeBlock(type: BlockType): AstBlock {
  * list exactly — including break ids.
  */
 export function splitPages(blocks: AstBlock[]): AstBlock[][] {
+  if (blocks.length === 0) return [];
   const pages: AstBlock[][] = [[]];
   for (const block of blocks) {
     pages[pages.length - 1].push(block);

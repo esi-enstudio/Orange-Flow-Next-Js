@@ -21,6 +21,7 @@ from config.modules import (
     BASE_MODULES,
     module_for_path,
     MODULE_KEYS,
+    MODULE_LEAF_ROUTES,
     ALL_LEAF_ROUTES,
     LEAF_OWNER,
     LEAF_TO_API_PREFIXES,
@@ -186,3 +187,7 @@ def test_every_catalog_leaf_exists_in_nav():
     hrefs = set(re.findall(r'href:\s*"([^"]+)"', text))
     for route in ALL_LEAF_ROUTES:
         assert route in hrefs, f"leaf route {route!r} missing from frontend navItems"
+
+
+def test_document_types_leaf_is_registered():
+    assert "/documents/types" in MODULE_LEAF_ROUTES["documents"]

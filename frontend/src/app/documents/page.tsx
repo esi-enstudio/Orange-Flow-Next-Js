@@ -1,10 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ChevronDown, ChevronRight, FileText, RefreshCw, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, FileText, RefreshCw, SlidersHorizontal, X } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
 import PageGuideModal from "@/components/PageGuideModal";
 import { AccessDenied } from "@/components/ui/AccessDenied";
+import { DateRangePicker } from "@/components/date-picker";
+import { FilterActions, FilterSearch, SearchableSelect } from "@/components/filters";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import apiClient from "@/lib/api";
@@ -46,9 +49,22 @@ interface Summary {
   void: number;
 }
 
+interface HistoryFilters {
+  search: string;
+  status: DocumentStatus | "";
+  documentTypeId: string;
+  fromDate: string;
+  toDate: string;
+}
+
 const initialSummary: Summary = { total: 0, draft: 0, generated: 0, void: 0 };
-const controlClass =
-  "min-h-11 w-full rounded-xl border border-gray-200 bg-white px-3 text-sm text-gray-900 outline-none focus:ring-2 focus:ring-primary-500/30 dark:border-slate-700 dark:bg-slate-900 dark:text-gray-100";
+const emptyFilters: HistoryFilters = {
+  search: "",
+  status: "",
+  documentTypeId: "",
+  fromDate: "",
+  toDate: "",
+};
 
 function statusKey(status: DocumentStatus): string {
   if (status === "GENERATED") return "generated";
@@ -65,19 +81,21 @@ export default function DocumentsPage() {
     () => selectedHouseId ? { "X-House-ID": String(selectedHouseId) } : {},
     [selectedHouseId],
   );
+  const filterTriggerRef = useRef<HTMLButtonElement>(null);
+  const filterCloseRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLElement>(null);
   const [records, setRecords] = useState<DocumentRecord[]>([]);
   const [types, setTypes] = useState<DocumentType[]>([]);
   const [summary, setSummary] = useState<Summary>(initialSummary);
   const [pagination, setPagination] = useState<Pagination | null>(null);
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("");
-  const [documentTypeId, setDocumentTypeId] = useState("");
-  const [fromDate, setFromDate] = useState("");
-  const [toDate, setToDate] = useState("");
+  const [filters, setFilters] = useState<HistoryFilters>(emptyFilters);
+  const [draftFilters, setDraftFilters] = useState<HistoryFilters>(emptyFilters);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const { search, status, documentTypeId, fromDate, toDate } = filters;
 
   const loadRecords = useCallback(async () => {
     if (!selectedHouseId) {
@@ -123,10 +141,31 @@ export default function DocumentsPage() {
       setTypes([]);
       return;
     }
-    apiClient.get("v1/documents/types")
+    apiClient.get("v1/documents/types", { headers })
       .then((response) => setTypes(response.data.data))
       .catch((error: unknown) => setLoadError(getDocumentErrorMessage(error, t("documents.load_error"))));
-  }, [canView, selectedHouseId, t]);
+  }, [canView, headers, selectedHouseId, t]);
+
+  const closeFilters = useCallback(() => {
+    setFiltersOpen(false);
+    filterTriggerRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!filtersOpen) return;
+    filterCloseRef.current?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // Run in the capture phase so an open EntitySelector menu is still in the
+      // DOM; its own Escape listener then dismisses only the menu. A second
+      // Escape reaches this handler with no listbox and closes the drawer.
+      if (drawerRef.current?.querySelector('[role="listbox"]')) return;
+      event.preventDefault();
+      closeFilters();
+    };
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => document.removeEventListener("keydown", handleKeyDown, true);
+  }, [closeFilters, filtersOpen]);
 
   if (!authLoading && !canView) return <AccessDenied />;
 
@@ -134,14 +173,40 @@ export default function DocumentsPage() {
     types.map((type) => [type.id, language === "bn" ? type.name_bn || type.name : type.name]),
   );
 
-  const clearFilters = () => {
-    setSearch("");
-    setStatus("");
-    setDocumentTypeId("");
-    setFromDate("");
-    setToDate("");
-    setPage(1);
+  const openFilters = () => {
+    setDraftFilters(filters);
+    setFiltersOpen(true);
   };
+
+  const applyFilters = () => {
+    setFilters({ ...draftFilters, search: draftFilters.search.trim() });
+    setPage(1);
+    closeFilters();
+  };
+
+  const activeFilterCount = [
+    search.trim() ? 1 : 0,
+    status ? 1 : 0,
+    documentTypeId ? 1 : 0,
+    fromDate || toDate ? 1 : 0,
+  ].reduce((total, current) => total + current, 0);
+  const hasDraftFilters = Boolean(
+    draftFilters.search.trim() || draftFilters.status || draftFilters.documentTypeId
+    || draftFilters.fromDate || draftFilters.toDate,
+  );
+  const filterTriggerLabel = activeFilterCount > 0
+    ? t("documents.history_filter_open_count", { count: activeFilterCount })
+    : t("documents.history_filter_open");
+
+  const statusItems = [
+    { id: "DRAFT", label: t("document_detail.draft") },
+    { id: "GENERATED", label: t("document_detail.generated") },
+    { id: "VOID", label: t("document_detail.void") },
+  ];
+  const typeItems = types.map((type) => ({
+    id: String(type.id),
+    label: language === "bn" ? type.name_bn || type.name : type.name,
+  }));
 
   const statusLabel = (recordStatus: DocumentStatus) => t(`document_detail.${statusKey(recordStatus)}`);
   const statCards = [
@@ -184,42 +249,23 @@ export default function DocumentsPage() {
         ))}
       </section>
 
-      <section className="grid grid-cols-1 gap-3 rounded-2xl border border-gray-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900 sm:grid-cols-2 xl:grid-cols-6">
-        <label className="relative sm:col-span-2 xl:col-span-2">
-          <span className="sr-only">{t("documents.search")}</span>
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-          <input
-            type="search"
-            value={search}
-            onChange={(event) => { setSearch(event.target.value); setPage(1); }}
-            placeholder={t("documents.search_records")}
-            className={`${controlClass} cursor-text pl-10`}
-          />
-        </label>
-        <select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} className={`${controlClass} cursor-pointer`}>
-          <option value="">{t("documents.all_statuses")}</option>
-          <option value="DRAFT">{t("document_detail.draft")}</option>
-          <option value="GENERATED">{t("document_detail.generated")}</option>
-          <option value="VOID">{t("document_detail.void")}</option>
-        </select>
-        <select value={documentTypeId} onChange={(event) => { setDocumentTypeId(event.target.value); setPage(1); }} className={`${controlClass} cursor-pointer`}>
-          <option value="">{t("documents.all_types")}</option>
-          {types.map((type) => <option key={type.id} value={type.id}>{language === "bn" ? type.name_bn || type.name : type.name}</option>)}
-        </select>
-        <label className="text-xs text-gray-500 dark:text-gray-400">
-          {t("documents.from_date")}
-          <input type="date" value={fromDate} onChange={(event) => { setFromDate(event.target.value); setPage(1); }} className={`${controlClass} mt-1 cursor-pointer`} />
-        </label>
-        <label className="text-xs text-gray-500 dark:text-gray-400">
-          {t("documents.to_date")}
-          <input type="date" value={toDate} onChange={(event) => { setToDate(event.target.value); setPage(1); }} className={`${controlClass} mt-1 cursor-pointer`} />
-        </label>
-        <div className="flex items-end sm:col-span-2 xl:col-span-6">
-          <button type="button" onClick={clearFilters} className="min-h-11 cursor-pointer rounded-xl px-3 text-sm font-semibold text-primary-700 hover:bg-primary-50 dark:text-primary-300 dark:hover:bg-primary-950/30">
-            {t("documents.clear_filters")}
-          </button>
-        </div>
-      </section>
+      <div className="flex justify-end">
+        <button
+          ref={filterTriggerRef}
+          type="button"
+          onClick={openFilters}
+          title={filterTriggerLabel}
+          aria-label={filterTriggerLabel}
+          className="relative inline-flex size-11 cursor-pointer items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-600 transition-colors hover:border-primary-400 hover:bg-primary-50 hover:text-primary-700 focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 dark:border-slate-700 dark:bg-slate-900 dark:text-gray-300 dark:hover:bg-primary-500/10 dark:hover:text-primary-300 dark:focus-visible:ring-offset-slate-900"
+        >
+          <SlidersHorizontal aria-hidden="true" className="size-5" />
+          {activeFilterCount > 0 && (
+            <span aria-hidden="true" className="absolute -right-1 -top-1 inline-flex size-5 items-center justify-center rounded-full bg-primary-600 text-[11px] font-bold text-white">
+              {activeFilterCount}
+            </span>
+          )}
+        </button>
+      </div>
 
       {loadError ? (
         <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-6 text-center dark:border-red-900/50 dark:bg-red-950/20">
@@ -305,6 +351,100 @@ export default function DocumentsPage() {
           )}
         </>
       )}
+
+      <AnimatePresence>
+        {filtersOpen && (
+          <>
+            <motion.button
+              type="button"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={closeFilters}
+              aria-label={t("common.close")}
+              className="fixed inset-0 z-[100] cursor-default bg-black/30 backdrop-blur-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-500"
+            />
+            <motion.aside
+              ref={drawerRef}
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={{ type: "spring", damping: 25, stiffness: 200 }}
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("documents.history_filter_title")}
+              className="fixed inset-y-0 right-0 z-[101] flex w-full flex-col bg-white shadow-2xl sm:max-w-md dark:bg-slate-900"
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-5 py-4 dark:border-slate-800">
+                <h2 className="min-w-0 text-lg font-semibold text-gray-900 dark:text-gray-100">{t("documents.history_filter_title")}</h2>
+                <button
+                  ref={filterCloseRef}
+                  type="button"
+                  onClick={closeFilters}
+                  aria-label={t("common.close")}
+                  title={t("common.close")}
+                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-xl text-gray-500 transition-colors hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-gray-400 dark:hover:bg-slate-800"
+                >
+                  <X aria-hidden="true" className="size-5" />
+                </button>
+              </div>
+              <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4">
+                <FilterSearch
+                  value={draftFilters.search}
+                  onChange={(value) => setDraftFilters((current) => ({ ...current, search: value }))}
+                  placeholder={t("documents.search_records")}
+                  clearLabel={t("documents.history_filter_clear_search")}
+                  className="[&_input]:pr-12 [&_button]:size-11"
+                />
+                <SearchableSelect
+                  label={t("documents.status")}
+                  items={statusItems}
+                  value={draftFilters.status}
+                  onChange={(value) => setDraftFilters((current) => ({ ...current, status: value as DocumentStatus | "" }))}
+                  placeholder={t("documents.all_statuses")}
+                  searchPlaceholder={t("documents.history_filter_status_search")}
+                  emptyMessage={t("documents.history_filter_no_options")}
+                  noResultsMessage={t("documents.history_filter_no_results")}
+                  portal={false}
+                  className="[&_button]:min-h-11"
+                />
+                <SearchableSelect
+                  label={t("documents.type")}
+                  items={typeItems}
+                  value={draftFilters.documentTypeId}
+                  onChange={(value) => setDraftFilters((current) => ({ ...current, documentTypeId: value }))}
+                  placeholder={t("documents.all_types")}
+                  searchPlaceholder={t("documents.history_filter_type_search")}
+                  emptyMessage={t("documents.history_filter_no_options")}
+                  noResultsMessage={t("documents.history_filter_no_results")}
+                  portal={false}
+                  className="[&_button]:min-h-11"
+                />
+                <DateRangePicker
+                  id="document-history-date-range"
+                  label={t("documents.history_filter_date_range")}
+                  value={{ from: draftFilters.fromDate || null, to: draftFilters.toDate || null }}
+                  onChange={(range) => setDraftFilters((current) => ({
+                    ...current,
+                    fromDate: range.from ?? "",
+                    toDate: range.to ?? "",
+                  }))}
+                />
+              </div>
+              <FilterActions
+                onReset={() => setDraftFilters(emptyFilters)}
+                onApply={applyFilters}
+                applying={loading}
+                hasActiveFilters={hasDraftFilters}
+                applyLabel={t("documents.history_filter_apply")}
+                applyingLabel={t("common.processing")}
+                resetLabel={t("documents.clear_filters")}
+                className="[&_button]:min-h-11"
+              />
+            </motion.aside>
+          </>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

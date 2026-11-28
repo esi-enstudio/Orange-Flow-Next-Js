@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Trash2, Upload } from "lucide-react";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 import { useLanguage } from "@/i18n/useLanguage";
@@ -11,6 +11,7 @@ import {
   type DynamicSource,
   type SourceKind,
   type TemplateAsset,
+  type VariableOption,
 } from "./editorTypes";
 
 const MAX_ASSET_BYTES = 2 * 1024 * 1024;
@@ -19,6 +20,7 @@ const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 interface ImageSourceControlsProps {
   block: AstBlock;
   assets: TemplateAsset[];
+  variables: VariableOption[];
   onPatch: (patch: Partial<AstBlock>) => void;
   onUploadAsset: (file: File) => Promise<boolean>;
   onDeleteAsset: (assetId: number) => Promise<void>;
@@ -29,24 +31,54 @@ interface ImageSourceControlsProps {
 }
 
 export default function ImageSourceControls({
-  block, assets, onPatch, onUploadAsset, onDeleteAsset, onDeleteBlock,
+  block, assets, variables, onPatch, onUploadAsset, onDeleteAsset, onDeleteBlock,
   editable, saving, uploadError,
 }: ImageSourceControlsProps) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const fileRef = useRef<HTMLInputElement>(null);
   const [localError, setLocalError] = useState("");
   const disabled = !editable || saving;
   const kind: SourceKind = block.source_kind === "manual" ? "manual" : "dynamic";
-  const source: DynamicSource = DYNAMIC_SOURCES.includes(block.source as DynamicSource)
+
+  const dynamicOptions = useMemo(() => {
+    const registryOptions = variables
+      .filter((variable) => variable.source?.startsWith("employee.document:")
+        && (variable.data_type === "image" || variable.type === "image"))
+      .map((variable) => ({
+        // The AST stores the registry key, not the employee.document path.
+        source: variable.key,
+        label: language === "bn"
+          ? variable.label_bn || variable.label || variable.source || variable.key
+          : variable.label || variable.source || variable.key,
+      }));
+    const registryBySource = new Map(registryOptions.map((option) => [option.source, option.label]));
+    const options = DYNAMIC_SOURCES.map((source) => ({
+      source,
+      label: registryBySource.get(source) ?? t(`document_template_editor.source_${source}`),
+    }));
+    const seen = new Set(options.map((option) => option.source));
+    registryOptions.forEach((option) => {
+      if (seen.has(option.source)) return;
+      seen.add(option.source);
+      options.push(option);
+    });
+    return options;
+  }, [language, t, variables]);
+
+  const source: DynamicSource = dynamicOptions.some((option) => option.source === block.source)
     ? block.source as DynamicSource
-    : "resignation_letter";
+    : dynamicOptions[0]?.source ?? "resignation_letter";
   const assetId = typeof block.asset_id === "number" ? block.asset_id : null;
 
   const changeKind = (nextKind: SourceKind) => {
     if (nextKind === "manual") {
       onPatch({ source_kind: "manual", source: null, asset_id: assets[0]?.id ?? null });
     } else {
-      onPatch({ source_kind: "dynamic", source: "resignation_letter", asset_id: null });
+      onPatch({
+        source_kind: "dynamic",
+        source: dynamicOptions[0]?.source ?? "resignation_letter",
+        asset_id: null,
+      });
     }
   };
 
@@ -102,9 +134,9 @@ export default function ImageSourceControls({
             disabled={disabled}
             className={`${inputClass} mt-1 cursor-pointer`}
           >
-            {DYNAMIC_SOURCES.map((item) => (
-              <option key={item} value={item}>
-                {t(`document_template_editor.source_${item}`)}
+            {dynamicOptions.map((option) => (
+              <option key={option.source} value={option.source}>
+                {option.label}
               </option>
             ))}
           </select>

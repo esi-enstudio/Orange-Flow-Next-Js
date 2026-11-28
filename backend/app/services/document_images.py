@@ -8,7 +8,14 @@ files are read from private storage through guarded helpers.
 import logging
 from typing import Optional
 
-from app.services import document_ast, document_render, employee_documents, template_assets
+from app.services import (
+    document_ast,
+    document_inputs,
+    document_registry,
+    document_render,
+    employee_documents,
+    template_assets,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +39,19 @@ async def resolve_image_sources(
     template_id: int,
     employee,
     ast: dict,
+    registry: Optional[dict] = None,
+    document_id: Optional[int] = None,
 ) -> tuple[dict[str, str], list[str]]:
-    """Return ``{source: data_uri}`` plus names of sources that could not resolve."""
+    """Return ``{source: data_uri}`` plus names of sources that could not resolve.
+
+    ``registry=None`` keeps the historical behaviour for stored versions (the
+    two built-in sources only). With a merged registry, a dynamic key resolves
+    only when it is an image entry with an ``employee.document:<doc_type>``
+    source; every other key is left in ``missing``. When ``document_id`` is
+    supplied, a private document input for the exact key wins over the legacy
+    employee/document-type lookup; the lookup remains the fallback for older
+    documents and direct employee attachments.
+    """
     images: dict[str, str] = {}
     missing: list[str] = []
     dynamic_sources = document_ast.collect_image_sources(ast)
@@ -45,16 +63,49 @@ async def resolve_image_sources(
 
     resolvable_sources = sorted(dynamic_sources) if employee is not None else []
     for source in resolvable_sources:
+        spec = registry.get(source) if registry is not None else None
+        if registry is not None and not document_registry.is_image_field(spec):
+            missing.append(source)
+            continue
+
+        doc_type = document_registry.document_type_for_source(
+            spec.get("source") if spec else None
+        )
         doc = None
-        if source == "resignation_letter":
-            doc = await employee_documents.latest_document(
-                db, employee.id, ("resignation_letter",), house_id=house_id
-            )
-        elif source == "employee_nid":
-            docs = await employee_documents.latest_nid_documents(
-                db, [employee.id], house_id=house_id
-            )
-            doc = docs.get(employee.id)
+        if document_id is not None:
+            try:
+                doc = await document_inputs.get_generation_input(
+                    db,
+                    document_id=document_id,
+                    input_key=source,
+                    house_id=house_id,
+                )
+            except document_inputs.GenerationInputNotFoundError:
+                doc = None
+        if doc is None:
+            if registry is None:
+                # Frozen stored versions keep the exact lookup they had when saved.
+                if source == "resignation_letter":
+                    doc = await employee_documents.latest_document(
+                        db, employee.id, ("resignation_letter",), house_id=house_id
+                    )
+                elif source == "employee_nid":
+                    docs = await employee_documents.latest_nid_documents(
+                        db, [employee.id], house_id=house_id
+                    )
+                    doc = docs.get(employee.id)
+            elif source == "employee_nid" and doc_type == "nid":
+                # The built-in NID source keeps its scan-selection heuristic even
+                # when the merged registry supplies its definition.
+                docs = await employee_documents.latest_nid_documents(
+                    db, [employee.id], house_id=house_id
+                )
+                doc = docs.get(employee.id)
+            elif doc_type is not None:
+                doc = await employee_documents.latest_document(
+                    db, employee.id, (doc_type,), house_id=house_id
+                )
+
         if doc is None:
             missing.append(source)
             continue

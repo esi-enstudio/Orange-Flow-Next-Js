@@ -15,14 +15,26 @@ import hashlib
 import re
 import uuid
 from datetime import date, datetime, time, timedelta
-from typing import Literal, Optional
+from typing import Literal, NoReturn, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.documents import (
+    DocumentField,
     DocumentLetterhead,
     DocumentSignatory,
     DocumentTemplate,
@@ -60,9 +72,11 @@ from app.schemas.documents import (
     TemplateVersionIn,
 )
 from app.services import document_assets
-from app.services import document_ast, document_images, document_render
-from app.services import document_numbering, document_pdf
+from app.services import document_ast, document_images, document_registry, document_render
+from app.services import document_inputs, document_numbering, document_pdf
 from app.services import document_service as svc
+from app.services import document_types as type_svc
+from app.services import employee_documents as employee_document_svc
 from app.services import house_letterhead
 from app.services import template_assets
 from app.utils.activity_logger import log_activity
@@ -75,7 +89,50 @@ router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
 
 VIEW = "documents.templates.view"
 MANAGE = "documents.templates.manage"
+TYPE_VIEW = "documents.types.view"
+TYPE_MANAGE = "documents.types.manage"
+FIELD_VIEW = "documents.fields.view"
+FIELD_MANAGE = "documents.fields.manage"
+DRAFT_CREATE = "documents.create"
+DRAFT_EDIT = "documents.edit"
 MODULE = "document_template"
+
+# Static keys cannot be redefined by a tenant. The two built-in image sources
+# live in the registry service rather than `document_ast.VARIABLES`.
+BUILTIN_FIELD_KEYS = frozenset(document_ast.VARIABLES) | frozenset(
+    document_registry.BUILTIN_IMAGE_FIELDS
+)
+# Only namespaces the renderer can actually resolve are accepted as sources.
+FIELD_SOURCE_RE = re.compile(
+    r"(?:employee|house|document|signatory)\.[A-Za-z_][A-Za-z0-9_]*"
+)
+FIELD_IMAGE_SOURCE_RE = re.compile(
+    re.escape(document_registry.IMAGE_SOURCE_PREFIX) + r"[A-Za-z0-9_-]{1,40}"
+)
+FIELD_DATA_TYPES = frozenset({"text", "image"})
+
+
+class _TemplateCreatePayload(TemplateCreateIn):
+    """Create payload carrying the template-level letterhead mode."""
+
+    letterhead_mode: str = "house"
+
+
+class _TemplateUpdatePayload(TemplateUpdateIn):
+    """Update payload carrying an optional letterhead-mode change."""
+
+    letterhead_mode: Optional[str] = None
+
+
+class _PreviewAstPayload(PreviewAstIn):
+    """Unsaved preview payload with an optional letterhead-mode fallback.
+
+    A registered template always supplies the mode. The explicit value is only
+    used when no template can be identified, and is validated in both cases.
+    """
+
+    template_id: Optional[int] = None
+    letterhead_mode: Optional[str] = None
 
 
 def _pagination(page: int, per_page: int, total: int) -> dict:
@@ -210,6 +267,37 @@ def _house_render_path(house: House) -> Optional[str]:
     if relative.startswith("letterheads/"):
         return relative
     return f"letterheads/{relative}"
+
+
+async def _resolve_branding_for_mode(
+    db: AsyncSession,
+    *,
+    house_id: int,
+    letterhead_id: Optional[int],
+    house: Optional[House],
+    mode: str,
+    include_letterhead: bool = True,
+) -> tuple[Optional[DocumentLetterhead], Optional[str]]:
+    """Resolve letterhead + house image consistently for generation and preview.
+
+    Keeping this in one place prevents the editor preview from disagreeing with
+    the generated PDF. The ``house`` branch deliberately keeps the original
+    house-image-first helper unchanged.
+    """
+    if not include_letterhead:
+        return None, None
+    mode = svc._validated_letterhead_mode(mode or "house")
+    if mode == "none":
+        return None, None
+    if mode == "global":
+        return (
+            await svc.resolve_letterhead(db, house_id, letterhead_id=letterhead_id),
+            None,
+        )
+    return (
+        await _resolve_letterhead_for_house(db, house_id, letterhead_id, house=house),
+        _house_render_path(house),
+    )
 
 
 def _serialize_document(document: GeneratedDocument) -> dict:
@@ -630,7 +718,15 @@ async def _render_document_version(
     if template is None:
         raise HTTPException(status_code=422, detail={"code": "TEMPLATE_MISSING", "message": "The saved template is unavailable"})
 
-    ast = svc._validated_ast(template_version.content_json)
+    # Generation uses only the saved version's frozen schema. No live registry
+    # lookup: a later field edit or deactivation cannot change an old version.
+    frozen_registry = document_registry.registry_from_schema(
+        template_version.variables_schema
+    )
+    frozen_keys = document_registry.allowed_keys_from_schema(
+        template_version.variables_schema
+    )
+    ast = svc._validated_ast(template_version.content_json, registry=frozen_registry)
     is_resignation = document_type.code == "RESIGNATION"
     required_keys = document_ast.collect_required_image_keys(ast)
     images: dict = {}
@@ -644,6 +740,8 @@ async def _render_document_version(
             template_id=template.id,
             employee=employee,
             ast=ast,
+            registry=frozen_registry,
+            document_id=document.id,
         )
     unresolved = sorted(required_keys & set(missing_images))
     if unresolved:
@@ -668,8 +766,15 @@ async def _render_document_version(
             prefix=document_type.number_prefix,
         )
 
-    letterhead = await _resolve_letterhead_for_house(
-        db, document.house_id, document.letterhead_id, house=house
+    # The template mode decides which branding source generation may use.
+    # Previously generated documents keep their own HTML/PDF snapshot, so a
+    # later mode change never rewrites what was already produced.
+    letterhead, house_render_path = await _resolve_branding_for_mode(
+        db,
+        house_id=document.house_id,
+        letterhead_id=document.letterhead_id,
+        house=house,
+        mode=template.letterhead_mode or "house",
     )
     signatory = await svc.resolve_signatory(
         db, house_id=document.house_id, signatory_id=document.signatory_id
@@ -698,8 +803,10 @@ async def _render_document_version(
         letterhead=letterhead,
         signatory=signatory,
         title=document.document_title,
-        house_letterhead_path=_house_render_path(house),
+        house_letterhead_path=house_render_path,
         images=images,
+        registry=frozen_registry,
+        allowed_variables=frozen_keys,
     )
     stored_path = None
     document_id = document.id
@@ -835,33 +942,769 @@ def _validate_asset_values(payload: dict) -> None:
 # Types & variables
 # --------------------------------------------------------------------------- #
 
+def _raise_type_error(exc) -> NoReturn:
+    """Map a service error onto the document module's HTTP error shape."""
+    raise HTTPException(
+        status_code=exc.status_code,
+        detail={
+            "code": exc.code,
+            "message": exc.message,
+            "fields": exc.fields or {},
+        },
+    )
+
+
+def _type_values(row: DocumentType) -> dict:
+    """Audit snapshot; the public payload stays byte-compatible with `serialize_type`."""
+    return {
+        **svc.serialize_type(row),
+        "house_id": row.house_id,
+        "base_type_id": row.base_type_id,
+    }
+
+
+async def _audit_type(
+    db: AsyncSession,
+    request: Request,
+    user: User,
+    action: str,
+    row: DocumentType,
+    *,
+    old_values: Optional[dict] = None,
+    new_values: Optional[dict] = None,
+) -> None:
+    await log_activity(
+        db,
+        user_id=user.id,
+        user_name=getattr(user, "name", None),
+        module="documents",
+        action=action,
+        record_id=row.id,
+        record_identifier=row.code,
+        old_values=old_values,
+        new_values=new_values,
+        request=request,
+        status_code=200,
+        commit=False,
+    )
+
+
+async def _visible_types(
+    db: AsyncSession,
+    *,
+    house_context: Optional[int],
+    page: int,
+    per_page: int,
+    search: Optional[str],
+    include_inactive: bool,
+) -> tuple[list[DocumentType], int]:
+    """Effective list with correct totals when inactive rows are hidden."""
+    if include_inactive:
+        return await type_svc.list_document_types(
+            db, house_id=house_context, page=page, per_page=per_page, search=search
+        )
+
+    # The service paginates after the global/override overlay. Collect the
+    # small catalog first so filtering inactive rows keeps `total` accurate.
+    rows: list[DocumentType] = []
+    page_number = 1
+    while True:
+        batch, total = await type_svc.list_document_types(
+            db, house_id=house_context, page=page_number, per_page=100, search=search
+        )
+        rows.extend(batch)
+        if len(rows) >= total or not batch:
+            break
+        page_number += 1
+    rows = [row for row in rows if row.is_active]
+    total = len(rows)
+    offset = (page - 1) * per_page
+    return rows[offset : offset + per_page], total
+
+
+async def _type_for_write(
+    db: AsyncSession, type_id: int, house_context: Optional[int]
+) -> DocumentType:
+    """Load only a global row or the caller's house row; never a foreign one."""
+    query = select(DocumentType).where(
+        DocumentType.id == type_id,
+        DocumentType.is_deleted.is_(False),
+    )
+    if house_context is None:
+        query = query.where(DocumentType.house_id.is_(None))
+    else:
+        query = query.where(
+            or_(
+                DocumentType.house_id.is_(None),
+                DocumentType.house_id == house_context,
+            )
+        )
+    row = (await db.execute(query.limit(1))).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "TYPE_NOT_FOUND",
+                "message": "Document type not found",
+                "fields": {},
+            },
+        )
+    return row
+
+
+def _type_write_scope(
+    row: DocumentType, house_context: Optional[int], user: User
+) -> Optional[int]:
+    """Global writes need the super-admin (no-house) context."""
+    if row.house_id is None:
+        if not is_super_admin_user(user):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "TYPE_FORBIDDEN",
+                    "message": "Global document types can only be changed by a super admin",
+                    "fields": {},
+                },
+            )
+        return None
+    if house_context is None:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "HOUSE_CONTEXT_REQUIRED",
+                "message": "Select a house first (X-House-ID header)",
+                "fields": {},
+            },
+        )
+    return house_context
+
+
 @router.get("/types")
 async def list_document_types(
+    page: int = Query(1, ge=1),
+    per_page: int = Query(20, ge=1, le=100),
+    search: Optional[str] = Query(None),
     include_inactive: bool = Query(False),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(has_any_permission([VIEW, "documents.create"])),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(
+        has_any_permission([TYPE_VIEW, TYPE_MANAGE, VIEW, "documents.create"])
+    ),
 ):
-    data = await svc.list_types(db, include_inactive=include_inactive)
-    return {"success": True, "data": data}
+    try:
+        rows, total = await _visible_types(
+            db,
+            house_context=house_context,
+            page=page,
+            per_page=per_page,
+            search=search,
+            include_inactive=include_inactive,
+        )
+    except type_svc.DocumentTypeError as exc:
+        _raise_type_error(exc)
+    return {
+        "success": True,
+        "data": [svc.serialize_type(row) for row in rows],
+        "page": page,
+        "per_page": per_page,
+        "total": total,
+    }
+
+
+@router.post("/types", status_code=status.HTTP_201_CREATED)
+async def create_document_type(
+    request: Request,
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(has_permission(TYPE_MANAGE)),
+):
+    scope = payload.get("scope")
+    values = {
+        "name": payload.get("name"),
+        "name_bn": payload.get("name_bn"),
+        "number_prefix": payload.get("number_prefix"),
+        "description": payload.get("description"),
+        "is_active": payload.get("is_active", True),
+        "user": current_user,
+    }
+    try:
+        if scope == "global":
+            if not is_super_admin_user(current_user):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "TYPE_FORBIDDEN",
+                        "message": "Global document types can only be changed by a super admin",
+                        "fields": {},
+                    },
+                )
+            row = await type_svc.create_document_type(
+                db, house_id=None, code=payload.get("code"), **values
+            )
+        elif scope == "house":
+            if house_context is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "HOUSE_CONTEXT_REQUIRED",
+                        "message": "Select a house first (X-House-ID header)",
+                        "fields": {},
+                    },
+                )
+            base_type_id = payload.get("base_type_id")
+            if not isinstance(base_type_id, int) or isinstance(base_type_id, bool):
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": "VALIDATION_ERROR",
+                        "message": "base_type_id is required",
+                        "fields": {"base_type_id": "Invalid base document type"},
+                    },
+                )
+            row = await type_svc.create_type_override(
+                db, house_id=house_context, base_type_id=base_type_id, **values
+            )
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "VALIDATION_ERROR",
+                    "message": "scope must be global or house",
+                    "fields": {"scope": "Invalid scope"},
+                },
+            )
+    except type_svc.DocumentTypeError as exc:
+        _raise_type_error(exc)
+
+    await _audit_type(db, request, current_user, "create", row, new_values=_type_values(row))
+    await db.commit()
+    await db.refresh(row)
+    return {"success": True, "data": svc.serialize_type(row)}
+
+
+@router.patch("/types/{type_id}")
+async def update_document_type(
+    type_id: int,
+    request: Request,
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(has_permission(TYPE_MANAGE)),
+):
+    row = await _type_for_write(db, type_id, house_context)
+    write_scope = _type_write_scope(row, house_context, current_user)
+    before = _type_values(row)
+    try:
+        updated = await type_svc.update_document_type(
+            db, row, house_id=write_scope, user=current_user, changes=payload
+        )
+    except type_svc.DocumentTypeError as exc:
+        _raise_type_error(exc)
+
+    await _audit_type(
+        db, request, current_user, "edit", updated,
+        old_values=before, new_values=_type_values(updated),
+    )
+    await db.commit()
+    await db.refresh(updated)
+    return {"success": True, "data": svc.serialize_type(updated)}
+
+
+@router.delete("/types/{type_id}")
+async def delete_document_type(
+    type_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(has_permission(TYPE_MANAGE)),
+):
+    row = await _type_for_write(db, type_id, house_context)
+    write_scope = _type_write_scope(row, house_context, current_user)
+    before = _type_values(row)
+    try:
+        await type_svc.delete_document_type(
+            db, row, house_id=write_scope, user=current_user
+        )
+    except type_svc.DocumentTypeError as exc:
+        _raise_type_error(exc)
+
+    await _audit_type(db, request, current_user, "delete", row, old_values=before)
+    await db.commit()
+    return {"success": True, "data": {"id": type_id}}
 
 
 @router.get("/variables")
 async def list_variables(
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
     current_user: User = Depends(has_permission(VIEW)),
 ):
     """Variable registry, so an editor can offer the available placeholders."""
+    registry = await document_registry.load_registry(db, house_context)
     data = [
         {
             "key": key,
             "label": spec["label"],
-            "label_bn": spec.get("label_bn", ""),
-            "type": spec.get("type", "text"),
-            "source": spec.get("source"),
-            "readonly": bool(spec.get("readonly")),
+            "label_bn": spec["label_bn"],
+            "type": spec["type"],
+            "source": spec["source"],
+            "readonly": spec["is_readonly"],
+            "data_type": spec["data_type"],
+            "is_required": spec["is_required"],
+            "is_built_in": spec["is_built_in"],
         }
-        for key, spec in sorted(document_ast.VARIABLES.items())
+        for key, spec in sorted(registry.items())
     ]
     return {"success": True, "data": data}
+
+
+# --------------------------------------------------------------------------- #
+# Document field registry
+# --------------------------------------------------------------------------- #
+
+def _raise_field_error(
+    status_code: int, code: str, message: str, fields: Optional[dict] = None
+) -> NoReturn:
+    raise HTTPException(
+        status_code=status_code,
+        detail={"code": code, "message": message, "fields": fields or {}},
+    )
+
+
+def _clean_field_values(payload: dict, *, partial: bool = False) -> dict:
+    """Normalise an API field body into `DocumentField` column values.
+
+    The public key for the widget is `type`; the ORM column stays `field_type`.
+    Server-owned values (`house_id`, `is_built_in`, soft-delete columns) are
+    deliberately ignored rather than copied from the request.
+    """
+    if not isinstance(payload, dict):
+        _raise_field_error(422, "VALIDATION_ERROR", "A JSON object is required")
+    values: dict = {}
+    errors: dict = {}
+
+    if not partial or "key" in payload:
+        key = payload.get("key")
+        if (
+            not isinstance(key, str)
+            or not key
+            or key != key.strip()
+            or len(key) > 100
+            or not document_ast.PLACEHOLDER_RE.fullmatch("{{ " + key + " }}")
+        ):
+            errors["key"] = "Use letters, digits and underscores; do not start with a digit"
+        else:
+            values["key"] = key
+
+    if not partial or "label" in payload:
+        label = payload.get("label")
+        if not isinstance(label, str) or not label.strip() or len(label) > 200:
+            errors["label"] = "Enter a label of 1 to 200 characters"
+        else:
+            values["label"] = label.strip()
+
+    if not partial or "label_bn" in payload:
+        label_bn = payload.get("label_bn")
+        if label_bn is not None and (
+            not isinstance(label_bn, str) or len(label_bn) > 200
+        ):
+            errors["label_bn"] = "The Bangla label must be 200 characters or fewer"
+        else:
+            values["label_bn"] = (label_bn or "").strip() or None
+
+    field_type = None
+    if not partial or "type" in payload:
+        field_type = payload.get("type")
+        if field_type not in document_ast.FIELD_TYPES:
+            errors["type"] = "Choose one of the supported field types"
+        else:
+            values["field_type"] = field_type
+
+    if not partial or "data_type" in payload or field_type is not None:
+        data_type = payload.get("data_type")
+        if data_type is None:
+            values["data_type"] = "image" if field_type == "image" else "text"
+        elif data_type not in FIELD_DATA_TYPES:
+            errors["data_type"] = "Choose text or image"
+        else:
+            values["data_type"] = "image" if field_type == "image" else data_type
+
+    if not partial or "source" in payload:
+        source = payload.get("source")
+        if source in (None, ""):
+            values["source"] = None
+        elif (
+            not isinstance(source, str)
+            or len(source) > 200
+            or not (
+                FIELD_SOURCE_RE.fullmatch(source)
+                or FIELD_IMAGE_SOURCE_RE.fullmatch(source)
+            )
+        ):
+            errors["source"] = (
+                "Use employee.field, house.field, document.field, "
+                "signatory.field or employee.document:<name>"
+            )
+        else:
+            values["source"] = source.strip()
+
+    if not partial or "options" in payload:
+        options = payload.get("options") or []
+        if (
+            not isinstance(options, list)
+            or len(options) > 100
+            or any(not isinstance(option, str) or len(option) > 200 for option in options)
+        ):
+            errors["options"] = "Provide up to 100 text options"
+        else:
+            values["options_json"] = list(options)
+
+    if not partial or "default_value" in payload:
+        default_value = payload.get("default_value")
+        if default_value is not None and (
+            not isinstance(default_value, str) or len(default_value) > 500
+        ):
+            errors["default_value"] = "The default value must be 500 characters or fewer"
+        else:
+            values["default_value"] = default_value or None
+
+    for name, default in (
+        ("is_readonly", False),
+        ("is_required", False),
+        ("is_active", True),
+    ):
+        if not partial or name in payload:
+            value = payload.get(name, default)
+            if not isinstance(value, bool):
+                errors[name] = "Must be true or false"
+            else:
+                values[name] = value
+
+    if errors:
+        _raise_field_error(
+            422, "VALIDATION_ERROR", "One or more fields are invalid", errors
+        )
+    return values
+
+
+def _field_values(row: DocumentField) -> dict:
+    """Audit snapshot using the public `type` key, never the ORM column name."""
+    return {
+        "id": row.id,
+        "house_id": row.house_id,
+        "key": row.key,
+        "label": row.label,
+        "label_bn": row.label_bn,
+        "type": row.field_type,
+        "source": row.source,
+        "data_type": row.data_type,
+        "options": list(row.options_json or []),
+        "default_value": row.default_value,
+        "is_readonly": bool(row.is_readonly),
+        "is_required": bool(row.is_required),
+        "is_active": bool(row.is_active),
+        "is_built_in": bool(row.is_built_in),
+    }
+
+
+def _serialize_field_entry(key: str, spec: dict, row: Optional[DocumentField]) -> dict:
+    return {
+        "id": row.id if row is not None else None,
+        "house_id": row.house_id if row is not None else None,
+        "key": key,
+        "label": spec["label"],
+        "label_bn": spec["label_bn"],
+        "type": spec["type"],
+        "source": spec["source"],
+        "data_type": spec["data_type"],
+        "options": list(spec["options"]),
+        "default_value": spec["default_value"],
+        "is_readonly": bool(spec["is_readonly"]),
+        "is_required": bool(spec["is_required"]),
+        "is_active": bool(row.is_active) if row is not None else True,
+        "is_built_in": bool(spec["is_built_in"]),
+    }
+
+
+async def _field_rows_by_key(
+    db: AsyncSession, house_context: Optional[int]
+) -> dict[str, DocumentField]:
+    query = select(DocumentField).where(DocumentField.is_deleted.is_(False))
+    if house_context is None:
+        query = query.where(DocumentField.house_id.is_(None))
+    else:
+        query = query.where(
+            or_(
+                DocumentField.house_id.is_(None),
+                DocumentField.house_id == house_context,
+            )
+        )
+    rows = (await db.execute(query)).unique().scalars().all()
+    by_key = {row.key: row for row in rows if row.house_id is None}
+    if house_context is not None:
+        by_key.update(
+            {row.key: row for row in rows if row.house_id == house_context}
+        )
+    return by_key
+
+
+def _require_field_write_scope(
+    scope: str, house_context: Optional[int], user: User
+) -> Optional[int]:
+    if scope == "global":
+        if not is_super_admin_user(user):
+            _raise_field_error(
+                403,
+                "FIELD_FORBIDDEN",
+                "Global document fields can only be changed by a super admin",
+            )
+        return None
+    if house_context is None:
+        _raise_field_error(
+            400, "HOUSE_CONTEXT_REQUIRED", "Select a house first (X-House-ID header)"
+        )
+    return house_context
+
+
+def _assert_builtin_field_allowed(
+    key: str, row: Optional[DocumentField], user: User
+) -> None:
+    if key in BUILTIN_FIELD_KEYS or (row is not None and row.is_built_in):
+        if not is_super_admin_user(user):
+            _raise_field_error(
+                403,
+                "FIELD_FORBIDDEN",
+                "Built-in document fields can only be changed by a super admin",
+            )
+
+
+async def _field_for_write(
+    db: AsyncSession, field_id: int, house_context: Optional[int]
+) -> DocumentField:
+    row = await db.get(DocumentField, field_id)
+    if row is None or row.is_deleted:
+        _raise_field_error(404, "FIELD_NOT_FOUND", "Document field not found")
+    if row.house_id is not None and row.house_id != house_context:
+        _raise_field_error(404, "FIELD_NOT_FOUND", "Document field not found in this house")
+    return row
+
+
+async def _assert_field_key_available(
+    db: AsyncSession, key: str, house_id: Optional[int], *, exclude_id: Optional[int] = None
+) -> None:
+    query = select(DocumentField.id).where(
+        DocumentField.key == key,
+        DocumentField.is_deleted.is_(False),
+    )
+    if house_id is None:
+        query = query.where(DocumentField.house_id.is_(None))
+    else:
+        query = query.where(DocumentField.house_id == house_id)
+    if exclude_id is not None:
+        query = query.where(DocumentField.id != exclude_id)
+    if (await db.execute(query.limit(1))).scalar_one_or_none() is not None:
+        _raise_field_error(
+            409, "FIELD_KEY_TAKEN", "A field with this key already exists in the scope"
+        )
+
+
+async def _assert_field_not_in_published_schema(
+    db: AsyncSession, key: str, house_id: Optional[int]
+) -> None:
+    """A published version keeps its field key; it cannot be soft-deleted."""
+    query = (
+        select(DocumentTemplateVersion.variables_schema)
+        .join(DocumentTemplate, DocumentTemplate.id == DocumentTemplateVersion.template_id)
+        .where(DocumentTemplateVersion.is_published.is_(True))
+    )
+    if house_id is not None:
+        query = query.where(
+            or_(
+                DocumentTemplate.house_id.is_(None),
+                DocumentTemplate.house_id == house_id,
+            )
+        )
+    schemas = (await db.execute(query)).scalars().all()
+    for schema in schemas:
+        fields = schema.get("fields") if isinstance(schema, dict) else None
+        if not isinstance(fields, list):
+            continue
+        if any(isinstance(field, dict) and field.get("key") == key for field in fields):
+            _raise_field_error(
+                409,
+                "FIELD_IN_USE",
+                "A published template version still uses this field",
+            )
+
+
+async def _audit_field(
+    db: AsyncSession,
+    request: Request,
+    user: User,
+    action: str,
+    row: DocumentField,
+    *,
+    old_values: Optional[dict] = None,
+    new_values: Optional[dict] = None,
+) -> None:
+    await log_activity(
+        db,
+        user_id=user.id,
+        user_name=getattr(user, "name", None),
+        module=MODULE,
+        action=action,
+        record_id=row.id,
+        record_identifier=row.key,
+        old_values=old_values,
+        new_values=new_values,
+        request=request,
+        status_code=200,
+        commit=False,
+    )
+
+
+@router.get("/fields")
+async def list_document_fields(
+    page: int = Query(1, ge=1),
+    per_page: int = Query(20, ge=1, le=100),
+    search: Optional[str] = Query(None, max_length=100),
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(has_any_permission([FIELD_VIEW, FIELD_MANAGE])),
+):
+    registry = await document_registry.load_registry(db, house_context)
+    row_by_key = await _field_rows_by_key(db, house_context)
+    entries = [
+        _serialize_field_entry(key, spec, row_by_key.get(key))
+        for key, spec in registry.items()
+    ]
+    if search and search.strip():
+        term = search.strip().casefold()
+        entries = [
+            entry
+            for entry in entries
+            if term in entry["key"].casefold()
+            or term in entry["label"].casefold()
+            or term in (entry["label_bn"] or "").casefold()
+        ]
+    entries.sort(key=lambda entry: (entry["house_id"] is not None, entry["key"]))
+    total = len(entries)
+    offset = (page - 1) * per_page
+    return {
+        "success": True,
+        "data": entries[offset : offset + per_page],
+        "page": page,
+        "per_page": per_page,
+        "total": total,
+        "pagination": _pagination(page, per_page, total),
+    }
+
+
+@router.post("/fields", status_code=status.HTTP_201_CREATED)
+async def create_document_field(
+    request: Request,
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(has_permission(FIELD_MANAGE)),
+):
+    values = _clean_field_values(payload)
+    scope = payload.get("scope", "house")
+    if scope not in ("global", "house"):
+        _raise_field_error(
+            422, "VALIDATION_ERROR", "scope must be global or house", {"scope": "Invalid scope"}
+        )
+    house_id = _require_field_write_scope(scope, house_context, current_user)
+    _assert_builtin_field_allowed(values["key"], None, current_user)
+    await _assert_field_key_available(db, values["key"], house_id)
+
+    row = DocumentField(
+        house_id=house_id,
+        is_built_in=False,
+        created_by=current_user.id,
+        updated_by=current_user.id,
+        **values,
+    )
+    db.add(row)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        _raise_field_error(
+            409, "FIELD_KEY_TAKEN", "A field with this key already exists in the scope"
+        )
+    await _audit_field(db, request, current_user, "create", row, new_values=_field_values(row))
+    await db.commit()
+    await db.refresh(row)
+    return {"success": True, "data": _field_values(row)}
+
+
+@router.patch("/fields/{field_id}")
+async def update_document_field(
+    field_id: int,
+    request: Request,
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(has_permission(FIELD_MANAGE)),
+):
+    row = await _field_for_write(db, field_id, house_context)
+    _require_field_write_scope(
+        "global" if row.house_id is None else "house", house_context, current_user
+    )
+    values = _clean_field_values(payload, partial=True)
+    # Image fields stay image-backed even when a partial edit only touches the
+    # data type; changing that needs an explicit `type` change.
+    if "field_type" not in values and row.field_type == "image":
+        values["data_type"] = "image"
+    next_key = values.get("key", row.key)
+    _assert_builtin_field_allowed(next_key, row, current_user)
+    if next_key != row.key:
+        await _assert_field_key_available(
+            db, next_key, row.house_id, exclude_id=row.id
+        )
+    before = _field_values(row)
+    for name, value in values.items():
+        setattr(row, name, value)
+    row.updated_by = current_user.id
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        _raise_field_error(
+            409, "FIELD_KEY_TAKEN", "A field with this key already exists in the scope"
+        )
+    await _audit_field(
+        db, request, current_user, "edit", row,
+        old_values=before, new_values=_field_values(row),
+    )
+    await db.commit()
+    await db.refresh(row)
+    return {"success": True, "data": _field_values(row)}
+
+
+@router.delete("/fields/{field_id}")
+async def delete_document_field(
+    field_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(has_permission(FIELD_MANAGE)),
+):
+    row = await _field_for_write(db, field_id, house_context)
+    _require_field_write_scope(
+        "global" if row.house_id is None else "house", house_context, current_user
+    )
+    _assert_builtin_field_allowed(row.key, row, current_user)
+    await _assert_field_not_in_published_schema(db, row.key, row.house_id)
+    before = _field_values(row)
+    row.is_deleted = True
+    row.deleted_at = now_naive()
+    row.deleted_by = current_user.id
+    await _audit_field(db, request, current_user, "delete", row, old_values=before)
+    await db.commit()
+    return {"success": True, "data": {"id": row.id, "deleted": True}}
 
 
 # --------------------------------------------------------------------------- #
@@ -1355,7 +2198,7 @@ async def list_templates(
 
 @router.post("/templates", status_code=status.HTTP_201_CREATED)
 async def create_template(
-    payload: TemplateCreateIn,
+    payload: _TemplateCreatePayload,
     request: Request,
     db: AsyncSession = Depends(get_db),
     house_context: Optional[int] = Depends(get_house_context),
@@ -1368,12 +2211,14 @@ async def create_template(
             detail={"code": "HOUSE_REQUIRED", "message": "Select a house first (X-House-ID header)"},
         )
 
+    registry = await document_registry.load_registry(db, house_id)
     template, version = await svc.create_template(
         db,
         document_type_id=payload.document_type_id,
         house_id=house_id,
         name=payload.name,
         template_mode=payload.template_mode,
+        letterhead_mode=payload.letterhead_mode,
         description=payload.description,
         is_default=payload.is_default,
         content_json=payload.content_json,
@@ -1381,10 +2226,16 @@ async def create_template(
         version_notes=payload.version_notes,
         publish=payload.publish,
         user=current_user,
+        registry=registry,
     )
     await _audit(
         db, request, current_user, "create", template,
-        new_values={"name": template.name, "scope": payload.scope, "version": version.version_number},
+        new_values={
+            "name": template.name,
+            "scope": payload.scope,
+            "letterhead_mode": template.letterhead_mode,
+            "version": version.version_number,
+        },
     )
     await db.commit()
     await db.refresh(template)
@@ -1608,7 +2459,7 @@ async def delete_template_asset(
 @router.patch("/templates/{template_id}")
 async def update_template(
     template_id: int,
-    payload: TemplateUpdateIn,
+    payload: _TemplateUpdatePayload,
     request: Request,
     db: AsyncSession = Depends(get_db),
     house_context: Optional[int] = Depends(get_house_context),
@@ -1620,6 +2471,7 @@ async def update_template(
         "description": template.description,
         "is_default": template.is_default,
         "is_active": template.is_active,
+        "letterhead_mode": template.letterhead_mode,
     }
     await svc.update_template(
         db, template, house_id=house_context, user=current_user,
@@ -1739,6 +2591,7 @@ async def create_version(
     current_user: User = Depends(has_permission(MANAGE)),
 ):
     template = await svc.get_template(db, template_id)
+    registry = await document_registry.load_registry(db, house_context)
     version = await svc.add_version(
         db,
         template,
@@ -1748,6 +2601,7 @@ async def create_version(
         variables_schema=payload.variables_schema,
         version_notes=payload.version_notes,
         publish=payload.publish,
+        registry=registry,
     )
     await _audit(
         db, request, current_user, "edit", template,
@@ -1823,14 +2677,23 @@ async def render_preview(
     scope_house_id = house_context or 0
     house = await db.get(House, house_context) if house_context is not None else None
     employee = await _employee_for_house(db, payload.employee_id, scope_house_id)
-    letterhead = await _resolve_letterhead_for_house(
-        db, scope_house_id, payload.letterhead_id, house=house
+    letterhead, house_render_path = await _resolve_branding_for_mode(
+        db,
+        house_id=scope_house_id,
+        letterhead_id=payload.letterhead_id,
+        house=house,
+        mode=template.letterhead_mode or "house",
+        include_letterhead=payload.include_letterhead,
     )
     signatory = await svc.resolve_signatory(
         db, house_id=scope_house_id, signatory_id=payload.signatory_id
     )
 
     fields = (version.variables_schema or {}).get("fields", [])
+    # Saved-version preview must match generation: both read only the frozen
+    # schema, so a deactivated or edited field cannot invalidate the version.
+    frozen_registry = document_registry.registry_from_schema(version.variables_schema)
+    frozen_keys = document_registry.allowed_keys_from_schema(version.variables_schema)
     values = dict(document_render.preview_values(fields))
     submitted = {**payload.document_data, **payload.values}
     values.update(_clean_document_data(fields, submitted))
@@ -1848,6 +2711,16 @@ async def render_preview(
         signatory=signatory,
         resignation=is_resignation,
     )
+    images: dict = {}
+    if document_ast.collect_image_sources(version.content_json):
+        images, _ = await document_images.resolve_image_sources(
+            db,
+            house_id=scope_house_id,
+            template_id=template.id,
+            employee=employee,
+            ast=version.content_json,
+            registry=frozen_registry,
+        )
     html_document = document_render.render_html(
         version.content_json,
         context,
@@ -1855,7 +2728,10 @@ async def render_preview(
         signatory=signatory,
         title=template.name,
         embed_fonts=False,
-        house_letterhead_path=_house_render_path(house),
+        house_letterhead_path=house_render_path,
+        images=images,
+        registry=frozen_registry,
+        allowed_variables=frozen_keys,
     )
     return {
         "success": True,
@@ -1870,23 +2746,47 @@ async def render_preview(
 
 @router.post("/render/preview-ast")
 async def render_preview_ast(
-    payload: PreviewAstIn,
+    payload: _PreviewAstPayload,
     db: AsyncSession = Depends(get_db),
     house_context: Optional[int] = Depends(get_house_context),
     current_user: User = Depends(has_permission(VIEW)),
 ):
     """Render an unsaved AST exactly as generation would, with no DB writes."""
-    template = await svc.get_template(db, payload.template_id)
-    svc.assert_template_readable(template, house_context)
-    ast = svc._validated_ast(payload.content_json)
-    preview_type = await db.get(DocumentType, template.document_type_id)
+    template = (
+        await svc.get_template(db, payload.template_id)
+        if payload.template_id is not None
+        else None
+    )
+    if template is not None:
+        svc.assert_template_readable(template, house_context)
+    if payload.letterhead_mode is not None:
+        svc._validated_letterhead_mode(payload.letterhead_mode)
+    preview_mode = (
+        template.letterhead_mode
+        if template is not None
+        else payload.letterhead_mode or "house"
+    )
+    preview_title = template.name if template is not None else "Preview"
+    preview_template_id = template.id if template is not None else None
+    registry = await document_registry.load_registry(db, house_context)
+    ast = svc._validated_ast(payload.content_json, registry=registry)
+    preview_type = (
+        await db.get(DocumentType, template.document_type_id)
+        if template is not None
+        else None
+    )
     is_resignation = preview_type is not None and preview_type.code == "RESIGNATION"
 
     scope_house_id = house_context or 0
     house = await db.get(House, house_context) if house_context is not None else None
     employee = await _employee_for_house(db, payload.employee_id, scope_house_id)
-    letterhead = await _resolve_letterhead_for_house(
-        db, scope_house_id, payload.letterhead_id, house=house
+    letterhead, house_render_path = await _resolve_branding_for_mode(
+        db,
+        house_id=scope_house_id,
+        letterhead_id=payload.letterhead_id,
+        house=house,
+        mode=preview_mode or "house",
+        include_letterhead=payload.include_letterhead,
     )
     signatory = await svc.resolve_signatory(
         db, house_id=scope_house_id, signatory_id=payload.signatory_id
@@ -1905,7 +2805,7 @@ async def render_preview_ast(
         document={
             "document_number": "PREVIEW",
             "document_date": preview_date,
-            "document_title": template.name,
+            "document_title": preview_title,
         },
         signatory=signatory,
         resignation=is_resignation,
@@ -1913,24 +2813,29 @@ async def render_preview_ast(
     images, missing_images = await document_images.resolve_image_sources(
         db,
         house_id=scope_house_id,
-        template_id=template.id,
+        template_id=preview_template_id or 0,
         employee=employee,
         ast=ast,
+        registry=registry,
     )
     html_document = document_render.render_html(
         ast,
         context,
         letterhead=letterhead,
         signatory=signatory,
-        title=template.name,
+        title=preview_title,
         embed_fonts=False,
-        house_letterhead_path=_house_render_path(house),
+        house_letterhead_path=house_render_path,
         images=images,
+        registry=registry,
+        allowed_variables=document_registry.allowed_keys_from_schema(
+            payload.variables_schema
+        ),
     )
     return {
         "success": True,
         "data": {
-            "template_id": template.id,
+            "template_id": preview_template_id,
             "html": html_document,
             "missing": missing,
             "missing_images": missing_images,
@@ -2018,6 +2923,229 @@ async def get_document_employee(
     }
 
 
+async def _generation_fields_from_version(
+    version: DocumentTemplateVersion,
+) -> tuple[list[dict], dict, dict]:
+    """Read the form definition from the saved version, never the live registry."""
+    frozen_registry = document_registry.registry_from_schema(version.variables_schema)
+    ast = svc._validated_ast(version.content_json, registry=frozen_registry)
+    normalized = svc._validated_schema(
+        version.variables_schema, ast, registry=frozen_registry
+    )
+    fields = []
+    for field in normalized["fields"]:
+        spec = frozen_registry.get(field["key"], {})
+        fields.append(
+            {
+                "key": field["key"],
+                "label": field["label"],
+                "label_bn": field.get("label_bn", ""),
+                "type": field["type"],
+                "data_type": spec.get(
+                    "data_type", "image" if field["type"] == "image" else "text"
+                ),
+                "source": field.get("source"),
+                "required": bool(field.get("required")),
+                "readonly": bool(field.get("readonly")),
+                "default": field.get("default", ""),
+                "options": list(field.get("options") or []),
+            }
+        )
+    return fields, ast, frozen_registry
+
+
+@router.get("/generation-options")
+async def generation_options(
+    document_type_id: int = Query(..., ge=1),
+    template_id: Optional[int] = Query(None, ge=1),
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(has_any_permission([DRAFT_CREATE, VIEW])),
+):
+    """Templates, form fields and image requirements for the create page.
+
+    The published version is the only source of truth for the field registry:
+    a later edit to a live field row cannot change what an author already
+    published. Global templates stay available alongside the house's own.
+    With ``template_id`` the caller's explicit choice supplies the fields;
+    without it the deterministic default candidate is used.
+    """
+    house_id = _require_explicit_house(house_context)
+    try:
+        effective_type = await type_svc.get_effective_type(
+            db, house_id, type_id=document_type_id
+        )
+    except type_svc.DocumentTypeError as exc:
+        _raise_type_error(exc)
+
+    type_ids = {effective_type.id}
+    if effective_type.base_type_id is not None:
+        type_ids.add(effective_type.base_type_id)
+    rows = (
+        await db.execute(
+            select(DocumentTemplate).where(
+                DocumentTemplate.is_deleted.is_(False),
+                DocumentTemplate.is_active.is_(True),
+                or_(
+                    DocumentTemplate.house_id.is_(None),
+                    DocumentTemplate.house_id == house_id,
+                ),
+                DocumentTemplate.document_type_id.in_(type_ids),
+            )
+        )
+    ).unique().scalars().all()
+
+    candidates: list[tuple[DocumentTemplate, DocumentTemplateVersion]] = []
+    for template in rows:
+        version = await svc.latest_version(db, template.id, published_only=True)
+        if version is not None:
+            candidates.append((template, version))
+    # House defaults win, then global defaults, then by name. This keeps the
+    # selection deterministic without silently preferring an arbitrary row.
+    candidates.sort(
+        key=lambda item: (
+            item[0].house_id is None,
+            not item[0].is_default,
+            item[0].name,
+        )
+    )
+    templates = [
+        svc.serialize_template(
+            template,
+            {
+                "version_number": version.version_number,
+                "published_version": version.version_number,
+                "is_published": True,
+            },
+        )
+        for template, version in candidates
+    ]
+
+    # An explicit template must come from the already-filtered candidate set;
+    # a foreign, inactive, deleted or unpublished template gets the same
+    # structured denial as every other template write/read on this router.
+    selected = selected_version = None
+    if template_id is None:
+        if candidates:
+            selected, selected_version = candidates[0]
+    else:
+        match = next((item for item in candidates if item[0].id == template_id), None)
+        if match is None:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "TEMPLATE_FORBIDDEN",
+                    "message": "This template belongs to another house",
+                },
+            )
+        selected, selected_version = match
+
+    fields: list[dict] = []
+    required_image_keys: list[str] = []
+    selected_template_id: Optional[int] = None
+    if selected is not None and selected_version is not None:
+        fields, ast, _registry = await _generation_fields_from_version(selected_version)
+        required_image_keys = sorted(document_ast.collect_required_image_keys(ast))
+        selected_template_id = selected.id
+
+    return {
+        "success": True,
+        "data": {
+            "document_type": svc.serialize_type(effective_type),
+            "templates": templates,
+            "selected_template_id": selected_template_id,
+            "fields": fields,
+            "required_image_keys": required_image_keys,
+        },
+    }
+
+
+@router.post("/validate")
+async def validate_generation_payload(
+    payload: GeneratedDocumentCreateIn,
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(has_any_permission([DRAFT_CREATE, VIEW])),
+):
+    """Dry-run the draft generation checks without writing anything."""
+    house_id = _require_explicit_house(house_context)
+    template, version = await _template_and_version(
+        db, payload.template_id, house_id
+    )
+    try:
+        document_type = await type_svc.get_effective_type(
+            db, house_id, type_id=template.document_type_id
+        )
+    except type_svc.DocumentTypeError as exc:
+        _raise_type_error(exc)
+    employee = await _employee_for_house(db, payload.employee_id, house_id)
+    house = await db.get(House, house_id)
+    if house is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "HOUSE_NOT_FOUND", "message": "House not found"},
+        )
+
+    fields, ast, frozen_registry = await _generation_fields_from_version(version)
+    document_data = _clean_document_data(fields, payload.document_data)
+    document_data.setdefault("document_date", now_naive().date().isoformat())
+    title = (payload.document_title or template.name).strip()
+    if not title:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "DOCUMENT_TITLE_REQUIRED", "message": "Document title is required"},
+        )
+
+    required_image_keys = document_ast.collect_required_image_keys(ast)
+    if required_image_keys:
+        _images, missing_images = await document_images.resolve_image_sources(
+            db,
+            house_id=house_id,
+            template_id=template.id,
+            employee=employee,
+            ast=ast,
+            registry=frozen_registry,
+        )
+        unresolved = sorted(required_image_keys & set(missing_images))
+        if unresolved:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "IMAGE_SOURCE_MISSING",
+                    "message": "Upload or select every required image before generating",
+                    "sources": unresolved,
+                },
+            )
+
+    await _resolve_branding_for_mode(
+        db,
+        house_id=house_id,
+        letterhead_id=payload.letterhead_id,
+        house=house,
+        mode=template.letterhead_mode,
+    )
+    signatory = await svc.resolve_signatory(
+        db, house_id=house_id, signatory_id=payload.signatory_id
+    )
+    is_resignation = document_type.code == "RESIGNATION"
+    context, _missing = document_render.resolve_context(
+        fields,
+        {**document_data, "document_title": title},
+        employee=employee,
+        house=house,
+        document={
+            "document_title": title,
+            "document_date": document_data["document_date"],
+        },
+        signatory=signatory,
+        resignation=is_resignation,
+    )
+    _validate_required_fields(fields, context)
+    if is_resignation:
+        _assert_resignation_generation(ast=ast, employee=employee, house=house)
+    return {"success": True, "data": {"valid": True}}
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_generated_document_draft(
     payload: GeneratedDocumentCreateIn,
@@ -2081,6 +3209,229 @@ async def create_generated_document_draft(
     await db.commit()
     await db.refresh(document)
     return {"success": True, "data": _serialize_document(document)}
+
+
+@router.post("/upload-input", status_code=status.HTTP_201_CREATED)
+async def upload_generation_input(
+    request: Request,
+    document_id: int = Form(...),
+    input_key: str = Form(...),
+    upload: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(has_any_permission([DRAFT_CREATE, DRAFT_EDIT])),
+):
+    """Attach a private image to a draft, scoped to the active house."""
+    house_context = _require_explicit_house(house_context)
+    document = await _document_for_house(db, document_id, house_context)
+    version = await db.get(DocumentTemplateVersion, document.template_version_id)
+    if version is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "TEMPLATE_VERSION_MISSING",
+                "message": "The saved template version is unavailable",
+            },
+        )
+    key = (input_key or "").strip()
+    frozen_registry = document_registry.registry_from_schema(version.variables_schema)
+    spec = frozen_registry.get(key)
+    doc_type = (
+        document_registry.document_type_for_source(spec.get("source"))
+        if document_registry.is_image_field(spec)
+        else None
+    )
+    if doc_type is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "INPUT_KEY_INVALID",
+                "message": "The input key is not an image field in the saved template",
+            },
+        )
+    employee = await _employee_for_house(db, document.employee_id, house_context)
+    if employee is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "INPUT_EMPLOYEE_REQUIRED",
+                "message": "Select an employee before uploading an input",
+                "fields": {"employee_id": "An employee is required for this upload"},
+            },
+        )
+    try:
+        row = await document_inputs.store_generation_input(
+            db,
+            document=document,
+            employee=employee,
+            input_key=key,
+            doc_type=doc_type,
+            upload=upload,
+            user=current_user,
+        )
+    except document_inputs.GenerationInputError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INPUT_FILE_INVALID", "message": str(exc)},
+        ) from exc
+
+    await log_activity(
+        db,
+        user_id=current_user.id,
+        user_name=getattr(current_user, "name", None),
+        module="documents",
+        action="create",
+        record_id=row.id,
+        record_identifier=f"{document.document_number}:{row.input_key}",
+        new_values={
+            "generated_document_id": document.id,
+            "employee_id": employee.id,
+            "input_key": row.input_key,
+            "file_name": row.file_name,
+        },
+        request=request,
+        status_code=status.HTTP_201_CREATED,
+        commit=False,
+    )
+    await db.commit()
+    await db.refresh(row)
+    return {
+        "success": True,
+        "data": {
+            "id": row.id,
+            "document_id": document.id,
+            "employee_id": row.employee_id,
+            "input_key": row.input_key,
+            "file_name": row.file_name,
+            "file_size": row.file_size or 0,
+            "mime_type": row.mime_type,
+            "download_url": (
+                f"/api/v1/documents/{document.id}/inputs/{row.input_key}/file"
+            ),
+        },
+    }
+
+
+@router.delete("/{document_id}/inputs/{input_key}")
+async def delete_generation_input_file(
+    document_id: int,
+    input_key: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(has_any_permission([DRAFT_CREATE, DRAFT_EDIT])),
+):
+    """Soft-delete a generation input after checking the document's house."""
+    house_context = _require_explicit_house(house_context)
+    await _document_for_house(db, document_id, house_context)
+    try:
+        row, invalidated_ids = await document_inputs.delete_generation_input(
+            db,
+            document_id=document_id,
+            input_key=input_key,
+            house_id=house_context,
+            user=current_user,
+        )
+    except document_inputs.GenerationInputNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "INPUT_NOT_FOUND", "message": "Generation input not found"},
+        ) from exc
+    except document_inputs.GenerationInputError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+
+    await log_activity(
+        db,
+        user_id=current_user.id,
+        user_name=getattr(current_user, "name", None),
+        module="documents",
+        action="delete",
+        record_id=row.id,
+        record_identifier=f"{document_id}:{row.input_key}",
+        old_values={
+            "generated_document_id": document_id,
+            "input_key": row.input_key,
+            "file_name": row.file_name,
+            "is_deleted": False,
+        },
+        new_values={
+            "is_deleted": True,
+            "deleted_by": current_user.id,
+            "invalidated_count": len(invalidated_ids),
+            "invalidated_ids": invalidated_ids,
+        },
+        request=request,
+        status_code=200,
+        commit=False,
+    )
+    await db.commit()
+    return {
+        "success": True,
+        "data": {
+            "id": row.id,
+            "document_id": document_id,
+            "input_key": row.input_key,
+            "file_name": row.file_name,
+            "is_deleted": True,
+        },
+    }
+
+
+@router.get("/{document_id}/inputs/{input_key}/file")
+async def download_generation_input_file(
+    document_id: int,
+    input_key: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(has_any_permission([DRAFT_CREATE, DRAFT_EDIT])),
+):
+    """Stream a private generation input after checking the document's house."""
+    house_context = _require_explicit_house(house_context)
+    await _document_for_house(db, document_id, house_context)
+    try:
+        row = await document_inputs.get_generation_input(
+            db, document_id=document_id, input_key=input_key, house_id=house_context
+        )
+    except document_inputs.GenerationInputNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "INPUT_NOT_FOUND", "message": "Generation input not found"},
+        ) from exc
+    path = employee_document_svc.document_file_path(row)
+    if not path:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "INPUT_FILE_NOT_FOUND", "message": "The stored input is unavailable"},
+        )
+
+    await log_activity(
+        db,
+        user_id=current_user.id,
+        user_name=getattr(current_user, "name", None),
+        module="documents",
+        action="view",
+        record_id=row.id,
+        record_identifier=f"{document_id}:{row.input_key}",
+        request=request,
+        status_code=200,
+        commit=False,
+    )
+    await db.commit()
+    return FileResponse(
+        path,
+        media_type=row.mime_type or "application/octet-stream",
+        filename=row.file_name,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.patch("/{document_id}")

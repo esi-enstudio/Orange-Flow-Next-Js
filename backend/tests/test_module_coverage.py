@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from app.middleware.plan_module_guard import _is_exempt
-from config.modules import path_is_mapped
+from config.modules import LEAF_TO_API_PREFIXES, path_is_mapped
 
 ROUTER_DIR = Path(__file__).resolve().parents[1] / "app" / "routers"
 MAIN_PY = Path(__file__).resolve().parents[1] / "main.py"
@@ -119,3 +119,7 @@ def test_every_api_route_is_mapped_or_exempt():
 )
 def test_exempt_boundary(path, method, should_be_exempt):
     assert _is_exempt(_FakeRequest(path, method)) is should_be_exempt
+
+
+def test_document_types_leaf_maps_to_type_api():
+    assert "/api/v1/documents/types" in LEAF_TO_API_PREFIXES["/documents/types"]
