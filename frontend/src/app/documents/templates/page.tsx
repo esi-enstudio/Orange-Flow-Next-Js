@@ -73,6 +73,7 @@ export default function DocumentTemplatesPage() {
     }),
   );
   const [templates, setTemplates] = useState<Template[]>([]);
+  const [pagedIds, setPagedIds] = useState<Set<number>>(new Set());
   const [types, setTypes] = useState<DocumentType[]>([]);
   const [pagination, setPagination] = useState<Pagination | null>(null);
   const [search, setSearch] = useState("");
@@ -115,6 +116,14 @@ export default function DocumentTemplatesPage() {
       setTemplates(templateResponse.data.data);
       setPagination(templateResponse.data.pagination);
       setTypes(typeResponse.data.data);
+      // Best effort: the page editor link only needs the paged template ids.
+      const pagedResponse = await apiClient.get("v1/documents/studio/templates", {
+        params: { per_page: 100 },
+        headers: selectedHouseId ? { "X-House-ID": String(selectedHouseId) } : {},
+      }).catch(() => null);
+      if (pagedResponse) {
+        setPagedIds(new Set((pagedResponse.data.data as { id: number }[]).map((row) => row.id)));
+      }
     } catch {
       setLoadError(true);
     } finally {
@@ -292,6 +301,15 @@ export default function DocumentTemplatesPage() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {canManage && (
+              <Link
+                href="/documents/templates/new"
+                className="inline-flex w-full min-h-11 items-center justify-center gap-2 rounded-xl border border-primary-200 bg-primary-50 px-4 text-sm font-semibold text-primary-700 transition-colors hover:bg-primary-100 sm:w-auto dark:border-primary-500/30 dark:bg-primary-500/10 dark:text-primary-200 dark:hover:bg-primary-500/20"
+              >
+                <FilePlus2 aria-hidden="true" className="size-4" />
+                {t("document_studio.new_multipage")}
+              </Link>
+            )}
+            {canManage && (
               <button
                 type="button"
                 onClick={() => setCreateOpen(true)}
@@ -433,7 +451,10 @@ export default function DocumentTemplatesPage() {
                       </label>
                     </td>
                     <td className="px-2 py-1">
-                      <Link href={`/documents/templates/${template.id}`} className="font-medium text-primary-700 hover:underline dark:text-primary-300">{template.name}</Link>
+                      <Link href={pagedIds.has(template.id) ? `/documents/templates/${template.id}/pages` : `/documents/templates/${template.id}`} className="font-medium text-primary-700 hover:underline dark:text-primary-300">{template.name}</Link>
+                      {pagedIds.has(template.id) && (
+                        <span className="ml-2 rounded-md bg-sky-50 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:bg-sky-500/10 dark:text-sky-300">{t("document_studio.multipage_badge")}</span>
+                      )}
                       {template.is_default && (
                         <p className="text-[11px] text-gray-500 dark:text-gray-400">{t("documents.default")}</p>
                       )}
@@ -470,7 +491,10 @@ export default function DocumentTemplatesPage() {
                     onCheckedChange={() => toggleTemplate(template.id)}
                     disabled={!isTemplateEligible(template)}
                   />
-                  <h2 className="font-semibold text-gray-900 dark:text-gray-100"><Link href={`/documents/templates/${template.id}`} className="hover:text-primary-700 hover:underline dark:hover:text-primary-300">{template.name}</Link></h2>
+                  <h2 className="font-semibold text-gray-900 dark:text-gray-100"><Link href={pagedIds.has(template.id) ? `/documents/templates/${template.id}/pages` : `/documents/templates/${template.id}`} className="hover:text-primary-700 hover:underline dark:hover:text-primary-300">{template.name}</Link></h2>
+                  {pagedIds.has(template.id) && (
+                    <span className="mt-1 inline-flex rounded-md bg-sky-50 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:bg-sky-500/10 dark:text-sky-300">{t("document_studio.multipage_badge")}</span>
+                  )}
                 </label>
                 {template.is_default && (
                   <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">{t("documents.default")}</p>

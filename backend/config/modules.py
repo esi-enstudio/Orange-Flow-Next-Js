@@ -232,6 +232,7 @@ MODULE_LEAF_ROUTES: dict = {
     "documents": (
         "/documents",
         "/documents/create",
+        "/documents/generate",
         "/documents/templates",
         "/documents/types",
         "/documents/letterheads",
@@ -386,6 +387,10 @@ LEAF_TO_API_PREFIXES: dict = {
         "/api/v1/documents/",
         "/api/v1/documents/employees",
     ),
+    "/documents/generate": (
+        "/api/v1/documents/studio",
+        "/api/v1/documents/employees",
+    ),
 
     # ---- zoom_in ----
     "/zoom-in": ("/api/zoom-in/events", "/api/zoom-in/dashboard/summary"),
@@ -427,8 +432,10 @@ MODULE_SHARED_API_PREFIXES: dict = {
     ),
     "sim_management": ("/api/v1/ev-kit", "/api/v1/sim-products"),
     "reports": ("/api/itopup-details", "/api/itopup-balance"),
-    "zoom_in": ("/api/zoom-in/filter-options",),
-    "documents": ("/api/v1/documents/render/preview",),
+    "zoom_in": ("/api/zoom-in/filter-options",),    "documents": (
+        "/api/v1/documents/render/preview",
+        "/api/v1/documents/studio",
+    ),
 }
 
 

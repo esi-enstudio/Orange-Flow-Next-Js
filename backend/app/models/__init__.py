@@ -95,10 +95,12 @@ from app.models.system_monitoring import SystemMetricSample, ContainerMetricSamp
 from app.models.documents import (
     DocumentType,
     DocumentTemplate,
+    DocumentTemplatePage,
     DocumentTemplateVersion,
     DocumentLetterhead,
     DocumentSignatory,
     GeneratedDocument,
+    GeneratedDocumentPage,
     DocumentVersion,
     DocumentNumberSequence,
 )

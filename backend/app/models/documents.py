@@ -37,6 +37,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -292,6 +293,96 @@ class DocumentSignatory(Base):
     deleted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
 
 
+class DocumentTemplatePage(Base):
+    """One page of a multi-page ("PAGES") template.
+
+    Pages are stored independently of one another: each row carries its own
+    orientation, margin preset, page type and ``config_json``. The editor saves
+    the whole set, but never shares state between rows, so editing one page can
+    never change another.
+
+    ``page_order`` is 1-based and unique per template. Replacing the page set
+    soft-deletes the old rows and inserts new ones; generated documents keep
+    their own immutable snapshot rows, so a later edit never rewrites a file
+    that was already produced.
+    """
+
+    __tablename__ = "template_pages"
+
+    id = Column(Integer, primary_key=True)
+    template_id = Column(
+        Integer, ForeignKey("document_templates.id"), nullable=False, index=True
+    )
+    page_order = Column(Integer, nullable=False, comment="1-based page order")
+    orientation = Column(String(12), nullable=False, default="portrait")
+    margin_type = Column(String(20), nullable=False, default="normal")
+    page_type = Column(String(32), nullable=False)
+    # Per-page type config: asset id / employee doc category / designed HTML.
+    config_json = Column(JSONB, nullable=False, default=dict)
+
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    updated_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=now_naive)
+    updated_at = Column(DateTime, default=now_naive, onupdate=now_naive)
+    is_deleted = Column(Boolean, nullable=False, default=False, index=True)
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+    __table_args__ = (
+        # Only active rows compete for an order. Soft-deleted rows keep their
+        # history without blocking the replacement page set.
+        Index(
+            "uq_template_page_order_active",
+            "template_id",
+            "page_order",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+            sqlite_where=text("is_deleted = 0"),
+        ),
+        Index("ix_template_pages_template_active", "template_id", "is_deleted"),
+    )
+
+
+class GeneratedDocumentPage(Base):
+    """Frozen snapshot of one generated page.
+
+    ``content_json`` holds the fully resolved page (HTML fragment, image path,
+    employee document category and warnings) at generation time. It exists so a
+    generated document keeps rendering exactly as it did even after its template
+    is edited, re-ordered or deleted.
+    """
+
+    __tablename__ = "generated_document_pages"
+
+    id = Column(Integer, primary_key=True)
+    generated_document_id = Column(
+        Integer, ForeignKey("generated_documents.id"), nullable=False, index=True
+    )
+    # Traceability only; the snapshot never reads the template page again.
+    source_page_id = Column(Integer, ForeignKey("template_pages.id"), nullable=True)
+    page_order = Column(Integer, nullable=False)
+    orientation = Column(String(12), nullable=False, default="portrait")
+    margin_type = Column(String(20), nullable=False, default="normal")
+    page_type = Column(String(32), nullable=False)
+    content_json = Column(JSONB, nullable=False, default=dict)
+
+    created_at = Column(DateTime, default=now_naive)
+    updated_at = Column(DateTime, default=now_naive, onupdate=now_naive)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "generated_document_id",
+            "page_order",
+            name="uq_generated_document_page_order",
+        ),
+        Index(
+            "ix_generated_document_pages_document_order",
+            "generated_document_id",
+            "page_order",
+        ),
+    )
+
+
 class GeneratedDocument(Base):
     """A document record. ``status`` is DRAFT until a PDF version exists."""
 
@@ -321,6 +412,9 @@ class GeneratedDocument(Base):
     updated_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=now_naive)
     updated_at = Column(DateTime, default=now_naive, onupdate=now_naive)
+    is_deleted = Column(Boolean, nullable=False, default=False, index=True)
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
 
     __table_args__ = (
         CheckConstraint(

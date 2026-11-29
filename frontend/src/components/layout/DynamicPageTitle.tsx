@@ -42,10 +42,13 @@ const ROUTE_TITLE_MAP: Record<string, { en: string; bn: string }> = {
   "/documents/templates": { en: "Document Templates", bn: "ডকুমেন্ট টেমপ্লেট" },
   "/documents": { en: "Document History", bn: "ডকুমেন্ট ইতিহাস" },
   "/documents/create": { en: "Create Document", bn: "ডকুমেন্ট তৈরি" },
+  "/documents/generate": { en: "Create Multi-page Document", bn: "মাল্টি-পেজ ডকুমেন্ট তৈরি" },
+  "/documents/templates/new": { en: "New Multi-page Template", bn: "নতুন মাল্টি-পেজ টেমপ্লেট" },
   "/houses/letterhead": { en: "House Letterhead", bn: "হাউস লেটারহেড" },
 };
 
 const PATTERN_TITLES: { match: (p: string) => boolean; en: string; bn: string }[] = [
+  { match: (p) => /^\/documents\/templates\/\d+\/pages/.test(p), en: "Multi-page Template Editor", bn: "মাল্টি-পেজ টেমপ্লেট এডিটর" },
   { match: (p) => /^\/documents\/templates\/\d+/.test(p), en: "Document Template", bn: "ডকুমেন্ট টেমপ্লেট" },
   { match: (p) => /^\/documents\/\d+$/.test(p), en: "Generated Document", bn: "তৈরি করা ডকুমেন্ট" },
   { match: (p) => /^\/zoom-in\/\d+/.test(p), en: "Zoom-In Event Details", bn: "জুম-ইন ইভেন্ট বিবরণ" },

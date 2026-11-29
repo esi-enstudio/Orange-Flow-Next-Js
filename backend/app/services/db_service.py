@@ -610,6 +610,22 @@ async def _ensure_boot_column(
         _startup_fatal(f"boot column {table}.{column} migration failed", error)
 
 
+async def _migrate_document_page_builder(db_engine=None):
+    """New page tables plus generated-document soft-delete columns.
+
+    ``create_all`` above creates the two new tables on an existing database;
+    this revision is still always invoked so the added soft-delete columns and
+    their indexes are repaired on a partially migrated deployment.
+    """
+    await _ensure_boot_column(
+        db_engine=db_engine,
+        table="generated_documents",
+        column="is_deleted",
+        migration_filename="e9f1a2b3c4d5_add_document_page_builder.py",
+        module_name="document_page_builder_migration",
+    )
+
+
 async def _migrate_live_c2c_inbound_files_destination(db_engine=None):
     await _ensure_boot_column(
         db_engine=db_engine,
@@ -3829,6 +3845,7 @@ async def init_db():
         await _migrate_employee_document_generation_inputs()
         await _migrate_documents_module()
         await _migrate_resignation_upload_page()
+        await _migrate_document_page_builder()
         await _migrate_house_billing_deactivation()
         await _migrate_app_settings_daily_sync()
         await _migrate_app_settings_favicon()

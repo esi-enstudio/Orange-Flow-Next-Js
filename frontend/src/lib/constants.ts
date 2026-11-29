@@ -175,6 +175,7 @@ export const navItems: NavItem[] = [
     children: [
       { title: "Document History", translationKey: "nav.document_history", href: "/documents", permission: "documents.view" },
       { title: "Create Document", translationKey: "nav.document_create", href: "/documents/create", permission: "documents.create" },
+      { title: "Multi-page Document", translationKey: "nav.document_generate", href: "/documents/generate", permission: "documents.create" },
       { title: "Document Templates", translationKey: "nav.document_templates", href: "/documents/templates", permission: "documents.templates.view" },
       { title: "Document Types", translationKey: "nav.document_types", href: "/documents/types", permission: "documents.types.view" },
       { title: "Letterheads", translationKey: "nav.document_letterheads", href: "/documents/letterheads", permission: "documents.letterheads.manage", icon: Building2 },

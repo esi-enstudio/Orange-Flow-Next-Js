@@ -65,6 +65,7 @@ export const EMPTY_ATTACHMENT_PAYLOAD: AttachmentPayload = {
 };
 
 export const EMPLOYEE_DOCUMENT_TYPES = [
+  "voter_id",
   "nid",
   "education_certificate",
   "experience_certificate",

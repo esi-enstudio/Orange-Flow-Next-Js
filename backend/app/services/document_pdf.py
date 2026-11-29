@@ -16,6 +16,11 @@ async def render_pdf(html_document: str) -> bytes:
     return await render_with_chromium(html_document)
 
 
+async def render_paged_pdf(html_document: str) -> bytes:
+    """Render a multi-page document, honouring each page's CSS page size."""
+    return await render_with_chromium(html_document, prefer_css_page_size=True)
+
+
 def store_pdf(*, document_id: int, content: bytes) -> str:
     if not content:
         raise ValueError("PDF renderer returned an empty file")

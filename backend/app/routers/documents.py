@@ -43,6 +43,7 @@ from app.models.documents import (
     DocumentType,
     DocumentVersion,
     GeneratedDocument,
+    GeneratedDocumentPage,
 )
 from app.models.activity_log import ActivityLog
 from app.models.employee import Employee
@@ -348,6 +349,7 @@ async def _document_for_house(
     query = select(GeneratedDocument).where(
         GeneratedDocument.id == document_id,
         GeneratedDocument.house_id == house_id,
+        GeneratedDocument.is_deleted.is_(False),
     )
     if lock:
         query = query.with_for_update()
@@ -368,8 +370,12 @@ def _record_filters(
     from_date: Optional[date],
     to_date: Optional[date],
     search: Optional[str],
+    employee_name: Optional[str] = None,
 ) -> list:
-    filters = [GeneratedDocument.house_id == house_id]
+    filters = [
+        GeneratedDocument.house_id == house_id,
+        GeneratedDocument.is_deleted.is_(False),
+    ]
     if status_filter:
         filters.append(GeneratedDocument.status == status_filter)
     if document_type_id is not None:
@@ -383,6 +389,8 @@ def _record_filters(
             GeneratedDocument.created_at
             < datetime.combine(to_date + timedelta(days=1), time.min)
         )
+    if employee_name and employee_name.strip():
+        filters.append(Employee.employee_name.ilike(f"%{employee_name.strip()}%"))
     if search and search.strip():
         term = f"%{search.strip()}%"
         filters.append(
@@ -418,6 +426,7 @@ async def list_generated_document_records(
     document_type_id: Optional[int] = Query(None, ge=1),
     from_date: Optional[date] = Query(None),
     to_date: Optional[date] = Query(None),
+    employee_name: Optional[str] = Query(None, max_length=100),
     db: AsyncSession = Depends(get_db),
     house_context: int = Depends(require_house_context),
     current_user: User = Depends(has_permission(VIEW)),
@@ -429,6 +438,7 @@ async def list_generated_document_records(
         from_date=from_date,
         to_date=to_date,
         search=search,
+        employee_name=employee_name,
     )
     total = (
         await db.execute(
@@ -478,7 +488,10 @@ async def generated_document_summary(
     rows = (
         await db.execute(
             select(GeneratedDocument.status, func.count(GeneratedDocument.id))
-            .where(GeneratedDocument.house_id == house_context)
+            .where(
+                GeneratedDocument.house_id == house_context,
+                GeneratedDocument.is_deleted.is_(False),
+            )
             .group_by(GeneratedDocument.status)
         )
     ).all()
@@ -3658,6 +3671,19 @@ async def get_generated_document(
     document_type = await db.get(DocumentType, document.document_type_id)
     template = await db.get(DocumentTemplate, document.template_id)
     employee = await _employee_for_house(db, document.employee_id, house_context)
+    page_rows = (
+        await db.execute(
+            select(GeneratedDocumentPage)
+            .where(GeneratedDocumentPage.generated_document_id == document.id)
+            .order_by(GeneratedDocumentPage.page_order)
+        )
+    ).scalars().all()
+    document_version = (
+        await db.get(DocumentTemplateVersion, document.template_version_id)
+        if document.template_version_id
+        else None
+    )
+    layout = (document_version.content_json or {}).get("layout") if document_version else None
     return {
         "success": True,
         "data": {
@@ -3666,6 +3692,19 @@ async def get_generated_document(
             "document_type_name_bn": document_type.name_bn if document_type else None,
             "template_name": template.name if template else None,
             "employee_name": employee.employee_name if employee else None,
+            "layout": layout,
+            "pages": [
+                {
+                    "id": page.id,
+                    "page_order": page.page_order,
+                    "orientation": page.orientation,
+                    "margin_type": page.margin_type,
+                    "page_type": page.page_type,
+                    "html": (page.content_json or {}).get("html") or "",
+                    "warnings": (page.content_json or {}).get("warnings") or [],
+                }
+                for page in page_rows
+            ],
             "versions": [_serialize_document_version(version) for version in versions],
         },
     }

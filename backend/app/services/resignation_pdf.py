@@ -254,8 +254,14 @@ def build_resignation_html(
     return build_document_html(pages)
 
 
-async def render_pdf(html_document: str) -> bytes:
-    """Render HTML to PDF with headless Chromium (no JS, no network)."""
+async def render_pdf(
+    html_document: str, *, prefer_css_page_size: bool = False
+) -> bytes:
+    """Render HTML to PDF with headless Chromium (no JS, no network).
+
+    ``prefer_css_page_size`` lets a multi-page document honour its named
+    ``@page`` sizes, so portrait and landscape pages can coexist in one PDF.
+    """
     from playwright.async_api import async_playwright
 
     async with async_playwright() as playwright:
@@ -275,6 +281,7 @@ async def render_pdf(html_document: str) -> bytes:
             return await page.pdf(
                 format="A4",
                 print_background=True,
+                prefer_css_page_size=prefer_css_page_size,
                 margin={"top": "0", "bottom": "0", "left": "0", "right": "0"},
             )
         finally:

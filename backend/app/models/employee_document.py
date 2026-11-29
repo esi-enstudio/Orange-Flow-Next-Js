@@ -17,6 +17,7 @@ from app.utils.timezone import now_naive
 # Keep in sync with the frontend list in
 # frontend/src/components/employees/EmployeeAttachmentsPanel.tsx
 EMPLOYEE_DOCUMENT_TYPES = (
+    "voter_id",
     "nid",
     "education_certificate",
     "experience_certificate",

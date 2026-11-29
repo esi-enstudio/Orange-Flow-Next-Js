@@ -39,6 +39,7 @@ DOCUMENTS_PERMISSIONS = {
     "documents.download",
     "documents.regenerate",
     "documents.void",
+    "documents.delete",
     "documents.templates.view",
     "documents.templates.manage",
     "documents.fields.view",
