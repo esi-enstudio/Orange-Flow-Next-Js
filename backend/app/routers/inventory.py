@@ -30,6 +30,7 @@ from app.routers.deps import (
 )
 from app.schemas.stock import (
     IssueCreate,
+    IssueSerialValidationRequest,
     ReceiptCreate,
     ReturnCreate,
     ReturnVerifyRequest,
@@ -896,6 +897,22 @@ async def issue_detail(
     if scope not in (None, doc.employee_id):
         raise HTTPException(status_code=403, detail="You do not have access to this voucher")
     return {"success": True, "data": _doc_out(doc, include_serials=True)}
+
+
+@router.post("/issues/validate-serials")
+async def validate_issue_serials(
+    payload: IssueSerialValidationRequest,
+    house_id: int = Depends(require_house_context),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(ISSUE),
+):
+    data = await svc.validate_issue_serials(
+        db,
+        house_id=house_id,
+        product_id=payload.product_id,
+        serials=payload.serials,
+    )
+    return {"success": True, "data": data}
 
 
 @router.post("/issues", status_code=status.HTTP_201_CREATED)

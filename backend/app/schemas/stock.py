@@ -103,6 +103,19 @@ class IssueCreate(BaseModel):
         raise ValueError("Send either `lines` or `product_id` with `serials`")
 
 
+class IssueSerialValidationRequest(BaseModel):
+    product_id: int
+    serials: List[str] = Field(..., min_length=1, max_length=5000)
+
+    @field_validator("serials")
+    @classmethod
+    def _serials_not_blank(cls, value: List[str]) -> List[str]:
+        cleaned = [item.strip() for item in value if item and item.strip()]
+        if not cleaned:
+            raise ValueError("At least one serial is required")
+        return cleaned
+
+
 class ReturnCreate(BaseModel):
     employee_id: int
     product_id: int

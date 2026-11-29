@@ -1028,6 +1028,119 @@ async def permanently_delete_draft_receipt(
 # --------------------------------------------------------------------------- #
 # issues
 # --------------------------------------------------------------------------- #
+async def validate_issue_serials(
+    db: AsyncSession,
+    *,
+    house_id: int,
+    product_id: int,
+    serials: Sequence[str],
+) -> dict:
+    """Validate serials for an issue against received house stock.
+
+    Read-only preflight for the UI. Returns per-serial match state, including
+    format/duplicate problems, so the modal can show green/red feedback before
+    submit. The real issue path still enforces the same rules transactionally.
+    """
+    product = await get_serial_product(db, product_id)
+    if (product.status or "").lower() != "active":
+        _error(
+            400,
+            "PRODUCT_INACTIVE",
+            "Product is inactive",
+            {"product_id": "This product is inactive"},
+        )
+
+    normalized: List[str] = []
+    seen: set = set()
+    prechecked: dict[str, dict] = {}
+
+    for raw in serials or []:
+        serial = normalize_serial(raw)
+        if not serial:
+            continue
+        if not SERIAL_RE.match(serial):
+            prechecked[serial] = {
+                "serial_number": serial,
+                "valid": False,
+                "status": "invalid_format",
+                "message": "Invalid serial format",
+            }
+            continue
+        if serial in seen:
+            prechecked[serial] = {
+                "serial_number": serial,
+                "valid": False,
+                "status": "duplicate",
+                "message": "Duplicate serial in this list",
+            }
+            continue
+        seen.add(serial)
+        normalized.append(serial)
+
+    found: dict[str, SerialUnit] = {}
+    if normalized:
+        result = await db.execute(
+            select(SerialUnit).where(
+                SerialUnit.house_id == house_id,
+                SerialUnit.product_id == product_id,
+                SerialUnit.serial_number.in_(normalized),
+            )
+        )
+        found = {unit.serial_number: unit for unit in result.scalars().all()}
+
+    rows = []
+    valid_count = 0
+    for serial in normalized:
+        pre = prechecked.get(serial)
+        if pre:
+            rows.append(pre)
+            continue
+        unit = found.get(serial)
+        if unit is None:
+            rows.append(
+                {
+                    "serial_number": serial,
+                    "valid": False,
+                    "status": "not_found",
+                    "message": "Serial not found in house stock for this product",
+                }
+            )
+            continue
+        if unit.status != "available":
+            rows.append(
+                {
+                    "serial_number": serial,
+                    "valid": False,
+                    "status": unit.status,
+                    "message": f"Serial is {unit.status}, not available",
+                }
+            )
+            continue
+        valid_count += 1
+        rows.append(
+            {
+                "serial_number": serial,
+                "valid": True,
+                "status": unit.status,
+                "message": "Serial matches available house stock",
+            }
+        )
+
+    # Include format/duplicate failures that were not in normalized list order.
+    for serial, row in prechecked.items():
+        if serial not in seen:
+            rows.append(row)
+
+    invalid_count = len(rows) - valid_count
+    return {
+        "product_id": product_id,
+        "product_name": product.product_name,
+        "valid_count": valid_count,
+        "invalid_count": invalid_count,
+        "results": rows,
+    }
+
+
 async def issue_stock(db: AsyncSession, *, house_id: int, user_id: Optional[int], data) -> StockDocument:
     existing = await _idempotent_document(db, house_id, "issue", data.idempotency_key)
     if existing:
