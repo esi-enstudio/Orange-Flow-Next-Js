@@ -54,11 +54,53 @@ BLOCK_TYPES = (
     "list",
 )
 IMAGE_SOURCES = ("resignation_letter", "employee_nid")
+# Per-page uploads supplied by the user on Create Document. The numeric suffix
+# is allocated by the editor, so several pages never share one input key.
+USER_UPLOAD_PREFIX = "user_upload_"
+USER_UPLOAD_RE = re.compile(r"user_upload_[1-9][0-9]{0,2}")
 IMAGE_SOURCE_KINDS = ("dynamic", "manual")
 AUDIENCES = ("all", "rso", "bp")
 ALIGNMENTS = ("left", "center", "right", "justify")
 ORIENTATIONS = ("portrait", "landscape")
 FIELD_TYPES = ("text", "textarea", "date", "number", "select", "image", "checkbox")
+
+
+def is_user_upload_key(key) -> bool:
+    """Only allow-listed ``user_upload_N`` keys may be generation inputs."""
+    return isinstance(key, str) and USER_UPLOAD_RE.fullmatch(key) is not None
+
+
+def user_upload_spec(key: str) -> dict:
+    """Registry-shaped image spec for a per-page user upload source."""
+    return {
+        "label": key.replace("_", " ").title(),
+        "label_bn": f"ব্যবহারকারী আপলোড {key.rsplit('_', 1)[-1]}",
+        "source": None,
+        "type": "image",
+        "data_type": "image",
+        "options": [],
+        "default_value": "",
+        "is_readonly": False,
+        "is_required": True,
+        "is_built_in": True,
+    }
+
+
+def builtin_image_spec(key: str) -> dict:
+    """Minimal registry-shaped spec for the two historical image sources."""
+    source = "employee.document:nid" if key == "employee_nid" else "employee.document:resignation_letter"
+    return {
+        "label": "Employee NID" if key == "employee_nid" else "Resignation Letter",
+        "label_bn": "কর্মীর জাতীয় পরিচয়পত্র" if key == "employee_nid" else "পদত্যাগপত্র",
+        "source": source,
+        "type": "image",
+        "data_type": "image",
+        "options": [],
+        "default_value": "",
+        "is_readonly": False,
+        "is_required": True,
+        "is_built_in": True,
+    }
 
 MAX_BLOCKS = 300
 MAX_FIELDS = 100
@@ -237,7 +279,11 @@ def _clean_block(
         asset_id = None
         if source_kind == "dynamic":
             source = raw.get("source")
-            if source not in IMAGE_SOURCES and source not in image_sources:
+            if (
+                source not in IMAGE_SOURCES
+                and source not in image_sources
+                and not is_user_upload_key(source)
+            ):
                 raise AstError(f"Unknown image source: {source!r}")
             if raw.get("asset_id") is not None:
                 raise AstError("asset_id is only valid for manual image blocks")
@@ -465,11 +511,13 @@ def validate_variables_schema(
             raise AstError(f"Invalid variable key: {key!r}")
         if key in seen:
             raise AstError(f"Duplicate variable key: {key}")
-        if key not in specs:
+        if key not in specs and not is_user_upload_key(key) and key not in IMAGE_SOURCES:
             raise AstError(f"Unknown variable key: {key}")
         seen.add(key)
 
-        spec = specs[key]
+        spec = specs.get(key)
+        if spec is None:
+            spec = user_upload_spec(key) if is_user_upload_key(key) else builtin_image_spec(key)
         source = raw.get("source", spec.get("source"))
         if source != spec.get("source"):
             raise AstError(f"Variable source cannot be changed for '{key}'")
@@ -550,6 +598,46 @@ def schema_from_keys(keys: Iterable[str], required: bool = True) -> dict:
                 "options": [],
             }
         )
+    return {"fields": fields}
+
+
+def schema_from_ast(ast: dict, registry: Optional[dict] = None) -> dict:
+    """Build a variables schema covering both printed tokens and image sources.
+
+    Upload pages need a declared image field: Create Document renders its upload
+    control from the saved schema, and the upload endpoint validates input keys
+    against that same frozen definition.
+    """
+    specs = registry or {}
+    keys = set(collect_variables(ast)) | collect_image_sources(ast)
+    fields = []
+    for key in sorted(keys):
+        if key in SIGNATURE_ONLY_KEYS:
+            continue
+        spec = specs.get(key)
+        if spec is None:
+            if is_user_upload_key(key):
+                spec = user_upload_spec(key)
+            elif key in IMAGE_SOURCES:
+                spec = builtin_image_spec(key)
+            else:
+                spec = VARIABLES.get(key)
+        if not spec:
+            raise AstError(f"Unknown variable: {key}")
+        field = {
+            "key": key,
+            "label": spec.get("label") or key,
+            "label_bn": spec.get("label_bn", ""),
+            "type": spec.get("type", "text"),
+            "required": spec.get("is_required", True) and not spec.get("is_readonly", False),
+            "source": spec.get("source"),
+            "readonly": bool(spec.get("is_readonly")),
+            "default": "",
+            "options": [],
+        }
+        if spec.get("data_type") == "image" or spec.get("type") == "image":
+            field["data_type"] = "image"
+        fields.append(field)
     return {"fields": fields}
 
 

@@ -414,6 +414,9 @@ async def latest_document(
         EmployeeDocument.employee_id == employee_id,
         EmployeeDocument.doc_type.in_(tuple(doc_types)),
         EmployeeDocument.is_deleted.is_(False),
+        # Generation inputs are document-private uploads, not the employee's
+        # own scan; without this they can be mistaken for an NID scan.
+        EmployeeDocument.generated_document_id.is_(None),
     )
     if house_id is not None:
         query = query.where(EmployeeDocument.house_id == house_id)
@@ -436,6 +439,7 @@ async def latest_nid_documents(
         EmployeeDocument.employee_id.in_(employee_ids),
         EmployeeDocument.is_deleted.is_(False),
         EmployeeDocument.mime_type.like("image/%"),
+        EmployeeDocument.generated_document_id.is_(None),
     )
     if house_id is not None:
         query = query.where(EmployeeDocument.house_id == house_id)

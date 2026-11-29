@@ -58,6 +58,7 @@ class TemplatePreviewIn(BaseModel):
     signatory_id: Optional[int] = None
     letterhead_id: Optional[int] = None
     employee_id: Optional[int] = None
+    document_id: Optional[int] = Field(default=None, ge=1)
     document_data: Dict[str, str] = Field(default_factory=dict)
     include_letterhead: bool = True
 
@@ -80,6 +81,18 @@ class GeneratedDocumentCreateIn(BaseModel):
     employee_id: Optional[int] = Field(default=None, ge=1)
     letterhead_id: Optional[int] = Field(default=None, ge=1)
     signatory_id: Optional[int] = Field(default=None, ge=1)
+    document_data: Dict[str, str] = Field(default_factory=dict, max_length=100)
+
+
+class GenerationValidateIn(BaseModel):
+    """Dry-run payload; a draft id is needed to preview private upload inputs."""
+
+    template_id: int
+    document_title: Optional[str] = Field(default=None, max_length=255)
+    employee_id: Optional[int] = Field(default=None, ge=1)
+    letterhead_id: Optional[int] = Field(default=None, ge=1)
+    signatory_id: Optional[int] = Field(default=None, ge=1)
+    document_id: Optional[int] = Field(default=None, ge=1)
     document_data: Dict[str, str] = Field(default_factory=dict, max_length=100)
 
 

@@ -132,9 +132,9 @@ def build_resignation_ast() -> dict:
     """Three-page AST: scan, NID, then the Bangla letterhead letter."""
     blocks = [
         _image_block(
-            "res-letter",
-            "resignation_letter",
-            "Handwritten resignation letter / হাতে লেখা পদত্যাগপত্র",
+            "res-upload-1",
+            "user_upload_1",
+            "Uploaded resignation page / আপলোড করা পদত্যাগপত্রের পাতা",
         ),
         {"id": "res-page-1", "type": "page_break"},
         _image_block("res-nid", "employee_nid", "Employee NID / জাতীয় পরিচয়পত্র"),
@@ -186,7 +186,7 @@ def build_resignation_ast() -> dict:
 def resignation_template_payload() -> tuple:
     """Validated (ast, variables_schema) for the default RESIGNATION template."""
     ast = document_ast.validate_ast(build_resignation_ast())
-    schema = document_ast.schema_from_keys(document_ast.collect_variables(ast))
+    schema = document_ast.schema_from_ast(ast)
     schema = document_ast.validate_variables_schema(schema, ast)
     return ast, schema
 

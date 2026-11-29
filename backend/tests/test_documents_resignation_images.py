@@ -11,7 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from sqlalchemy import func, select
 
-from app.models.documents import DocumentTemplateVersion, DocumentVersion
+from app.models.documents import DocumentTemplateVersion, DocumentVersion, GeneratedDocument
 from app.models.employee import Employee
 from app.models.employee_document import EmployeeDocument
 from app.models.house import House
@@ -146,7 +146,7 @@ def _ast(source="resignation_letter"):
     }
 
 
-async def _template(db, doc_type, house, *, content=None, name="Resignation Template"):
+async def _template(db, doc_type, house, *, content=None, name="Resignation Template", schema=None):
     template, version = await svc.create_template(
         db,
         document_type_id=doc_type.id,
@@ -155,7 +155,7 @@ async def _template(db, doc_type, house, *, content=None, name="Resignation Temp
         template_mode="VISUAL",
         description=None,
         is_default=False,
-        variables_schema={"fields": []},
+        variables_schema=schema if schema is not None else {"fields": []},
         version_notes=None,
         content_json=content or _ast(),
         publish=True,
@@ -164,6 +164,44 @@ async def _template(db, doc_type, house, *, content=None, name="Resignation Temp
     await db.commit()
     await db.refresh(template)
     return template
+
+
+def _upload_ast():
+    return {
+        "schema_version": 2,
+        "audience": "all",
+        "page": {"orientation": "portrait"},
+        "blocks": [
+            {"type": "image", "source_kind": "dynamic", "source": "user_upload_1"},
+            {"type": "page_break"},
+            {"type": "image", "source_kind": "dynamic", "source": "employee_nid"},
+        ],
+    }
+
+
+def _upload_schema():
+    return {
+        "fields": [
+            {
+                "key": "user_upload_1",
+                "label": "Uploaded page",
+                "label_bn": "আপলোড করা পাতা",
+                "type": "image",
+                "data_type": "image",
+                "source": None,
+                "required": True,
+                "readonly": False,
+                "default": "",
+                "options": [],
+            }
+        ]
+    }
+
+
+def _png_bytes():
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "blue").save(buffer, "PNG")
+    return buffer.getvalue()
 
 
 async def _scan(db, employee, doc_type, rel_path, color="red"):
@@ -323,3 +361,186 @@ async def test_manual_asset_from_another_template_rejected(api, db, storage, cap
     assert response.status_code == 422, response.text
     assert response.json()["detail"]["code"] == "IMAGE_SOURCE_MISSING"
     assert f"manual:{asset_id}" in response.json()["detail"]["sources"]
+
+
+async def _upload_page_template(db, doc_type, house):
+    return await _template(
+        db, doc_type, house, content=_upload_ast(), schema=_upload_schema(),
+        name="Upload Page Template",
+    )
+
+
+async def _upload_page(client, house, document_id):
+    return await client.post(
+        "/api/v1/documents/upload-input",
+        headers={"X-House-ID": str(house.id)},
+        data={"document_id": str(document_id), "input_key": "user_upload_1"},
+        files={"upload": ("page.png", _png_bytes(), "image/png")},
+    )
+
+
+@pytest.mark.asyncio
+async def test_upload_input_accepts_declared_user_upload_key(api, db, storage):
+    client, state = api
+    house = await _house(db, storage)
+    state["user"] = _user(house.id)
+    employee = await _employee(db, house)
+    doc_type = await _res_type(db)
+    template = await _upload_page_template(db, doc_type, house)
+    document_id = await _draft(client, house, template, employee)
+
+    response = await _upload_page(client, house, document_id)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["data"]["input_key"] == "user_upload_1"
+
+
+@pytest.mark.asyncio
+async def test_upload_rejects_undeclared_upload_key(api, db, storage):
+    client, state = api
+    house = await _house(db, storage)
+    state["user"] = _user(house.id)
+    employee = await _employee(db, house)
+    doc_type = await _res_type(db)
+    template = await _upload_page_template(db, doc_type, house)
+    document_id = await _draft(client, house, template, employee)
+
+    response = await client.post(
+        "/api/v1/documents/upload-input",
+        headers={"X-House-ID": str(house.id)},
+        data={"document_id": str(document_id), "input_key": "user_upload_9"},
+        files={"upload": ("page.png", _png_bytes(), "image/png")},
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "INPUT_KEY_INVALID"
+
+
+@pytest.mark.asyncio
+async def test_validate_upload_page_requires_input(api, db, storage):
+    client, state = api
+    house = await _house(db, storage)
+    state["user"] = _user(house.id)
+    employee = await _employee(db, house)
+    doc_type = await _res_type(db)
+    template = await _upload_page_template(db, doc_type, house)
+    document_id = await _draft(client, house, template, employee)
+
+    response = await client.post(
+        "/api/v1/documents/validate",
+        headers={"X-House-ID": str(house.id)},
+        json={
+            "template_id": template.id,
+            "employee_id": employee.id,
+            "document_id": document_id,
+            "document_data": {},
+        },
+    )
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "IMAGE_SOURCE_MISSING"
+    assert "user_upload_1" in detail["sources"]
+
+
+@pytest.mark.asyncio
+async def test_preview_uses_uploaded_page_image(api, db, storage):
+    client, state = api
+    house = await _house(db, storage)
+    state["user"] = _user(house.id)
+    employee = await _employee(db, house)
+    doc_type = await _res_type(db)
+    template = await _upload_page_template(db, doc_type, house)
+    document_id = await _draft(client, house, template, employee)
+    assert (await _upload_page(client, house, document_id)).status_code == 201
+
+    response = await client.post(
+        "/api/v1/documents/render/preview",
+        headers={"X-House-ID": str(house.id)},
+        json={
+            "template_id": template.id,
+            "document_id": document_id,
+            "employee_id": employee.id,
+            "document_data": {},
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert "data:image/" in response.json()["data"]["html"]
+
+
+@pytest.mark.asyncio
+async def test_validate_accepts_uploaded_page_image(api, db, storage):
+    client, state = api
+    house = await _house(db, storage)
+    state["user"] = _user(house.id)
+    employee = await _employee(db, house)
+    await _scan(db, employee, "nid", f"{house.id}/{employee.id}/nid.jpg", "blue")
+    doc_type = await _res_type(db)
+    template = await _upload_page_template(db, doc_type, house)
+    document_id = await _draft(client, house, template, employee)
+    assert (await _upload_page(client, house, document_id)).status_code == 201
+
+    response = await client.post(
+        "/api/v1/documents/validate",
+        headers={"X-House-ID": str(house.id)},
+        json={
+            "template_id": template.id,
+            "employee_id": employee.id,
+            "document_id": document_id,
+            "document_data": {},
+        },
+    )
+
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+async def test_preview_rejects_foreign_house_draft(api, db, storage):
+    client, state = api
+    house = await _house(db, storage)
+    state["user"] = _user(house.id)
+    employee = await _employee(db, house)
+    doc_type = await _res_type(db)
+    template = await _upload_page_template(db, doc_type, house)
+    foreign_house = House(
+        code="RES-2", name="Other House", email="other@example.com", address="Dhaka"
+    )
+    db.add(foreign_house)
+    await db.commit()
+    await db.refresh(foreign_house)
+    version = (
+        await db.execute(
+            select(DocumentTemplateVersion).where(
+                DocumentTemplateVersion.template_id == template.id
+            )
+        )
+    ).scalar_one()
+    foreign_draft = GeneratedDocument(
+        document_number="RES-FOREIGN-1",
+        document_type_id=doc_type.id,
+        template_id=template.id,
+        template_version_id=version.id,
+        house_id=foreign_house.id,
+        employee_id=employee.id,
+        document_title="Foreign draft",
+        document_data={},
+        status="DRAFT",
+        current_version=0,
+    )
+    db.add(foreign_draft)
+    await db.commit()
+    await db.refresh(foreign_draft)
+
+    response = await client.post(
+        "/api/v1/documents/render/preview",
+        headers={"X-House-ID": str(house.id)},
+        json={
+            "template_id": template.id,
+            "document_id": foreign_draft.id,
+            "employee_id": employee.id,
+            "document_data": {},
+        },
+    )
+
+    assert response.status_code in (403, 404), response.text

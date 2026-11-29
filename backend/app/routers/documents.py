@@ -63,6 +63,7 @@ from app.schemas.documents import (
     DocumentSignatoryUpdateIn,
     GeneratedDocumentCreateIn,
     GeneratedDocumentUpdateIn,
+    GenerationValidateIn,
     PreviewAstIn,
     TemplateAssetOut,
     TemplateCreateIn,
@@ -650,7 +651,11 @@ def _validate_required_fields(fields: list, context: dict) -> None:
     missing = [
         field["key"]
         for field in fields
-        if field.get("required") and not str(context.get(field["key"], "")).strip()
+        if field.get("required")
+        # Image fields are satisfied by an uploaded file or an employee scan,
+        # never by plain text in document_data.
+        and not document_registry.is_image_field(field)
+        and not str(context.get(field["key"], "")).strip()
     ]
     if missing:
         raise HTTPException(
@@ -2673,6 +2678,12 @@ async def render_preview(
             status_code=404,
             detail={"code": "VERSION_NOT_FOUND", "message": "This template has no version"},
         )
+    document_id = None
+    if payload.document_id is not None:
+        draft = await _document_for_house(
+            db, payload.document_id, _require_explicit_house(house_context)
+        )
+        document_id = draft.id
 
     scope_house_id = house_context or 0
     house = await db.get(House, house_context) if house_context is not None else None
@@ -2720,6 +2731,7 @@ async def render_preview(
             employee=employee,
             ast=version.content_json,
             registry=frozen_registry,
+            document_id=document_id,
         )
     html_document = document_render.render_html(
         version.content_json,
@@ -3062,7 +3074,7 @@ async def generation_options(
 
 @router.post("/validate")
 async def validate_generation_payload(
-    payload: GeneratedDocumentCreateIn,
+    payload: GenerationValidateIn,
     db: AsyncSession = Depends(get_db),
     house_context: Optional[int] = Depends(get_house_context),
     current_user: User = Depends(has_any_permission([DRAFT_CREATE, VIEW])),
@@ -3072,6 +3084,10 @@ async def validate_generation_payload(
     template, version = await _template_and_version(
         db, payload.template_id, house_id
     )
+    document_id = None
+    if payload.document_id is not None:
+        draft = await _document_for_house(db, payload.document_id, house_id)
+        document_id = draft.id
     try:
         document_type = await type_svc.get_effective_type(
             db, house_id, type_id=template.document_type_id
@@ -3105,6 +3121,7 @@ async def validate_generation_payload(
             employee=employee,
             ast=ast,
             registry=frozen_registry,
+            document_id=document_id,
         )
         unresolved = sorted(required_image_keys & set(missing_images))
         if unresolved:
@@ -3241,6 +3258,18 @@ async def upload_generation_input(
         if document_registry.is_image_field(spec)
         else None
     )
+    if doc_type is None and document_ast.is_user_upload_key(key):
+        # Upload pages have no employee.document source; their key must still
+        # be declared as an image field in this frozen template version.
+        declared_uploads = {
+            field.get("key")
+            for field in (version.variables_schema or {}).get("fields", [])
+            if isinstance(field, dict)
+            and document_ast.is_user_upload_key(field.get("key"))
+            and (field.get("type") == "image" or field.get("data_type") == "image")
+        }
+        if key in declared_uploads:
+            doc_type = "other"
     if doc_type is None:
         raise HTTPException(
             status_code=422,
@@ -3292,6 +3321,7 @@ async def upload_generation_input(
             "generated_document_id": document.id,
             "employee_id": employee.id,
             "input_key": row.input_key,
+            "doc_type": doc_type,
             "file_name": row.file_name,
         },
         request=request,

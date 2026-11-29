@@ -58,6 +58,7 @@ export interface VariableField {
   label: string;
   label_bn: string;
   type: string;
+  data_type?: "text" | "image";
   required: boolean;
   source: string | null;
   readonly: boolean;
@@ -117,6 +118,34 @@ export const MIN_LINE_HEIGHT = 1;
 export const MAX_LINE_HEIGHT = 3;
 export const V2_BLOCK_TYPES: BlockType[] = ["image", "table", "list"];
 export const DYNAMIC_SOURCES: DynamicSource[] = ["resignation_letter", "employee_nid"];
+export const USER_UPLOAD_PREFIX = "user_upload_";
+export const USER_UPLOAD_RE = /^user_upload_([1-9][0-9]{0,2})$/;
+export const USER_UPLOAD_ACTION = "__create_user_upload__";
+
+/** Mirrors the backend allow-list for per-page generation-time images. */
+export function isUserUploadKey(key: string): boolean {
+  return USER_UPLOAD_RE.test(key);
+}
+
+/**
+ * Allocate the smallest unused upload key. Both AST sources and declared
+ * fields count as used, so a stale field can never cause a duplicate key.
+ */
+export function nextUserUploadKey(ast: DocumentAst, fields: VariableField[]): string {
+  const used = new Set<string>();
+  ast.blocks.forEach((block) => {
+    const source = typeof block.source === "string" ? block.source : "";
+    if (isUserUploadKey(source)) used.add(source);
+  });
+  fields.forEach((field) => {
+    if (isUserUploadKey(field.key)) used.add(field.key);
+  });
+  for (let index = 1; index <= 999; index += 1) {
+    const key = `${USER_UPLOAD_PREFIX}${index}`;
+    if (!used.has(key)) return key;
+  }
+  return "";
+}
 
 export function clampNumber(value: number, fallback: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return fallback;

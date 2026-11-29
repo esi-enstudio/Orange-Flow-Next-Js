@@ -24,6 +24,7 @@ import {
   V2_BLOCK_TYPES,
   clampNumber,
   inputClass,
+  isUserUploadKey,
   makeBlock,
   splitPages,
   type AstBlock,
@@ -91,11 +92,6 @@ interface OptionsPanelProps {
   fields: VariableField[];
   variables: VariableOption[];
   assets: TemplateAsset[];
-  employeeItems: SelectorItem[];
-  employeeQuery: string;
-  selectedEmployeeId: number | null;
-  onEmployeeSearchChange: (query: string) => void;
-  onSelectEmployee: (id: number | null) => void;
   selectedPage: number;
   onSelectPage: (index: number) => void;
   selectedBlockId: string | null;
@@ -222,8 +218,7 @@ function FieldError({ message }: { message?: string }) {
 
 export default function OptionsPanel({
   template, ast, fields, variables, assets,
-  employeeItems, employeeQuery, selectedEmployeeId, onEmployeeSearchChange,
-  onSelectEmployee, selectedPage, onSelectPage, selectedBlockId, onSelectBlock,
+  selectedPage, onSelectPage, selectedBlockId, onSelectBlock,
   onAstChange, onFieldsChange, versionNotes, onVersionNotesChange, onSave,
   onUploadAsset, onDeleteAsset, uploadError, editable, saving,
   canManageTemplates, isSuperAdmin, previewValues, onPreviewValueChange,
@@ -253,6 +248,23 @@ export default function OptionsPanel({
   const pages = splitPages(ast.blocks);
   const pageBlocks = (pages[selectedPage] ?? []).filter((block) => block.type !== "page_break");
   const selectedBlock = ast.blocks.find((block) => block.id === selectedBlockId) ?? null;
+  const uploadFields = useMemo(
+    () => fields.filter((field) => isUserUploadKey(field.key)),
+    [fields],
+  );
+  const uploadKeys = useMemo(() => uploadFields.map((field) => field.key), [uploadFields]);
+  const imageVariables = useMemo<VariableOption[]>(() => [
+    ...variables,
+    ...uploadFields.map((field) => ({
+      key: field.key,
+      label: field.label || `${t("document_template_editor.source_user_upload")} · ${field.key}`,
+      label_bn: field.label_bn || `${t("document_template_editor.source_user_upload")} · ${field.key}`,
+      type: "image",
+      source: null,
+      readonly: false,
+      data_type: "image" as const,
+    })),
+  ], [t, uploadFields, variables]);
 
   useEffect(() => {
     setMetadata({
@@ -466,7 +478,44 @@ export default function OptionsPanel({
   const removeBlock = (blockId: string) => {
     if (disabled) return;
     onAstChange((current) => ({ ...current, blocks: current.blocks.filter((block) => block.id !== blockId) }));
+    onFieldsChange((current) => {
+      const used = new Set<string>();
+      ast.blocks.forEach((block) => {
+        if (block.id === blockId || typeof block.source !== "string") return;
+        if (isUserUploadKey(block.source)) used.add(block.source);
+      });
+      return current.filter((field) => !isUserUploadKey(field.key) || used.has(field.key));
+    });
     if (selectedBlockId === blockId) onSelectBlock(null);
+  };
+
+  /** Keep variables_schema in step with the upload keys referenced by the AST. */
+  const syncUploadField = (nextKey: string | null, block: AstBlock) => {
+    onFieldsChange((current) => {
+      const used = new Set<string>();
+      ast.blocks.forEach((candidate) => {
+        if (candidate.id === block.id || typeof candidate.source !== "string") return;
+        if (isUserUploadKey(candidate.source)) used.add(candidate.source);
+      });
+      if (nextKey && isUserUploadKey(nextKey)) used.add(nextKey);
+      const kept = current.filter((field) => !isUserUploadKey(field.key) || used.has(field.key));
+      const keptKeys = new Set(kept.map((field) => field.key));
+      const additions = [...used]
+        .filter((key) => !keptKeys.has(key))
+        .map((key) => ({
+          key,
+          label: `${t("document_template_editor.source_user_upload")} · ${key}`,
+          label_bn: `${t("document_template_editor.source_user_upload")} · ${key}`,
+          type: "image",
+          data_type: "image" as const,
+          required: true,
+          source: null,
+          readonly: false,
+          default: "",
+          options: [],
+        }));
+      return [...kept, ...additions];
+    });
   };
 
   const insertVariable = (key: string) => {
@@ -645,29 +694,6 @@ export default function OptionsPanel({
 
       <Section title={t("document_template_editor.panel_title")}>
         <div className="space-y-3">
-          <EntitySelector
-            label={t("document_template_editor.preview_employee")}
-            items={employeeItems}
-            selectedIds={selectedEmployeeId ? [selectedEmployeeId] : []}
-            onChange={(ids) => onSelectEmployee(typeof ids[0] === "number" ? ids[0] : null)}
-            onSearchChange={onEmployeeSearchChange}
-            remoteSearch
-            single
-            closeOnSelect
-            showSelectAll={false}
-            portal
-            placeholder={t("document_template_editor.preview_employee_placeholder")}
-            searchPlaceholder={t("document_template_editor.preview_employee_search")}
-            emptyMessage={employeeQuery.trim().length < 2
-              ? t("document_template_editor.preview_employee_search_short")
-              : t("document_template_editor.preview_employee_empty")}
-            noResultsMessage={t("document_template_editor.preview_employee_no_results")}
-            selectedLabel={t("document_template_editor.preview_employee_selected")}
-          />
-          <p className="text-[11px] text-gray-500 dark:text-gray-400">
-            {t("document_template_editor.preview_employee_hint")}
-          </p>
-
           <label className="block text-xs font-medium text-gray-600 dark:text-gray-400">
             {t("document_template_editor.orientation")}
             <select
@@ -910,10 +936,14 @@ export default function OptionsPanel({
 
                     {block.type === "image" && (
                       <ImageSourceControls
+                        ast={ast}
                         block={block}
                         assets={assets}
-                        variables={variables}
+                        variables={imageVariables}
+                        fields={fields}
+                        existingUploadKeys={uploadKeys}
                         onPatch={(patch) => patchBlock(block.id, patch)}
+                        onUserUploadSourceChange={(key) => syncUploadField(key, block)}
                         onUploadAsset={onUploadAsset}
                         onDeleteAsset={onDeleteAsset}
                         onDeleteBlock={() => removeBlock(block.id)}

@@ -3,6 +3,7 @@
 import pytest
 from PIL import Image
 
+from app.models.documents import GeneratedDocument
 from app.models.employee import Employee
 from app.models.employee_document import EmployeeDocument
 from app.models.house import House
@@ -73,6 +74,48 @@ def _ast(*blocks):
             "blocks": list(blocks),
         }
     )
+
+
+async def _draft(db, house, employee):
+    row = GeneratedDocument(
+        document_number="IMG-GEN-1",
+        document_type_id=1,
+        template_id=1,
+        template_version_id=1,
+        house_id=house.id,
+        employee_id=employee.id,
+        document_title="Image draft",
+        document_data={},
+        status="DRAFT",
+        current_version=0,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return row
+
+
+async def _add_input(db, draft, employee, key, rel_path, *, house_id=None):
+    doc = EmployeeDocument(
+        employee_id=employee.id,
+        house_id=house_id if house_id is not None else employee.house_id,
+        doc_type="other",
+        file_name=rel_path.split("/")[-1],
+        storage_path=rel_path,
+        file_size=10,
+        mime_type="image/jpeg",
+        uploaded_by=1,
+        generated_document_id=draft.id,
+        input_key=key,
+    )
+    db.add(doc)
+    await db.commit()
+    await db.refresh(doc)
+    return doc
+
+
+def _upload_ast():
+    return _ast({"type": "image", "source_kind": "dynamic", "source": "user_upload_1"})
 
 
 @pytest.mark.asyncio
@@ -168,3 +211,79 @@ async def test_missing_file_is_reported_not_raised(db, storage_root):
 
     assert images == {}
     assert missing == ["employee_nid"]
+
+
+@pytest.mark.asyncio
+async def test_user_upload_key_resolves_from_document_input(db, storage_root):
+    house, employee = await _house_and_employee(db)
+    draft = await _draft(db, house, employee)
+    rel = f"{house.id}/{employee.id}/page1.jpg"
+    _write_jpeg(storage_root / "employee_documents", rel)
+    await _add_input(db, draft, employee, "user_upload_1", rel)
+
+    images, missing = await document_images.resolve_image_sources(
+        db,
+        house_id=house.id,
+        template_id=1,
+        employee=employee,
+        ast=_upload_ast(),
+        registry={},
+        document_id=draft.id,
+    )
+
+    assert list(images) == ["user_upload_1"]
+    assert images["user_upload_1"].startswith("data:image/jpeg;base64,")
+    assert missing == []
+
+
+@pytest.mark.asyncio
+async def test_user_upload_key_without_draft_id_is_missing(db):
+    house, employee = await _house_and_employee(db)
+
+    images, missing = await document_images.resolve_image_sources(
+        db,
+        house_id=house.id,
+        template_id=1,
+        employee=employee,
+        ast=_upload_ast(),
+        registry={},
+    )
+
+    assert images == {}
+    assert missing == ["user_upload_1"]
+
+
+@pytest.mark.asyncio
+async def test_user_upload_never_reads_another_house_input(db, storage_root):
+    house, employee = await _house_and_employee(db)
+    other_house, _ = await _house_and_employee(db, code="IMG-2")
+    draft = await _draft(db, house, employee)
+    rel = f"{other_house.id}/{employee.id}/foreign.jpg"
+    _write_jpeg(storage_root / "employee_documents", rel)
+    await _add_input(db, draft, employee, "user_upload_1", rel, house_id=other_house.id)
+
+    images, missing = await document_images.resolve_image_sources(
+        db,
+        house_id=house.id,
+        template_id=1,
+        employee=employee,
+        ast=_upload_ast(),
+        registry={},
+        document_id=draft.id,
+    )
+
+    assert images == {}
+    assert missing == ["user_upload_1"]
+
+
+@pytest.mark.asyncio
+async def test_generation_input_is_never_used_as_employee_nid(db, storage_root):
+    house, employee = await _house_and_employee(db)
+    draft = await _draft(db, house, employee)
+    rel = f"{house.id}/{employee.id}/page1.jpg"
+    _write_jpeg(storage_root / "employee_documents", rel)
+    await _add_input(db, draft, employee, "user_upload_1", rel)
+
+    docs = await employee_documents.latest_nid_documents(db, [employee.id], house_id=house.id)
+
+    assert employee.id not in docs

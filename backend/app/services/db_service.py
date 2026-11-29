@@ -1580,6 +1580,86 @@ async def _migrate_documents_module():
         logger.critical("FATAL: %s", message, exc_info=True)
 
 
+async def _migrate_resignation_upload_page(session=None):
+    """Publish one new global RESIGNATION version with a user-uploaded first page.
+
+    Existing installs already have a published v1 whose first image is the
+    resignation-letter scan. The Create Document flow now supplies that page at
+    generation time, so a single new version is published. Replaying the
+    migration is a no-op once the latest version has the new source.
+    """
+    from app.models.documents import DocumentTemplate, DocumentTemplateVersion, DocumentType
+    from app.services import document_ast, document_seed
+
+    async def apply(active_session):
+        template = (
+            await active_session.execute(
+                select(DocumentTemplate)
+                .join(DocumentType, DocumentType.id == DocumentTemplate.document_type_id)
+                .where(
+                    DocumentType.code == "RESIGNATION",
+                    DocumentTemplate.house_id.is_(None),
+                    DocumentTemplate.is_deleted.is_(False),
+                )
+            )
+        ).scalar_one_or_none()
+        if template is None:
+            return
+        latest = (
+            await active_session.execute(
+                select(DocumentTemplateVersion)
+                .where(DocumentTemplateVersion.template_id == template.id)
+                .order_by(DocumentTemplateVersion.version_number.desc())
+            )
+        ).scalars().first()
+        if latest is None:
+            return
+        blocks = (latest.content_json or {}).get("blocks") or []
+        first_image = next(
+            (
+                block for block in blocks
+                if isinstance(block, dict) and block.get("type") == "image"
+            ),
+            None,
+        )
+        if first_image is None or first_image.get("source") != "resignation_letter":
+            return
+
+        try:
+            ast, schema = document_seed.resignation_template_payload()
+            document_ast.validate_variables_schema(schema, ast)
+        except Exception as exc:
+            _migration_warning("resignation_upload_page", exc)
+            return
+
+        version = DocumentTemplateVersion(
+            template_id=template.id,
+            version_number=(latest.version_number or 0) + 1,
+            content_json=ast,
+            variables_schema=schema,
+            version_notes="Page 1 is supplied by the user on Create Document",
+            is_published=True,
+            published_at=now_naive(),
+            created_by=latest.created_by,
+        )
+        active_session.add(version)
+        await active_session.flush()
+        logger.info(
+            "Published RESIGNATION upload-page template version %s",
+            version.version_number,
+        )
+
+    if session is not None:
+        await apply(session)
+        return
+    try:
+        async with async_session() as active_session:
+            await apply(active_session)
+            await active_session.commit()
+    except Exception as e:
+        _migration_warning("resignation_upload_page", e)
+
+
 async def _migrate_house_billing_deactivation():
     """Add deactivated_for_billing column to houses table.
 
@@ -3748,6 +3828,7 @@ async def init_db():
         await _migrate_template_letterhead_mode()
         await _migrate_employee_document_generation_inputs()
         await _migrate_documents_module()
+        await _migrate_resignation_upload_page()
         await _migrate_house_billing_deactivation()
         await _migrate_app_settings_daily_sync()
         await _migrate_app_settings_favicon()

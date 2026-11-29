@@ -184,6 +184,11 @@ def allowed_keys_from_schema(variables_schema) -> frozenset[str]:
     return frozenset(keys)
 
 
+def user_upload_spec(key: str) -> dict:
+    """Registry-shaped spec for an upload key declared in the saved schema."""
+    return document_ast.user_upload_spec(key)
+
+
 def is_image_field(spec: Optional[dict]) -> bool:
     """Only registry entries explicitly marked as images may resolve images."""
     if not isinstance(spec, dict):

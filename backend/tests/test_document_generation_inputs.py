@@ -412,6 +412,7 @@ async def test_custom_image_input_is_bound_from_frozen_schema_and_embedded(
     validation_payload = {
         "template_id": template.id,
         "employee_id": employee.id,
+        "document_id": custom_draft.id,
         "document_data": {"custom_note": "ready"},
     }
     validated = await http.post(VALIDATE, headers=headers, json=validation_payload)
@@ -623,6 +624,7 @@ async def test_replace_then_remove_invalidates_all_active_inputs(
     validation_payload = {
         "template_id": upload_version.template_id,
         "employee_id": employee.id,
+        "document_id": draft.id,
         "document_data": {"custom_note": "ready"},
     }
     before = await http.post(VALIDATE, headers=headers, json=validation_payload)
@@ -1273,6 +1275,7 @@ async def test_delete_generation_input_invalidates_row_and_audit(
     validation_payload = {
         "template_id": generation_templates.house_template.id,
         "employee_id": employee.id,
+        "document_id": draft.id,
         "document_data": {"custom_note": "ready"},
     }
     before = await http.post(VALIDATE, headers=headers, json=validation_payload)

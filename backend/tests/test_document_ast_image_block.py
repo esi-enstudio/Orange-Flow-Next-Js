@@ -147,3 +147,57 @@ def test_collectors_read_dynamic_sources_and_manual_asset_ids():
         "employee_nid",
     }
     assert document_ast.collect_asset_ids(result) == {7}
+
+
+def test_user_upload_source_is_valid_on_multiple_pages():
+    result = document_ast.validate_ast(
+        _ast(
+            [
+                {"type": "image", "source_kind": "dynamic", "source": "user_upload_1"},
+                {"type": "page_break"},
+                {"type": "image", "source_kind": "dynamic", "source": "user_upload_2"},
+                {"type": "page_break"},
+                {"type": "image", "source_kind": "dynamic", "source": "employee_nid"},
+            ]
+        )
+    )
+    assert document_ast.collect_image_sources(result) == {
+        "user_upload_1",
+        "user_upload_2",
+        "employee_nid",
+    }
+
+
+def test_malformed_user_upload_source_is_rejected():
+    with pytest.raises(AstError, match="Unknown image source"):
+        document_ast.validate_ast(
+            _ast([{"type": "image", "source_kind": "dynamic", "source": "user_upload_x"}])
+        )
+    with pytest.raises(AstError, match="Unknown image source"):
+        document_ast.validate_ast(
+            _ast([{"type": "image", "source_kind": "dynamic", "source": "user_upload_0"}])
+        )
+
+
+def test_schema_from_ast_declares_an_image_field_for_each_upload_page():
+    ast = document_ast.validate_ast(
+        _ast(
+            [
+                {"type": "image", "source_kind": "dynamic", "source": "user_upload_1"},
+                {"type": "page_break"},
+                {"type": "image", "source_kind": "dynamic", "source": "user_upload_2"},
+            ]
+        )
+    )
+    schema = document_ast.validate_variables_schema(document_ast.schema_from_ast(ast), ast)
+    upload_fields = {
+        field["key"]: field
+        for field in schema["fields"]
+        if field["key"].startswith("user_upload_")
+    }
+    assert set(upload_fields) == {"user_upload_1", "user_upload_2"}
+    assert all(
+        field["type"] == "image" and field["source"] is None and not field["readonly"]
+        for field in upload_fields.values()
+    )
+

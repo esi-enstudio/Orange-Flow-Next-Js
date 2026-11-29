@@ -33,17 +33,6 @@ import {
   type VariableField,
   type VariableOption,
 } from "./_components/editorTypes";
-import type { SelectorItem } from "@/app/zoom-in/_components/EntitySelector";
-
-interface DocumentEmployee {
-  id: number;
-  employee_name: string;
-  dms_code: string | null;
-  employee_id: string | null;
-  itop_number: string | null;
-  employee_type: string | null;
-  house_id: number | null;
-}
 
 function parseTemplateId(value: string | string[] | undefined): number | null {
   const id = Number(Array.isArray(value) ? value[0] : value);
@@ -156,9 +145,6 @@ export default function DocumentTemplateEditorPage() {
   const [liveError, setLiveError] = useState("");
   const [savedError, setSavedError] = useState("");
   const [missingImages, setMissingImages] = useState<string[]>([]);
-  const [employees, setEmployees] = useState<DocumentEmployee[]>([]);
-  const [employeeQuery, setEmployeeQuery] = useState("");
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState<number | null>(null);
   const [assetUploadError, setAssetUploadError] = useState("");
   const [refreshToken, setRefreshToken] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -286,7 +272,6 @@ export default function DocumentTemplateEditorPage() {
         template_id: templateId,
         content_json: ast,
         variables_schema: { fields },
-        employee_id: selectedEmployeeId,
         document_data: previewValues,
         include_letterhead: false,
       }, { headers })
@@ -303,24 +288,7 @@ export default function DocumentTemplateEditorPage() {
         });
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [ast, fields, headers, loading, previewValues, refreshToken, selectedEmployeeId, t, template, templateId]);
-
-  // Preview employee search is preview-only and never stored in the template.
-  useEffect(() => {
-    if (employeeQuery.trim().length < 2 || !selectedHouseId) {
-      setEmployees([]);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      apiClient.get("v1/documents/employees/search", {
-        params: { q: employeeQuery.trim(), limit: 20 },
-        headers,
-      })
-        .then((response) => setEmployees(response.data.data as DocumentEmployee[]))
-        .catch(() => setEmployees([]));
-    }, 300);
-    return () => window.clearTimeout(timer);
-  }, [employeeQuery, headers, selectedHouseId]);
+  }, [ast, fields, headers, loading, previewValues, refreshToken, t, template, templateId]);
 
   if (!authLoading && !canView) return <AccessDenied />;
 
@@ -330,16 +298,6 @@ export default function DocumentTemplateEditorPage() {
   const hasPages = pages.length > 0;
   const pageCount = Math.max(1, pages.length);
   const currentPage = Math.min(selectedPage + 1, pageCount);
-  const selectedAudience = ast.audience ?? "all";
-
-  const employeeItems: SelectorItem[] = employees
-    .filter((employee) => selectedAudience === "all"
-      || employee.employee_type === selectedAudience)
-    .map((employee) => ({
-      id: employee.id,
-      label: employee.employee_name,
-      sublabel: [employee.dms_code, employee.itop_number].filter(Boolean).join(" · "),
-    }));
 
   const translateMutationError = (error: unknown, fallbackKey: string) =>
     translateDocumentMutationError(error, t, fallbackKey);
@@ -773,11 +731,6 @@ export default function DocumentTemplateEditorPage() {
               fields={fields}
               variables={variables}
               assets={assets}
-              employeeItems={employeeItems}
-              employeeQuery={employeeQuery}
-              selectedEmployeeId={selectedEmployeeId}
-              onEmployeeSearchChange={setEmployeeQuery}
-              onSelectEmployee={setSelectedEmployeeId}
               selectedPage={selectedPage}
               onSelectPage={selectPage}
               selectedBlockId={selectedBlockId}

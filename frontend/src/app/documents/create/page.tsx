@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { ChevronRight, Download, FilePlus2, Home, ImageUp, RefreshCw, Search, Trash2 } from "lucide-react";
 import PageGuideModal from "@/components/PageGuideModal";
 import { AccessDenied } from "@/components/ui/AccessDenied";
+import EntitySelector, { type SelectorItem } from "@/app/zoom-in/_components/EntitySelector";
+import { isUserUploadKey } from "@/app/documents/templates/[id]/_components/editorTypes";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import apiClient from "@/lib/api";
@@ -50,6 +52,11 @@ interface EmployeeResult {
   employee_id: string | null;
   itop_number: string | null;
   employee_type: string | null;
+}
+
+interface AccessibleHouse {
+  id: number;
+  display_name: string;
 }
 
 interface UploadedImage {
@@ -157,7 +164,7 @@ function todayInBangladesh(): string {
 
 export default function CreateDocumentPage() {
   const { t, language } = useLanguage();
-  const { hasPermission, loading: authLoading, selectedHouse } = useAuth();
+  const { hasPermission, loading: authLoading, selectedHouse, setSelectedHouse } = useAuth();
   const selectedHouseId = selectedHouse?.id;
   const canCreate = hasPermission("documents.create");
   const canDownload = hasPermission("documents.download");
@@ -165,6 +172,8 @@ export default function CreateDocumentPage() {
     () => selectedHouseId ? { "X-House-ID": String(selectedHouseId) } : {},
     [selectedHouseId],
   );
+  const [houses, setHouses] = useState<AccessibleHouse[]>([]);
+  const [houseLoading, setHouseLoading] = useState(false);
   const [types, setTypes] = useState<DocumentType[]>([]);
   const [templates, setTemplates] = useState<GenerationTemplate[]>([]);
   const [selectedTypeId, setSelectedTypeId] = useState("");
@@ -286,6 +295,62 @@ export default function CreateDocumentPage() {
     void loadTypes();
   }, [authLoading, canCreate, selectedHouseId, loadTypes]);
 
+  // The local dropdown and the global header share one house selection, so
+  // every request below carries the same X-House-ID.
+  useEffect(() => {
+    if (authLoading || !canCreate) return;
+    let active = true;
+    setHouseLoading(true);
+    apiClient.get("houses/accessible")
+      .then((response) => {
+        if (!active) return;
+        const rows = Array.isArray(response.data) ? response.data : [];
+        setHouses(rows
+          .filter((row): row is Record<string, unknown> => typeof row === "object" && row !== null)
+          .map((row) => ({
+            id: Number(row.id),
+            display_name: typeof row.display_name === "string" && row.display_name.trim()
+              ? row.display_name
+              : String(row.name ?? row.id),
+          }))
+          .filter((row) => Number.isFinite(row.id) && row.id > 0));
+      })
+      .catch(() => {
+        if (active) setErrorMessage(t("document_create.house_error"));
+      })
+      .finally(() => {
+        if (active) setHouseLoading(false);
+      });
+    return () => { active = false; };
+  }, [authLoading, canCreate, t]);
+
+  const houseItems = useMemo<SelectorItem[]>(
+    () => houses.map((house) => ({ id: house.id, label: house.display_name })),
+    [houses],
+  );
+
+  const changeHouse = useCallback(async (houseId: number) => {
+    if (houseId === selectedHouseId) return;
+    try {
+      await setSelectedHouse(houseId);
+    } catch (error: unknown) {
+      setErrorMessage(localizedError(error, "document_create.house_error"));
+      return;
+    }
+    resetDraft();
+    setEmployee(null);
+    setEmployeeQuery("");
+    setEmployeeResults([]);
+    setSelectedTypeId("");
+    setTemplateId("");
+    setFieldErrors({});
+    setPreviewError("");
+    setSuccessMessage("");
+    setErrorMessage("");
+    // Existing effects refetch types and clear templates/fields/preview with
+    // the new X-House-ID; clearing them here could race those refetches.
+  }, [localizedError, resetDraft, selectedHouseId, setSelectedHouse]);
+
   // Template changes refetch the schema with an explicit template_id. The
   // loader is not an effect over templateId: that would refetch when we apply
   // the backend default and could overwrite an explicit user choice.
@@ -396,6 +461,7 @@ export default function CreateDocumentPage() {
       const response = await apiClient.post("v1/documents/render/preview", {
         template_id: Number(templateId),
         employee_id: employee?.id || null,
+        document_id: draftIdRef.current || undefined,
         document_data: editableDocumentData(),
       }, { headers });
       if (previewRequestId.current === requestId) {
@@ -572,9 +638,12 @@ export default function CreateDocumentPage() {
         ...current,
         [field.key]: { url: objectUrl, fileName: file.name, documentId: id },
       }));
+      if (epoch === draftEpochRef.current) void requestPreview();
     } catch (error: unknown) {
       if (epoch === draftEpochRef.current) {
-        reportApiError(error, "document_create.upload_error");
+        reportApiError(error, isUserUploadKey(field.key)
+          ? "document_create.user_upload_error"
+          : "document_create.upload_error");
       }
     } finally {
       if (epoch === draftEpochRef.current) setUploadingKey(null);
@@ -613,6 +682,7 @@ export default function CreateDocumentPage() {
       delete next[fieldKey];
       return next;
     });
+    void requestPreview();
   };
 
   const validateForGeneration = async (): Promise<boolean> => {
@@ -631,9 +701,13 @@ export default function CreateDocumentPage() {
     setErrorMessage("");
     setFieldErrors({});
     try {
+      // Uploaded pages live on the private draft, so validation needs its id.
+      const draftId = await createDraftOnce();
+      if (draftId === null) return false;
       await apiClient.post("v1/documents/validate", {
         template_id: Number(templateId),
         employee_id: employee.id,
+        document_id: draftId,
         document_data: editableDocumentData(),
       }, { headers });
       return true;
@@ -690,13 +764,18 @@ export default function CreateDocumentPage() {
     }
   };
 
-  const displayLabel = (field: VariableField) => (
-    language === "bn" ? field.label_bn || field.label : field.label
-  );
+  const displayLabel = (field: VariableField) => {
+    const localized = language === "bn" ? field.label_bn || field.label : field.label;
+    if (localized) return localized;
+    return isUserUploadKey(field.key)
+      ? `${t("document_create.user_upload_label")} · ${field.key}`
+      : field.key;
+  };
   const noPublishedTemplate = Boolean(selectedTypeId) && !loading && !schemaLoading && templates.length === 0;
   const textFields = fields.filter((field) => !isImageField(field) && !field.readonly);
-  const imageFields = fields.filter((field) => isImageField(field));
-  const visibleFields = textFields.length > 0 || imageFields.length > 0;
+  const uploadImageFields = fields.filter((field) => isImageField(field) && isUserUploadKey(field.key));
+  const autoImageFields = fields.filter((field) => isImageField(field) && !isUserUploadKey(field.key));
+  const visibleFields = textFields.length > 0 || uploadImageFields.length > 0 || autoImageFields.length > 0;
 
   if (!authLoading && !canCreate) return <AccessDenied />;
 
@@ -758,6 +837,33 @@ export default function CreateDocumentPage() {
           <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t("document_create.options")}</h2>
 
           <div className="flex flex-col gap-4">
+            <div className="space-y-1.5">
+              <EntitySelector
+                label={t("document_create.house")}
+                items={houseItems}
+                selectedIds={selectedHouseId ? [selectedHouseId] : []}
+                onChange={(ids) => {
+                  const value = Number(ids[0]);
+                  if (ids.length > 0 && Number.isFinite(value)) void changeHouse(value);
+                }}
+                single
+                closeOnSelect
+                showSelectAll={false}
+                portal
+                disabled={houseLoading || !canCreate}
+                placeholder={t("document_create.select_house")}
+                searchPlaceholder={t("document_create.house_search")}
+                emptyMessage={houseLoading ? t("document_create.loading_houses") : t("document_create.house_no_results")}
+                noResultsMessage={t("document_create.house_no_results")}
+                selectedLabel={t("document_create.house_selected")}
+                selectAllLabel={t("common.select_all")}
+                clearLabel={t("common.clear")}
+              />
+              <p className="text-[11px] font-normal text-gray-500 dark:text-gray-400">{t("document_create.house_hint")}</p>
+              {selectedHouseId && (
+                <p className="text-[11px] font-normal text-gray-500 dark:text-gray-400">{t("document_create.house_change_hint")}</p>
+              )}
+            </div>
             <label className="space-y-1.5 text-sm font-medium text-gray-700 dark:text-gray-300">
               {t("document_create.document_type")}
               <select
@@ -911,7 +1017,14 @@ export default function CreateDocumentPage() {
                 </div>
               ))}
 
-              {imageFields.map((field) => {
+              {autoImageFields.map((field) => (
+                <div key={field.key} className="space-y-1 rounded-xl border border-dashed border-gray-200 bg-gray-50 p-3 text-sm dark:border-slate-700 dark:bg-slate-800/40">
+                  <p className="font-medium text-gray-700 dark:text-gray-200">{displayLabel(field)}</p>
+                  <p className="text-[11px] font-normal text-gray-500 dark:text-gray-400">{t("document_create.nid_autofill_hint")}</p>
+                </div>
+              ))}
+
+              {uploadImageFields.map((field) => {
                 const upload = uploadedImages[field.key];
                 const isRequired = field.required || requiredImageKeys.includes(field.key);
                 const fileInputId = `document-image-${field.key}`;
@@ -970,7 +1083,7 @@ export default function CreateDocumentPage() {
                         </div>
                       </div>
                     ) : (
-                      <p className="text-[11px] font-normal text-gray-500 dark:text-gray-400">{t("document_create.upload_hint")}</p>
+                      <p className="text-[11px] font-normal text-gray-500 dark:text-gray-400">{t("document_create.user_upload_hint")}</p>
                     )}
                     {fieldErrors[field.key] && <p className="text-xs text-red-600 dark:text-red-400">{fieldErrors[field.key]}</p>}
                   </div>

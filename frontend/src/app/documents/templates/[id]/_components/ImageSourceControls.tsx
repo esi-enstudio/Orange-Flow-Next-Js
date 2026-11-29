@@ -6,11 +6,16 @@ import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 import { useLanguage } from "@/i18n/useLanguage";
 import {
   DYNAMIC_SOURCES,
+  USER_UPLOAD_ACTION,
   inputClass,
+  isUserUploadKey,
+  nextUserUploadKey,
   type AstBlock,
+  type DocumentAst,
   type DynamicSource,
   type SourceKind,
   type TemplateAsset,
+  type VariableField,
   type VariableOption,
 } from "./editorTypes";
 
@@ -18,10 +23,14 @@ const MAX_ASSET_BYTES = 2 * 1024 * 1024;
 const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 interface ImageSourceControlsProps {
+  ast: DocumentAst;
   block: AstBlock;
   assets: TemplateAsset[];
   variables: VariableOption[];
+  fields: VariableField[];
+  existingUploadKeys: string[];
   onPatch: (patch: Partial<AstBlock>) => void;
+  onUserUploadSourceChange: (key: string | null) => void;
   onUploadAsset: (file: File) => Promise<boolean>;
   onDeleteAsset: (assetId: number) => Promise<void>;
   onDeleteBlock: () => void;
@@ -31,7 +40,8 @@ interface ImageSourceControlsProps {
 }
 
 export default function ImageSourceControls({
-  block, assets, variables, onPatch, onUploadAsset, onDeleteAsset, onDeleteBlock,
+  ast, block, assets, variables, fields, existingUploadKeys,
+  onPatch, onUserUploadSourceChange, onUploadAsset, onDeleteAsset, onDeleteBlock,
   editable, saving, uploadError,
 }: ImageSourceControlsProps) {
   const { t, language } = useLanguage();
@@ -40,10 +50,13 @@ export default function ImageSourceControls({
   const disabled = !editable || saving;
   const kind: SourceKind = block.source_kind === "manual" ? "manual" : "dynamic";
 
+  const rawSource = typeof block.source === "string" ? block.source : "";
   const dynamicOptions = useMemo(() => {
     const registryOptions = variables
-      .filter((variable) => variable.source?.startsWith("employee.document:")
-        && (variable.data_type === "image" || variable.type === "image"))
+      .filter((variable) => (
+        (variable.source?.startsWith("employee.document:") || isUserUploadKey(variable.key))
+        && (variable.data_type === "image" || variable.type === "image")
+      ))
       .map((variable) => ({
         // The AST stores the registry key, not the employee.document path.
         source: variable.key,
@@ -51,10 +64,10 @@ export default function ImageSourceControls({
           ? variable.label_bn || variable.label || variable.source || variable.key
           : variable.label || variable.source || variable.key,
       }));
-    const registryBySource = new Map(registryOptions.map((option) => [option.source, option.label]));
+    const labelBySource = new Map(registryOptions.map((option) => [option.source, option.label]));
     const options = DYNAMIC_SOURCES.map((source) => ({
       source,
-      label: registryBySource.get(source) ?? t(`document_template_editor.source_${source}`),
+      label: labelBySource.get(source) ?? t(`document_template_editor.source_${source}`),
     }));
     const seen = new Set(options.map((option) => option.source));
     registryOptions.forEach((option) => {
@@ -62,8 +75,21 @@ export default function ImageSourceControls({
       seen.add(option.source);
       options.push(option);
     });
+    [rawSource, ...existingUploadKeys].forEach((key) => {
+      if (!isUserUploadKey(key) || seen.has(key)) return;
+      seen.add(key);
+      options.push({
+        source: key,
+        label: labelBySource.get(key)
+          ?? `${t("document_template_editor.source_user_upload")} · ${key}`,
+      });
+    });
+    options.push({
+      source: USER_UPLOAD_ACTION,
+      label: t("document_template_editor.source_user_upload_action"),
+    });
     return options;
-  }, [language, t, variables]);
+  }, [existingUploadKeys, language, rawSource, t, variables]);
 
   const source: DynamicSource = dynamicOptions.some((option) => option.source === block.source)
     ? block.source as DynamicSource
@@ -71,15 +97,32 @@ export default function ImageSourceControls({
   const assetId = typeof block.asset_id === "number" ? block.asset_id : null;
 
   const changeKind = (nextKind: SourceKind) => {
+    setLocalError("");
+    if (isUserUploadKey(rawSource)) onUserUploadSourceChange(null);
     if (nextKind === "manual") {
       onPatch({ source_kind: "manual", source: null, asset_id: assets[0]?.id ?? null });
     } else {
-      onPatch({
-        source_kind: "dynamic",
-        source: dynamicOptions[0]?.source ?? "resignation_letter",
-        asset_id: null,
-      });
+      const first = dynamicOptions.find((option) => option.source !== USER_UPLOAD_ACTION)?.source
+        ?? "resignation_letter";
+      onPatch({ source_kind: "dynamic", source: first, asset_id: null });
     }
+  };
+
+  const changeDynamicSource = (value: string) => {
+    if (value === USER_UPLOAD_ACTION) {
+      const key = nextUserUploadKey(ast, fields);
+      if (!key) {
+        setLocalError(t("document_template_editor.source_user_upload_limit"));
+        return;
+      }
+      setLocalError("");
+      onPatch({ source_kind: "dynamic", source: key, asset_id: null });
+      onUserUploadSourceChange(key);
+      return;
+    }
+    setLocalError("");
+    onPatch({ source: value as DynamicSource });
+    if (isUserUploadKey(rawSource) && rawSource !== value) onUserUploadSourceChange(null);
   };
 
   const handleFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -130,7 +173,7 @@ export default function ImageSourceControls({
           {t("document_template_editor.image_source")}
           <select
             value={source}
-            onChange={(event) => onPatch({ source: event.target.value as DynamicSource })}
+            onChange={(event) => changeDynamicSource(event.target.value)}
             disabled={disabled}
             className={`${inputClass} mt-1 cursor-pointer`}
           >
@@ -140,6 +183,17 @@ export default function ImageSourceControls({
               </option>
             ))}
           </select>
+          {isUserUploadKey(source) && (
+            <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+              <span className="font-semibold">{t("document_template_editor.source_kind_upload")}: </span>
+              {t("document_template_editor.source_user_upload_hint")}
+            </p>
+          )}
+          {localError && (
+            <p role="alert" className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+              {localError}
+            </p>
+          )}
         </label>
       ) : (
         <div className="space-y-2">

@@ -64,6 +64,8 @@ async def resolve_image_sources(
     resolvable_sources = sorted(dynamic_sources) if employee is not None else []
     for source in resolvable_sources:
         spec = registry.get(source) if registry is not None else None
+        if spec is None and document_ast.is_user_upload_key(source):
+            spec = document_registry.user_upload_spec(source)
         if registry is not None and not document_registry.is_image_field(spec):
             missing.append(source)
             continue
