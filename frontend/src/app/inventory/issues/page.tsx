@@ -49,8 +49,26 @@ interface EmployeeOption {
   employee_name?: string | null;
   employee_id?: string | null;
   dms_code?: string | null;
+  itop_number?: string | null;
+  pool_number?: string | null;
   employee_type?: string | null;
   assigned_count: number;
+}
+
+/** RSOs are identified by their iTop number, BPs by their pool number. */
+function employeeNumber(employee: EmployeeOption): string | null {
+  const type = (employee.employee_type || "").toLowerCase();
+  if (type === "rso") return employee.itop_number || null;
+  if (type === "bp") return employee.pool_number || null;
+  return null;
+}
+
+/** Type chip shown next to the employee name (RSO / BP / Supervisor). */
+function employeeTypeLabel(employee: EmployeeOption): string | undefined {
+  const type = (employee.employee_type || "").trim().toLowerCase();
+  if (!type || type === "unknown") return undefined;
+  if (type === "rso" || type === "bp") return type.toUpperCase();
+  return type.charAt(0).toUpperCase() + type.slice(1);
 }
 
 interface HouseOption {
@@ -254,10 +272,16 @@ export default function StockIssuePage() {
       formEmployees.map((employee) => ({
         id: employee.id,
         label: employee.employee_name || employee.dms_code || `#${employee.id}`,
-        sublabel: [employee.dms_code, employee.employee_type].filter(Boolean).join(" • "),
-        badge: String(employee.assigned_count),
+        sublabel: [
+          employee.dms_code,
+          employeeNumber(employee),
+          t("inventory.issues.held_badge", { count: employee.assigned_count }),
+        ]
+          .filter(Boolean)
+          .join(" • "),
+        badge: employeeTypeLabel(employee),
       })),
-    [formEmployees]
+    [formEmployees, t]
   );
 
   const productItems = useMemo(

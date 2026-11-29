@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -9,10 +9,12 @@ import {
   PackageCheck,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   UserRound,
   Warehouse,
   X,
 } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "react-hot-toast";
 
 import axios from "@/lib/api";
@@ -22,6 +24,7 @@ import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
+import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 
 const PER_PAGE = 20;
 const SERIAL_STATUSES = [
@@ -138,14 +141,17 @@ export default function MotherStockPage() {
   const [rows, setRows] = useState<SerialRow[]>([]);
   const [pagination, setPagination] = useState<PaginationMeta | null>(null);
   const [page, setPage] = useState(1);
+  // The serial list stays empty until a filter is applied: the drawer holds a
+  // draft that only becomes the applied filter on Apply.
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [productFilter, setProductFilter] = useState("");
+  const [draftFilters, setDraftFilters] = useState({ productId: "", status: "" });
+  const [appliedFilters, setAppliedFilters] = useState({ productId: "", status: "" });
   const [expandedId, setExpandedId] = useState<number | null>(null);
 
   const [history, setHistory] = useState<HistoryPayload | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fetchSummary = useCallback(async () => {
     if (!houseId) return;
@@ -159,8 +165,19 @@ export default function MotherStockPage() {
     }
   }, [houseId, t]);
 
+  const hasActiveFilters = Boolean(
+    search || appliedFilters.status || appliedFilters.productId
+  );
+
   const fetchSerials = useCallback(async () => {
     if (!houseId) {
+      setLoading(false);
+      return;
+    }
+    if (!hasActiveFilters) {
+      setRows([]);
+      setPagination(null);
+      setExpandedId(null);
       setLoading(false);
       return;
     }
@@ -168,8 +185,8 @@ export default function MotherStockPage() {
     try {
       const params: Record<string, string | number> = { page, per_page: PER_PAGE };
       if (search) params.search = search;
-      if (statusFilter) params.status = statusFilter;
-      if (productFilter) params.product_id = Number(productFilter);
+      if (appliedFilters.status) params.status = appliedFilters.status;
+      if (appliedFilters.productId) params.product_id = Number(appliedFilters.productId);
       const res = await axios.get("/v1/inventory/serials", {
         params,
         headers: houseHeaders(houseId),
@@ -181,7 +198,7 @@ export default function MotherStockPage() {
     } finally {
       setLoading(false);
     }
-  }, [houseId, page, search, statusFilter, productFilter, t]);
+  }, [appliedFilters, hasActiveFilters, houseId, page, search, t]);
 
   useEffect(() => {
     fetchSerials();
@@ -214,13 +231,47 @@ export default function MotherStockPage() {
     }
   };
 
-  const handleSearch = (value: string) => {
-    setSearch(value);
-    if (searchTimer.current) clearTimeout(searchTimer.current);
-    searchTimer.current = setTimeout(() => setPage(1), 400);
+  // The search box is an immediate filter, so it is debounced rather than staged.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(searchInput.trim());
+      setPage(1);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  // Products belong to a house, so a house switch invalidates the filters.
+  useEffect(() => {
+    setSearchInput("");
+    setSearch("");
+    setDraftFilters({ productId: "", status: "" });
+    setAppliedFilters({ productId: "", status: "" });
+    setPage(1);
+  }, [houseId]);
+
+  const applyFilters = () => {
+    setAppliedFilters(draftFilters);
+    setPage(1);
+    setFiltersOpen(false);
   };
 
   if (!hasPermission("inventory.view")) return <AccessDenied />;
+
+  const activeFilterCount = [appliedFilters.productId, appliedFilters.status].filter(
+    Boolean
+  ).length;
+
+  const productItems = products.map((product) => ({
+    id: product.id,
+    label: product.product_name,
+    sublabel: product.product_code,
+    badge: product.category,
+  }));
+
+  const statusItems = SERIAL_STATUSES.map((status) => ({
+    id: status,
+    label: t(`inventory.status.${status}`),
+  }));
 
   const cards = [
     {
@@ -382,50 +433,47 @@ export default function MotherStockPage() {
             </div>
           ) : null}
 
-          <div className="flex flex-col sm:flex-row gap-2">
+          <div className="flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
-                value={search}
-                onChange={(event) => handleSearch(event.target.value)}
+                value={searchInput}
+                onChange={(event) => setSearchInput(event.target.value)}
                 placeholder={t("inventory.common.serial_search")}
                 className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-9 pr-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
               />
             </div>
-            <select
-              value={productFilter}
-              onChange={(event) => {
-                setProductFilter(event.target.value);
-                setPage(1);
+            <button
+              type="button"
+              onClick={() => {
+                setDraftFilters(appliedFilters);
+                setFiltersOpen(true);
               }}
-              className="rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
+              title={t("inventory.mother_stock.filters_open")}
+              aria-label={t("inventory.mother_stock.filters_open")}
+              className="relative shrink-0 inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-600 dark:text-gray-300 hover:border-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 cursor-pointer"
             >
-              <option value="">{t("inventory.common.all_products")}</option>
-              {products.map((product) => (
-                <option key={product.id} value={product.id}>
-                  {product.product_name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={statusFilter}
-              onChange={(event) => {
-                setStatusFilter(event.target.value);
-                setPage(1);
-              }}
-              className="rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
-            >
-              <option value="">{t("inventory.common.all_status")}</option>
-              {SERIAL_STATUSES.map((status) => (
-                <option key={status} value={status}>
-                  {t(`inventory.status.${status}`)}
-                </option>
-              ))}
-            </select>
+              <SlidersHorizontal className="w-4 h-4" />
+              {activeFilterCount > 0 ? (
+                <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-primary-600 text-white text-[10px] font-semibold flex items-center justify-center">
+                  {activeFilterCount}
+                </span>
+              ) : null}
+            </button>
           </div>
 
           <div className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-            {loading ? (
+            {!hasActiveFilters ? (
+              <div className="p-10 text-center">
+                <SlidersHorizontal className="w-10 h-10 mx-auto text-gray-300 dark:text-slate-600" />
+                <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
+                  {t("inventory.mother_stock.filters_required")}
+                </p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  {t("inventory.mother_stock.filters_required_desc")}
+                </p>
+              </div>
+            ) : loading ? (
               <div className="divide-y divide-gray-50 dark:divide-slate-800">
                 {Array.from({ length: 5 }).map((_, index) => (
                   <div key={index} className="flex items-center gap-4 px-4 py-4 animate-pulse">
@@ -572,6 +620,97 @@ export default function MotherStockPage() {
           ) : null}
         </>
       )}
+
+      <AnimatePresence>
+        {filtersOpen ? (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setFiltersOpen(false)}
+              className="fixed inset-0 z-[100] bg-black/30 backdrop-blur-sm"
+            />
+            <motion.aside
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={{ type: "spring", damping: 25, stiffness: 200 }}
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("inventory.mother_stock.filters_title")}
+              className="fixed inset-y-0 right-0 z-[101] w-full sm:max-w-md bg-white dark:bg-slate-900 shadow-2xl flex flex-col"
+            >
+              <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-gray-100 dark:border-slate-800">
+                <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                  {t("inventory.mother_stock.filters_title")}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen(false)}
+                  aria-label={t("inventory.common.close")}
+                  className="p-2 rounded-lg text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-600 dark:hover:text-gray-300 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+                <EntitySelector
+                  label={t("inventory.common.product")}
+                  items={productItems}
+                  selectedIds={draftFilters.productId ? [draftFilters.productId] : []}
+                  onChange={(ids) =>
+                    setDraftFilters((current) => ({
+                      ...current,
+                      productId: ids[0] != null ? String(ids[0]) : "",
+                    }))
+                  }
+                  placeholder={t("inventory.common.all_products")}
+                  searchPlaceholder={t("inventory.mother_stock.product_search")}
+                  emptyMessage={t("inventory.mother_stock.no_match")}
+                  noResultsMessage={t("inventory.mother_stock.no_match")}
+                  clearLabel={t("inventory.common.clear")}
+                  single
+                  closeOnSelect
+                  showSelectAll={false}
+                />
+
+                <EntitySelector
+                  label={t("inventory.common.status")}
+                  items={statusItems}
+                  selectedIds={draftFilters.status ? [draftFilters.status] : []}
+                  onChange={(ids) =>
+                    setDraftFilters((current) => ({
+                      ...current,
+                      status: ids[0] != null ? String(ids[0]) : "",
+                    }))
+                  }
+                  placeholder={t("inventory.common.all_status")}
+                  searchPlaceholder={t("inventory.mother_stock.status_search")}
+                  emptyMessage={t("inventory.mother_stock.no_match")}
+                  noResultsMessage={t("inventory.mother_stock.no_match")}
+                  clearLabel={t("inventory.common.clear")}
+                  single
+                  closeOnSelect
+                  showSelectAll={false}
+                />
+              </div>
+
+              <div className="px-5 py-4 border-t border-gray-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={applyFilters}
+                  className="w-full inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg text-sm font-semibold bg-primary-600 text-white hover:bg-primary-700 shadow-sm shadow-primary-600/25 cursor-pointer"
+                >
+                  <Search className="w-4 h-4" />
+                  {t("inventory.mother_stock.apply")}
+                </button>
+              </div>
+            </motion.aside>
+          </>
+        ) : null}
+      </AnimatePresence>
 
       {history || historyLoading ? (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">

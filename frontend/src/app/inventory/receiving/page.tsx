@@ -107,7 +107,7 @@ const emptyForm = {
 
 export default function StockReceivingPage() {
   const { t } = useLanguage();
-  const { hasPermission, selectedHouse, user } = useAuth();
+  const { hasPermission, selectedHouse, setSelectedHouse, user } = useAuth();
   const houseId = selectedHouse?.id;
 
   const [loading, setLoading] = useState(true);
@@ -128,6 +128,7 @@ export default function StockReceivingPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [showCreate, setShowCreate] = useState(false);
+  const [createHouseId, setCreateHouseId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [selectedProductIds, setSelectedProductIds] = useState<(string | number)[]>([]);
   const [lineSerials, setLineSerials] = useState<Record<number, string>>({});
@@ -171,6 +172,20 @@ export default function StockReceivingPage() {
         .map((id) => productsById[Number(id)])
         .filter((product): product is ProductOption => Boolean(product)),
     [selectedProductIds, productsById]
+  );
+
+  // The receiving voucher belongs to the house picked inside the modal, not
+  // necessarily the globally active house.
+  const targetHouseId = createHouseId ?? houseId ?? null;
+
+  const houseItems = useMemo(
+    () =>
+      (user?.houses ?? []).map((house) => ({
+        id: house.id,
+        label: house.name,
+        sublabel: house.code,
+      })),
+    [user?.houses]
   );
 
   const [totalSerials, setTotalSerials] = useState(0);
@@ -321,20 +336,23 @@ export default function StockReceivingPage() {
       productSearchRequest.current += 1;
       if (productSearchTimer.current) clearTimeout(productSearchTimer.current);
     };
-  }, [houseId]);
+  }, [targetHouseId]);
 
-  const searchProducts = (value: string) => {
-    const requestId = ++productSearchRequest.current;
-    if (productSearchTimer.current) clearTimeout(productSearchTimer.current);
-    setProductResultIds([]);
-    const query = value.trim();
-    if (!houseId || !query) return;
+  const fetchProductOptions = useCallback(
+    async (value: string) => {
+      const requestId = ++productSearchRequest.current;
+      const query = value.trim();
+      if (!targetHouseId) return;
 
-    productSearchTimer.current = setTimeout(async () => {
       try {
+        // An empty query asks for the house's active products, so opening the
+        // field offers a pickable list instead of an empty menu.
+        const params: Record<string, string | number> = query
+          ? { search: query, limit: 30 }
+          : { limit: 100 };
         const res = await axios.get("/v1/inventory/products", {
-          params: { search: query, limit: 30 },
-          headers: houseHeaders(houseId),
+          params,
+          headers: houseHeaders(targetHouseId),
         });
         if (requestId !== productSearchRequest.current) return;
         const options = (res.data.data || []) as ProductOption[];
@@ -348,6 +366,24 @@ export default function StockReceivingPage() {
           toast.error(apiError(err, t("inventory.common.error_generic")).message);
         }
       }
+    },
+    [targetHouseId, t]
+  );
+
+  // Preload the active products when the create modal opens so a click on the
+  // field shows the list immediately.
+  useEffect(() => {
+    if (!showCreate || !targetHouseId) return;
+    void fetchProductOptions("");
+  }, [fetchProductOptions, showCreate, targetHouseId]);
+
+  const searchProducts = (value: string) => {
+    productSearchRequest.current += 1;
+    if (productSearchTimer.current) clearTimeout(productSearchTimer.current);
+    // Keep the current list while a cleared search reloads the active products.
+    if (value.trim()) setProductResultIds([]);
+    productSearchTimer.current = setTimeout(() => {
+      void fetchProductOptions(value);
     }, 250);
   };
 
@@ -357,12 +393,12 @@ export default function StockReceivingPage() {
     searchTimer.current = setTimeout(() => setPage(1), 400);
   };
 
-  const openDetail = async (id: number) => {
+  const openDetail = async (id: number, houseOverride?: number | null) => {
     setDetailLoading(true);
     setDetail(null);
     try {
       const res = await axios.get(`/v1/inventory/receipts/${id}`, {
-        headers: houseHeaders(houseId),
+        headers: houseHeaders(houseOverride ?? houseId),
       });
       setDetail(res.data.data);
     } catch (err) {
@@ -374,11 +410,23 @@ export default function StockReceivingPage() {
 
   const resetCreate = () => {
     setForm({ ...emptyForm });
+    setCreateHouseId(houseId ?? null);
     setSelectedProductIds([]);
     setLineSerials({});
     setTotalSerials(0);
     setFormError(null);
     setFieldErrors({});
+  };
+
+  const handleCreateHouseChange = (ids: (string | number)[]) => {
+    const nextHouseId = ids.length > 0 ? Number(ids[0]) : null;
+    if (nextHouseId === createHouseId) return;
+    setCreateHouseId(nextHouseId);
+    // Products belong to a house, so a house change invalidates the selection.
+    setSelectedProductIds([]);
+    setLineSerials({});
+    setTotalSerials(0);
+    setFieldErrors((current) => ({ ...current, house: "", products: "" }));
   };
 
   const handleProductSelection = (ids: (string | number)[]) => {
@@ -397,6 +445,11 @@ export default function StockReceivingPage() {
   const submitReceipt = async () => {
     setFieldErrors({});
     setFormError(null);
+
+    if (!targetHouseId) {
+      setFieldErrors({ house: t("inventory.receiving.house_required") });
+      return;
+    }
 
     if (selectedProducts.length === 0) {
       setFieldErrors({ products: t("inventory.common.required_product") });
@@ -463,10 +516,19 @@ export default function StockReceivingPage() {
           notes: form.notes || null,
           lines,
         },
-        { headers: houseHeaders(houseId), timeout: 300000 }
+        { headers: houseHeaders(targetHouseId), timeout: 300000 }
       );
       setShowCreate(false);
       resetCreate();
+      // Follow the stock into the house it was received into, otherwise the new
+      // voucher and its background job would not be visible in this workspace.
+      if (targetHouseId !== houseId) {
+        try {
+          await setSelectedHouse(targetHouseId);
+        } catch {
+          toast.error(t("inventory.receiving.house_switch_failed"));
+        }
+      }
       if (res.data?.job) {
         rememberReceiptJob(res.data.job as ReceiptJob);
         toast.success(
@@ -478,9 +540,10 @@ export default function StockReceivingPage() {
       }
       toast.success(t("inventory.receiving.created_toast"));
       // Refresh the list in the background: the new voucher's detail is what
-      // the user is waiting for, not the list re-read.
-      void fetchReceipts();
-      if (res.data?.data?.id) await openDetail(res.data.data.id);
+      // the user is waiting for, not the list re-read. After a house switch the
+      // houseId effect already refetches for the new house.
+      if (targetHouseId === houseId) void fetchReceipts();
+      if (res.data?.data?.id) await openDetail(res.data.data.id, targetHouseId);
     } catch (err) {
       const { message, fields } = apiError(err, t("inventory.common.error_generic"));
       setFormError(message);
@@ -922,6 +985,30 @@ export default function StockReceivingPage() {
 
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <EntitySelector
+                    label={t("inventory.receiving.house_label")}
+                    items={houseItems}
+                    selectedIds={createHouseId !== null ? [createHouseId] : []}
+                    onChange={handleCreateHouseChange}
+                    single
+                    placeholder={t("inventory.receiving.house_placeholder")}
+                    searchPlaceholder={t("inventory.receiving.house_search")}
+                    emptyMessage={t("inventory.common.house_switcher_no_houses")}
+                    noResultsMessage={t("inventory.receiving.no_house_search")}
+                    clearLabel={t("inventory.common.clear")}
+                    showSelectAll={false}
+                    closeOnSelect
+                    error={fieldErrors.house || undefined}
+                    disabled={saving}
+                    required
+                    portal
+                  />
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1.5">
+                    {t("inventory.receiving.house_help")}
+                  </p>
+                </div>
+
                 <Field label={t("inventory.common.business_date")}>
                   <input
                     type="date"

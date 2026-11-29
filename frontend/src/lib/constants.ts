@@ -218,7 +218,7 @@ export const navItems: NavItem[] = [
     ]
   },
   {
-    title: "DMS Automation",
+    title: "DMS",
     translationKey: "nav.dms",
     moduleKey: "dms",
     icon: Zap,

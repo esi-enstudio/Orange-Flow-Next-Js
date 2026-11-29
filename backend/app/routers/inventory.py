@@ -577,6 +577,7 @@ async def inventory_employees(
                 "dms_code": employee.dms_code,
                 "employee_type": employee.employee_type,
                 "itop_number": employee.itop_number,
+                "pool_number": employee.pool_number,
                 "assigned_count": counts.get(employee.id, 0),
             }
             for employee in employees
