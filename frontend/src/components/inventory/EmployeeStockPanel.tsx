@@ -19,7 +19,7 @@ interface EmployeeStockLine {
   product_code: string | null;
   category: string | null;
   qty: number;
-  amount: number;
+  amount: number | null;
 }
 
 interface SerialsPagination {
@@ -54,7 +54,7 @@ export default function EmployeeStockPanel({
 
   const [lines, setLines] = useState<EmployeeStockLine[] | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
   const [expandedProductId, setExpandedProductId] = useState<number | null>(null);
@@ -62,7 +62,7 @@ export default function EmployeeStockPanel({
   const [serialsPage, setSerialsPage] = useState(1);
   const [serialsPagination, setSerialsPagination] = useState<SerialsPagination | null>(null);
   const [serialsLoading, setSerialsLoading] = useState(false);
-  const [serialsError, setSerialsError] = useState<string | null>(null);
+  const [serialsError, setSerialsError] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const serialRequestToken = useRef(0);
 
@@ -71,7 +71,7 @@ export default function EmployeeStockPanel({
     setSerials([]);
     setSerialsPage(1);
     setSerialsPagination(null);
-    setSerialsError(null);
+    setSerialsError(false);
   }, [houseId, employeeId]);
 
   useEffect(() => {
@@ -79,7 +79,7 @@ export default function EmployeeStockPanel({
     let cancelled = false;
 
     setLoading(true);
-    setError(null);
+    setError(false);
     setLines(null);
 
     (async () => {
@@ -100,16 +100,38 @@ export default function EmployeeStockPanel({
           ])
         );
         const summaryRows = (summaryRes.data?.data?.by_product ?? []) as SummaryRow[];
+
+        // The inventory product list only returns active SIM/Scratch Card
+        // products. Fall back to the full product catalog so an employee
+        // holding stock of an inactive product still gets a real MRP.
+        if (summaryRows.some((row) => !mrpById.has(row.product_id))) {
+          try {
+            const catalogRes = await axios.get("/products", { headers });
+            const catalog = Array.isArray(catalogRes.data)
+              ? (catalogRes.data as ProductRow[])
+              : [];
+            for (const product of catalog) {
+              if (!mrpById.has(product.id)) {
+                mrpById.set(product.id, Number(product.mrp) || 0);
+              }
+            }
+          } catch {
+            // Users without product-catalog access keep a translated N/A amount
+            // instead of a misleading zero for those rows.
+          }
+        }
+
         const nextLines = summaryRows
           .map((row) => {
             const qty = Number(row.total) || 0;
+            const mrp = mrpById.get(row.product_id);
             return {
               product_id: row.product_id,
               product_name: row.product_name || `#${row.product_id}`,
               product_code: row.product_code ?? null,
               category: row.category ?? null,
               qty,
-              amount: qty * (mrpById.get(row.product_id) ?? 0),
+              amount: mrp === undefined ? null : qty * mrp,
             };
           })
           .sort((a, b) => a.product_name.localeCompare(b.product_name));
@@ -118,7 +140,7 @@ export default function EmployeeStockPanel({
       } catch {
         if (!cancelled) {
           setLines([]);
-          setError(t("inventory.issues.employee_stock_error"));
+          setError(true);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -128,7 +150,7 @@ export default function EmployeeStockPanel({
     return () => {
       cancelled = true;
     };
-  }, [houseId, employeeId, reloadKey, t]);
+  }, [houseId, employeeId, reloadKey]);
 
   useEffect(() => {
     serialRequestToken.current += 1;
@@ -136,7 +158,7 @@ export default function EmployeeStockPanel({
     setSerials([]);
     setSerialsPage(1);
     setSerialsPagination(null);
-    setSerialsError(null);
+    setSerialsError(false);
     setLoadingMore(false);
 
     if (expandedProductId === null || !houseId || !employeeId) return;
@@ -159,7 +181,7 @@ export default function EmployeeStockPanel({
         setSerialsPagination(res.data?.pagination ?? null);
       } catch {
         if (!cancelled && token === serialRequestToken.current) {
-          setSerialsError(t("inventory.issues.employee_stock_serials_error"));
+          setSerialsError(true);
         }
       } finally {
         if (!cancelled && token === serialRequestToken.current) setSerialsLoading(false);
@@ -169,7 +191,7 @@ export default function EmployeeStockPanel({
     return () => {
       cancelled = true;
     };
-  }, [expandedProductId, houseId, employeeId, t]);
+  }, [expandedProductId, houseId, employeeId]);
 
   const handleLoadMore = async () => {
     if (
@@ -205,7 +227,7 @@ export default function EmployeeStockPanel({
       setSerialsPage(nextPage);
     } catch {
       if (token === serialRequestToken.current) {
-        setSerialsError(t("inventory.issues.employee_stock_serials_error"));
+        setSerialsError(true);
       }
     } finally {
       if (token === serialRequestToken.current) setLoadingMore(false);
@@ -215,7 +237,9 @@ export default function EmployeeStockPanel({
   if (!houseId || !employeeId) return null;
 
   const totalQty = lines?.reduce((sum, line) => sum + line.qty, 0) ?? 0;
-  const totalAmount = lines?.reduce((sum, line) => sum + line.amount, 0) ?? 0;
+  const totalAmount =
+    lines?.reduce((sum, line) => sum + (line.amount ?? 0), 0) ?? 0;
+  const hasUnknownAmount = lines?.some((line) => line.amount === null) ?? false;
 
   return (
     <section className="rounded-2xl border border-gray-200 dark:border-slate-800 bg-gray-50/40 dark:bg-slate-800/20 p-3">
@@ -248,7 +272,9 @@ export default function EmployeeStockPanel({
       ) : error ? (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <AlertCircle className="w-4 h-4 text-red-500" />
-          <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
+          <p className="text-xs text-red-600 dark:text-red-400">
+            {t("inventory.issues.employee_stock_error")}
+          </p>
           <button
             type="button"
             onClick={() => setReloadKey((value) => value + 1)}
@@ -303,7 +329,9 @@ export default function EmployeeStockPanel({
                       <span className="sm:hidden">
                         {t("inventory.issues.employee_stock_amount")}:{" "}
                       </span>
-                      {line.amount.toLocaleString()}
+                      {line.amount === null
+                        ? t("inventory.issues.employee_stock_amount_unavailable")
+                        : line.amount.toLocaleString()}
                     </span>
                     {expanded ? (
                       <ChevronUp className="w-4 h-4 hidden sm:block text-gray-400 justify-self-end" />
@@ -326,7 +354,7 @@ export default function EmployeeStockPanel({
                         </p>
                       ) : serialsError ? (
                         <p className="mt-2 text-[11px] text-red-600 dark:text-red-400">
-                          {serialsError}
+                          {t("inventory.issues.employee_stock_serials_error")}
                         </p>
                       ) : serials.length === 0 ? (
                         <p className="mt-2 text-[11px] text-gray-500 dark:text-gray-400">
@@ -364,7 +392,13 @@ export default function EmployeeStockPanel({
           </div>
 
           <div className="mt-2 grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_5rem_6rem_1rem] gap-1 sm:gap-2 border-t border-gray-200 dark:border-slate-700 pt-2 text-xs font-bold text-gray-900 dark:text-gray-100">
-            <span>{t("inventory.issues.employee_stock_total")}</span>
+            <span>
+              {t(
+                hasUnknownAmount
+                  ? "inventory.issues.employee_stock_total_partial"
+                  : "inventory.issues.employee_stock_total"
+              )}
+            </span>
             <span className="sm:text-right">
               <span className="sm:hidden">
                 {t("inventory.issues.employee_stock_qty")}:{" "}

@@ -59,8 +59,11 @@ and to drill into the serials of one product before deciding what to issue.
 
 - "In hand" means `assigned + returned`, matching the existing `assigned_count`
   query and the summary endpoint's `total` for an employee.
-- **Amount = quantity in hand × `Product.mrp`**, formatted as a localized number.
-  The currency/label text comes from translation keys, never hardcoded in JSX.
+- **Amount = quantity in hand × `Product.mrp`** when MRP is available, formatted
+  as a localized number. If the product is inactive and absent from
+  `/v1/inventory/products`, try the existing product catalog; if unavailable,
+  show a translated `N/A` rather than a misleading zero. The currency/label text
+  comes from translation keys, never hardcoded in JSX.
 - The serial drill-down is triggered by clicking a row in the new stock panel —
   it is independent from the issue form's product selector, so browsing stock
   never mutates the issue draft.
@@ -75,3 +78,18 @@ and to drill into the serials of one product before deciding what to issue.
 Follow `writing-plans` for the task breakdown, then implement and verify with
 `cd frontend && npm run lint` and `cd frontend && npx tsc --noEmit`. No backend
 verification command is needed because this approach makes no backend change.
+
+## Post-implementation review remediation (2026-11-30)
+
+Two review findings changed the implementation without changing approach A:
+
+1. **Error text follows the current language.** Error state stores a boolean,
+   not a translated string; the `t()` call happens during render so an en↔bn
+   switch updates visible errors immediately.
+2. **Inactive product MRP.** `GET /v1/inventory/products` returns only active
+   SIM/Scratch Card products, while `stock_summary` can report serials for an
+   inactive product. When a summary product is missing from that response, the
+   component tries the existing `GET /products` catalog endpoint as a fallback.
+   If catalog access is denied, the row shows a translated `N/A` instead of a
+   misleading zero and the footer is labelled as the total of known amounts.
+   Still no new backend endpoint or migration.

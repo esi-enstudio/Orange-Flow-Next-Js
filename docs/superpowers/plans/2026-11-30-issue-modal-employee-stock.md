@@ -43,7 +43,7 @@
 - Consumes: nothing.
 - Produces: keys `inventory.issues.employee_stock_*` and removal of `held_badge` from both languages.
 
-- [ ] **Step 1: Add English keys**
+- [x] **Step 1: Add English keys**
 
 Insert directly after `held_badge` in `en.inventory.issues`, then delete the `held_badge` line:
 
@@ -64,7 +64,7 @@ employee_stock_serials_error: "Could not load serials.",
 employee_stock_load_more: "Load more",
 ```
 
-- [ ] **Step 2: Add matching Bengali keys**
+- [x] **Step 2: Add matching Bengali keys**
 
 Insert at the same position in `bn.inventory.issues`, then delete its `held_badge` line:
 
@@ -85,7 +85,7 @@ employee_stock_serials_error: "সিরিয়াল লোড করা য�
 employee_stock_load_more: "আরও দেখুন",
 ```
 
-- [ ] **Step 3: Verify no dead key remains**
+- [x] **Step 3: Verify no dead key remains**
 
 Run: `cd frontend && grep -rn "held_badge" src/ || true`
 Expected: no output (the only usage is removed in Task 3).
@@ -114,7 +114,7 @@ interface EmployeeStockLine {
   product_code: string | null;
   category: string | null;
   qty: number;
-  amount: number;
+  amount: number | null;
 }
 
 interface SerialsPagination {
@@ -124,27 +124,27 @@ interface SerialsPagination {
 
 Behavior contract: when `houseId` or `employeeId` is null, render nothing. Otherwise fetch summary + products in parallel, render qty/amount rows plus a total row, and on row click fetch/display serials with `per_page=20` and append pages on "Load more". Any in-flight request from a previous prop pair must be ignored.
 
-- [ ] **Step 1: Create the component with props, state and fetch effects**
+- [x] **Step 1: Create the component with props, state and fetch effects**
 
-Implement `EmployeeStockPanelProps` and `EmployeeStockLine` exactly as declared above. Internal state: `lines: EmployeeStockLine[] | null`, `loading: boolean`, `error: string | null`, `expandedProductId: number | null`, `serials: { serial_number: string }[]`, `serialsPage: number`, `serialsPagination: SerialsPagination | null`, `serialsLoading: boolean`, `serialsError: string | null`. Use a `cancelled` flag in each effect cleanup so stale responses from a former employee/house are discarded.
+Implement `EmployeeStockPanelProps` and `EmployeeStockLine` exactly as declared above. Internal state: `lines: EmployeeStockLine[] | null`, `loading: boolean`, `error: boolean`, `expandedProductId: number | null`, `serials: { serial_number: string }[]`, `serialsPage: number`, `serialsPagination: SerialsPagination | null`, `serialsLoading: boolean`, `serialsError: boolean`. Error flags are booleans so translated text is produced at render and follows language changes. Use a `cancelled` flag in each effect cleanup so stale responses from a former employee/house are discarded.
 
-- [ ] **Step 2: Fetch the product-wise summary**
+- [x] **Step 2: Fetch the product-wise summary**
 
-`axios.get("/v1/inventory/summary", { params: { employee_id: employeeId }, headers: houseHeaders(houseId) })` → `res.data.data.by_product`. For each row, `qty = row.total` (in-hand = assigned + returned for an employee-scoped summary) and `amount = qty * mrp`. Read `mrp` from `GET /v1/inventory/products` with the same house headers (no `in_stock_only` param — products held by an employee may be out of stock in the house). Sort rows by `product_name`. Set `lines`, then `loading = false`; on failure set `error` and `lines = []`. Retry button re-runs the fetch.
+`axios.get("/v1/inventory/summary", { params: { employee_id: employeeId }, headers: houseHeaders(houseId) })` → `res.data.data.by_product`. For each row, `qty = row.total` (in-hand = assigned + returned for an employee-scoped summary) and `amount = qty * mrp` when MRP is known, otherwise `null`. Read `mrp` from `GET /v1/inventory/products` with the same house headers (no `in_stock_only` param — products held by an employee may be out of stock in the house); if a summary product is missing there, try the existing `GET /products` catalog for a fallback MRP. On denial, leave the amount `null` for a translated `N/A` row. Sort rows by `product_name`. Set `lines`, then `loading = false`; on failure set `error = true` and `lines = []`. Retry button re-runs the fetch.
 
-- [ ] **Step 3: Render the summary with skeleton, empty and error states**
+- [x] **Step 3: Render the summary with skeleton, empty and error states**
 
-Header: `t("inventory.issues.employee_stock_title")` with optional `employeeName`, plus `t("inventory.issues.employee_stock_desc")`. Three states before content: skeleton (`animate-pulse`, three rows), translated error with retry, translated empty. Column headers use `employee_stock_product` / `employee_stock_qty` / `employee_stock_amount`. Format numbers with `toLocaleString()`; never concatenate a hardcoded currency string in JSX. Footer row uses `employee_stock_total` with summed qty and amount. Use a responsive grid (`grid-cols-1 sm:grid-cols-[1fr_auto_auto]`) so it stacks at 375px.
+Header: `t("inventory.issues.employee_stock_title")` with optional `employeeName`, plus `t("inventory.issues.employee_stock_desc")`. Three states before content: skeleton (`animate-pulse`, three rows), translated error with retry, translated empty. Column headers use `employee_stock_product` / `employee_stock_qty` / `employee_stock_amount`. Format numbers with `toLocaleString()`; never concatenate a hardcoded currency string in JSX. Footer row uses `employee_stock_total`, or `employee_stock_total_partial` when any amount is unknown, with summed qty and known amount. Use a responsive grid (`grid-cols-1 sm:grid-cols-[1fr_auto_auto]`) so it stacks at 375px.
 
-- [ ] **Step 4: Fetch and render the serial drill-down**
+- [x] **Step 4: Fetch and render the serial drill-down**
 
 On row click, toggle `expandedProductId`; when non-null, call `axios.get("/v1/inventory/serials", { params: { employee_id: employeeId, product_id: expandedProductId, page: serialsPage, per_page: 20 }, headers: houseHeaders(houseId) })`. Show `employee_stock_serials_loading` while loading, `employee_stock_serials_empty` for an empty page, `employee_stock_serials_error` on failure, otherwise `res.data.data` serial numbers in a scrollable list under `employee_stock_serials_title` with `{ product }`. Reset `serialsPage` to 1 and clear serials whenever `expandedProductId` changes.
 
-- [ ] **Step 5: Add "load more"**
+- [x] **Step 5: Add "load more"**
 
 When `serialsPagination?.has_next` is true, render a `min-h-11` button labeled `employee_stock_load_more`; clicking it sets `serialsPage + 1` and appends the next page to `serials` (deduplicate by `serial_number`).
 
-- [ ] **Step 6: Verify the component compiles**
+- [x] **Step 6: Verify the component compiles**
 
 Run: `cd frontend && npx tsc --noEmit`
 Expected: no errors. (The component is not yet mounted; lint runs in Task 4.)
@@ -160,23 +160,23 @@ Expected: no errors. (The component is not yet mounted; lint runs in Task 4.)
 - Consumes: `EmployeeStockPanel` default export and `EmployeeStockPanelProps` from Task 2.
 - Produces: no exported API; modal state now carries `selectedEmployeeName`.
 
-- [ ] **Step 1: Import the panel and remove the badge**
+- [x] **Step 1: Import the panel and remove the badge**
 
 Add `import EmployeeStockPanel from "@/components/inventory/EmployeeStockPanel";`. In `employeeItems`, delete the `t("inventory.issues.held_badge", ...)` entry from the `sublabel` array so only DMS code and employee number remain.
 
-- [ ] **Step 2: Track the selected employee name**
+- [x] **Step 2: Track the selected employee name**
 
 Add state `const [selectedEmployeeName, setSelectedEmployeeName] = useState<string | null>(null);`. In the employee `EntitySelector` `onChange`, set it to `formEmployees.find((e) => String(e.id) === String(ids[0]))?.employee_name ?? null` when an id is selected, else `null`.
 
-- [ ] **Step 3: Clear the panel when the employee changes**
+- [x] **Step 3: Clear the panel when the employee changes**
 
 In the same `onChange`, clear `selectedEmployeeName` before assigning the new value. The panel unmounts for one render because `form.employee_id` is empty at that moment, which guarantees the previous employee's serial list cannot survive the change.
 
-- [ ] **Step 4: Clear the panel on house change and form reset**
+- [x] **Step 4: Clear the panel on house change and form reset**
 
 In `resetForm`, set `selectedEmployeeName` to `null`. In `changeFormHouse`, also set it to `null` (the existing code already clears `form.employee_id`, `formEmployees` and `formProducts`).
 
-- [ ] **Step 5: Mount the panel below the employee field**
+- [x] **Step 5: Mount the panel below the employee field**
 
 Immediately after the employee `EntitySelector` `<div>` in the modal grid, add a full-width wrapper:
 
@@ -194,7 +194,7 @@ Immediately after the employee `EntitySelector` `<div>` in the modal grid, add a
 
 Do not change the issue product selector or the submit payload.
 
-- [ ] **Step 6: Verify the wired page compiles and lints**
+- [x] **Step 6: Verify the wired page compiles and lints**
 
 Run: `cd frontend && npx tsc --noEmit && npm run lint`
 Expected: both exit 0, no warnings introduced by this change.
@@ -205,20 +205,20 @@ Expected: both exit 0, no warnings introduced by this change.
 
 **Files:** none (verification only).
 
-- [ ] **Step 1: Run both frontend gates**
+- [x] **Step 1: Run both frontend gates** — `npm run lint` exit 0: `✖ 279 problems (0 errors, 279 warnings)` (pre-existing warnings only); `npx tsc --noEmit` exit 0 with no output.
 
 Run: `cd frontend && npm run lint && npx tsc --noEmit`
 Expected: both pass. Report the exact output.
 
-- [ ] **Step 2: Locale check**
+- [ ] **Step 2: Locale check** — not executed: no dev server or backend session was available. Static parity check passed: all 16 `employee_stock_*` keys exist in both `en` and `bn`; error strings are translated at render, so en↔bn switching updates them.
 
 Toggle `LanguageSwitcher` on `/inventory/issues`, open the modal, select an employee and a product row. Confirm no `inventory.issues.*` key path renders, all new strings switch between en/bn, and `<html lang>` flips between `en` and `bn`.
 
-- [ ] **Step 3: Responsive check**
+- [ ] **Step 3: Responsive check** — not executed: no dev server was available. Static check passed: three stacked `grid-cols-1 sm:grid-cols-*` rows and three `min-h-11` touch targets.
 
 At 375px, 768px and 1280px, open the modal and confirm: no horizontal scroll, summary columns stack on mobile, "Load more" and row buttons are ≥44px tall, and the panel scrolls inside the modal without pushing the submit button off-screen.
 
-- [ ] **Step 4: House/permission sanity check**
+- [ ] **Step 4: House/permission sanity check** — not executed in browser. Static check passed: all three inventory requests use `houseHeaders(houseId)`; the catalog fallback carries the same headers; the page/modal keep their existing `inventory.view` / `inventory.issue` gates.
 
 Confirm every new request sends the modal house header (Network tab) and that a user without `inventory.issue` cannot open the modal (the "New issue" button remains hidden).
 
@@ -229,12 +229,23 @@ Confirm every new request sends the modal house header (Network tab) and that a 
 | DB model + `house_id` + index | N/A — no new model; reads existing `serial_units` / `products` |
 | `permissions.json` | N/A — reuses `inventory.view` / `inventory.issue` |
 | Audit log entry | N/A — read-only UI |
-| i18n `en` + `bn` keys | Task 1 |
+| i18n `en` + `bn` keys | Task 1 + review remediation — 16 keys, both languages |
 | `navItems` / `DynamicPageTitle` | N/A — existing route, no new page |
 | `MODULE_LEAF_ROUTES` / `PATH_TO_MODULE` / `LEAF_TO_API_PREFIXES` | N/A — no new route or module key |
 | Content-aware skeleton | Task 2, step 3 |
-| 375 / 768 / 1280 responsive checks | Task 4, step 3 |
+| 375 / 768 / 1280 responsive checks | Not executed — no dev server; static touch-target/grid checks only |
 
 ## Commit Strategy
 
 One commit per task, with messages: `feat: localize employee stock panel`, `feat: add employee stock panel to issue modal`, `feat: show employee stock in issue modal`. If execution is inline, squash into a single `feat: show employee current stock in issue modal` commit.
+
+## Review remediation
+
+- Error state stores booleans; translated strings are produced in render so a
+  language switch updates visible errors (review finding 1).
+- `GET /products` catalog is used only when `/v1/inventory/products` lacks MRP
+  for a summary product; on denial the row shows a translated `N/A` and the
+  footer says total of known amounts (review finding 2). No backend change.
+- Browser locale/responsive/permission checks remain unexecuted and are recorded
+  as such above rather than claimed complete (review finding 3).
+
