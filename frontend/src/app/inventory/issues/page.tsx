@@ -36,6 +36,7 @@ import {
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 import EmployeeStockPanel from "@/components/inventory/EmployeeStockPanel";
+import IssueSerialDetails from "@/components/inventory/IssueSerialDetails";
 
 const PER_PAGE = 20;
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -1499,6 +1500,13 @@ export default function StockIssuePage() {
                     ))}
                   </div>
                 </div>
+
+                {!detailLoading && detail ? (
+                  <IssueSerialDetails
+                    lines={detail.lines ?? []}
+                    serials={detail.serials ?? []}
+                  />
+                ) : null}
 
                 {detail.notes ? (
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-3">{detail.notes}</p>
