@@ -761,7 +761,7 @@ export default function ActiveLsoReportPage() {
       const n = Number(key.slice(4));
       return language === "bn" ? `${bnDigits(n)} দিন` : `${n} Day`;
     }
-    if ((B_TAIL_KEYS as readonly string[]).includes(key)) {
+    if (key === "retailers" || (B_TAIL_KEYS as readonly string[]).includes(key)) {
       return t(`active_lso_report.columns.${key}`);
     }
     return key;

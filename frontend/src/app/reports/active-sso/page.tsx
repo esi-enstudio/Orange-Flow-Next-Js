@@ -770,14 +770,11 @@ export default function ActiveSsoReportPage() {
     ? ["retailers", ...data.count_keys]
     : buildBColKeys(period?.activations_threshold ?? DEFAULT_ACTIVATIONS_THRESHOLD);
 
-  const bnDigits = (n: number) => String(n).replace(/[0-9]/g, (d) => "০১২৩৪৫৬৭৮৯"[Number(d)]);
-
   const colLabel = (key: string): string => {
     if (key.startsWith("day_")) {
-      const n = Number(key.slice(4));
-      return language === "bn" ? `${bnDigits(n)} অ্যাকটিভেশন` : `${n} Activation`;
+      return t("active_sso_report.columns.ga_count", { n: Number(key.slice(4)) });
     }
-    if ((B_TAIL_KEYS as readonly string[]).includes(key)) {
+    if (key === "retailers" || (B_TAIL_KEYS as readonly string[]).includes(key)) {
       return t(`active_sso_report.columns.${key}`);
     }
     return key;

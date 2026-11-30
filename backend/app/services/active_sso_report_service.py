@@ -52,8 +52,8 @@ RULE_CONTEXT = "active_sso"
 RULE_SECTION = "rso"
 RULE_ROLE = "RSO"
 # Columns the rule form exposes for this context/section. ``achieved`` is the
-# "Achieved" column; ``day_0`` / ``day_1`` are the "0 Activation" and
-# "1 Activation" buckets. Other day buckets fall back to the section-level rule.
+# "Achieved" column; ``day_0`` / ``day_1`` are the "0 GA" and "1 GA"
+# buckets. Other day buckets fall back to the section-level rule.
 RULE_COLUMN_KEYS = ("achieved", "day_0", "day_1")
 
 
@@ -729,8 +729,6 @@ class ActiveSsoReportService:
                 "itop_number": r[3] or "", "house_code": r[4],
             }
 
-        min_activations_needed = max(0, self.activations_threshold - self.days_remaining)
-
         result = []
         for rid in rids:
             cur_count = cur_map.get(rid, 0)
@@ -738,8 +736,10 @@ class ActiveSsoReportService:
             is_active = cur_count >= self.activations_threshold
             if is_active:
                 continue
-            if cur_count < min_activations_needed:
-                continue
+            # Keep every below-threshold retailer, including the 0 GA bucket.
+            # A `threshold - days_remaining` lower bound used to drop 0 GA
+            # retailers near month end, so the list no longer matched the
+            # 0 GA / 1 GA columns the user clicked through from.
             prev_active = prev_count >= self.prev_activations_threshold
             info = retailer_info.get(rid, {})
             result.append({
@@ -816,8 +816,6 @@ class ActiveSsoReportService:
                     "itop_number": r[3] or "", "house_code": r[4],
                 }
 
-        min_activations_needed = max(0, self.activations_threshold - self.days_remaining)
-
         groups = []
         for emp in emps:
             rso_name = name_map.get(emp.id, f"EMP-{emp.id}")
@@ -832,8 +830,8 @@ class ActiveSsoReportService:
                 is_active = cur_count >= self.activations_threshold
                 if is_active:
                     continue
-                if cur_count < min_activations_needed:
-                    continue
+                # Mirror the single-RSO list: every below-threshold retailer
+                # (0 GA and 1 GA) belongs in the house-wide download too.
                 prev_active = prev_count >= self.prev_activations_threshold
                 info = retailer_info.get(rid, {})
                 rows.append({

@@ -824,12 +824,11 @@ class ActiveLsoReportService:
 
     # ------------------------------------------------------------------ #
     async def get_inactive_retailers(self, employee_id: int) -> List[dict]:
-        """Return detailed inactive retailer list for a specific RSO.
+        """Return every below-threshold retailer for a specific RSO.
 
-        Only includes retailers who could still realistically become active
-        before the month ends. If remaining days < threshold, retailers with
-        too few days already sold are excluded (they can never reach the
-        threshold even selling every remaining day).
+        The modal must mirror the report's 0-6 Day columns, so low-day
+        retailers are included even when they can no longer reach the
+        threshold before the period ends.
         """
         await self._load_thresholds()
 
@@ -869,15 +868,6 @@ class ActiveLsoReportService:
 
         rso_itop = emp.itop_number or ""
 
-        # Minimum days a retailer must already have to still have a chance
-        # of becoming active before the month ends.
-        # Today is still a selling day, so ``days_remaining`` includes it and
-        # drops to 0 once the period is over.
-        # e.g. threshold=7, 7 selling days left (incl today) -> need 0 already
-        #      threshold=7, 6 selling days left (incl today) -> need 1 already
-        #      threshold=7, 0 selling days left (month over) -> need 7 (nobody qualifies)
-        min_days_needed = max(0, self.active_days - self.days_remaining)
-
         result = []
         for rid in rids:
             cd, ca = cur_map.get(rid, (0, 0.0))
@@ -885,11 +875,10 @@ class ActiveLsoReportService:
             is_active = cd >= self.active_days and ca >= self.active_amount
             if is_active:
                 continue
-
-            # Dynamic filter: skip retailers who can no longer become active
-            if cd < min_days_needed:
-                continue
-
+            # Keep every below-threshold retailer, including the low-day
+            # buckets. A `active_days - days_remaining` lower bound used to
+            # drop the 0-5 Day retailers near month end, so the modal no
+            # longer matched the day columns the user clicked through from.
             prev_active = pd >= self.prev_active_days and pa >= self.prev_active_amount
             info = retailer_info.get(rid, {})
             result.append({
@@ -955,8 +944,6 @@ class ActiveLsoReportService:
                     "itop_number": r[3] or "", "house_code": r[4],
                 }
 
-        min_days_needed = max(0, self.active_days - self.days_remaining)
-
         groups = []
         for emp in emps:
             rso_itop = emp.itop_number or ""
@@ -972,8 +959,8 @@ class ActiveLsoReportService:
                 is_active = cd >= self.active_days and ca >= self.active_amount
                 if is_active:
                     continue
-                if cd < min_days_needed:
-                    continue
+                # Mirror the single-RSO list: every below-threshold retailer
+                # (all day buckets) belongs in the house-wide download too.
                 prev_active = pd >= self.prev_active_days and pa >= self.prev_active_amount
                 info = retailer_info.get(rid, {})
                 rows.append({
