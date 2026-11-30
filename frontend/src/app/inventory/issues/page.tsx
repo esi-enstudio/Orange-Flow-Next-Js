@@ -35,6 +35,7 @@ import {
 } from "@/components/inventory/SerialsInput";
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
+import EmployeeStockPanel from "@/components/inventory/EmployeeStockPanel";
 
 const PER_PAGE = 20;
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -175,6 +176,7 @@ export default function StockIssuePage() {
     business_date: TODAY,
     notes: "",
   });
+  const [selectedEmployeeName, setSelectedEmployeeName] = useState<string | null>(null);
   const [selectedProductIds, setSelectedProductIds] = useState<(string | number)[]>([]);
   const [lineModes, setLineModes] = useState<Record<number, SerialMode>>({});
   const [rangeValues, setRangeValues] = useState<Record<number, string>>({});
@@ -304,16 +306,12 @@ export default function StockIssuePage() {
       formEmployees.map((employee) => ({
         id: employee.id,
         label: employee.employee_name || employee.dms_code || `#${employee.id}`,
-        sublabel: [
-          employee.dms_code,
-          employeeNumber(employee),
-          t("inventory.issues.held_badge", { count: employee.assigned_count }),
-        ]
+        sublabel: [employee.dms_code, employeeNumber(employee)]
           .filter(Boolean)
           .join(" • "),
         badge: employeeTypeLabel(employee),
       })),
-    [formEmployees, t]
+    [formEmployees]
   );
 
   const productItems = useMemo(
@@ -373,6 +371,7 @@ export default function StockIssuePage() {
 
   const resetForm = (initialHouseId = "") => {
     setForm({ employee_id: "", business_date: TODAY, notes: "" });
+    setSelectedEmployeeName(null);
     setFormHouseId(initialHouseId);
     setSelectedProductIds([]);
     setLineModes({});
@@ -397,6 +396,7 @@ export default function StockIssuePage() {
     const nextHouseId = value === undefined ? "" : String(value);
     setFormHouseId(nextHouseId);
     setForm((current) => ({ ...current, employee_id: "" }));
+    setSelectedEmployeeName(null);
     setFormEmployees([]);
     setFormProducts([]);
     setSelectedProductIds([]);
@@ -1096,10 +1096,18 @@ export default function StockIssuePage() {
                   items={employeeItems}
                   selectedIds={form.employee_id ? [Number(form.employee_id)] : []}
                   onChange={(ids) => {
+                    const employeeId = ids.length > 0 ? String(ids[0]) : "";
                     setForm((current) => ({
                       ...current,
-                      employee_id: ids.length > 0 ? String(ids[0]) : "",
+                      employee_id: employeeId,
                     }));
+                    setSelectedEmployeeName(
+                      employeeId
+                        ? formEmployees.find(
+                            (employee) => String(employee.id) === employeeId
+                          )?.employee_name ?? null
+                        : null
+                    );
                     setFieldErrors((current) => ({ ...current, employee_id: "" }));
                   }}
                   placeholder={
@@ -1121,6 +1129,17 @@ export default function StockIssuePage() {
                   single
                   portal
                 />
+              </div>
+
+              <div className="md:col-span-2">
+                {form.employee_id && formHouseId ? (
+                  <EmployeeStockPanel
+                    key={`${formHouseId}-${form.employee_id}`}
+                    houseId={Number(formHouseId)}
+                    employeeId={Number(form.employee_id)}
+                    employeeName={selectedEmployeeName}
+                  />
+                ) : null}
               </div>
 
               <div>
