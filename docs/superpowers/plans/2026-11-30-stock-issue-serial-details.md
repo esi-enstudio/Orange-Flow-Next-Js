@@ -262,7 +262,7 @@ Open `ISS-2026-000017` (or any issued voucher with serials). Confirm product-wis
 | i18n `en` + `bn` keys | Task 1 |
 | `navItems` / `DynamicPageTitle` | N/A — existing route, no new page |
 | `MODULE_LEAF_ROUTES` / `PATH_TO_MODULE` / `LEAF_TO_API_PREFIXES` | N/A — no new route or module key |
-| Content-aware skeleton | Existing modal skeleton; new section appears with it (Task 3) |
+| Content-aware skeleton | Existing modal skeleton extended with serial-section placeholder lines during detail loading (final review fix) |
 | 375 / 768 / 1280 responsive checks | Task 4, step 3 |
 
 ## Commit Strategy

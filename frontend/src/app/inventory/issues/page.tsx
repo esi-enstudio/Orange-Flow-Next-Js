@@ -1454,6 +1454,11 @@ export default function StockIssuePage() {
               <div className="space-y-3 animate-pulse">
                 <div className="h-4 w-40 bg-gray-200 dark:bg-slate-700 rounded" />
                 <div className="h-20 bg-gray-100 dark:bg-slate-800 rounded-xl" />
+                <div className="mt-3 border-t border-gray-100 pt-3 dark:border-slate-800">
+                  <div className="h-3 w-24 bg-gray-200 dark:bg-slate-700 rounded" />
+                  <div className="mt-2 h-11 bg-gray-100 dark:bg-slate-800 rounded-lg" />
+                  <div className="mt-2 h-24 bg-gray-100 dark:bg-slate-800 rounded-xl" />
+                </div>
               </div>
             ) : (
               <>
