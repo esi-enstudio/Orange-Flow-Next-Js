@@ -280,3 +280,37 @@ class InventoryLedger(Base):
     location = relationship("StockLocation")
     employee = relationship("Employee")
     document = relationship("StockDocument")
+
+
+class StockBalance(Base):
+    """Current quantity snapshot per house/product/location.
+
+    Transactionally maintained by stock and sales posting logic; rows have no
+    independent user-facing delete/restore lifecycle (see docs/agents/database.md
+    soft-delete exemptions).
+    """
+
+    __tablename__ = "stock_balances"
+    __table_args__ = (
+        UniqueConstraint(
+            "house_id",
+            "product_id",
+            "location_key",
+            name="uq_stock_balance_house_product_location",
+        ),
+        Index("ix_stock_balances_house_location", "house_id", "location_key"),
+        Index("ix_stock_balances_house_employee", "house_id", "employee_id"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    house_id = Column(Integer, ForeignKey("houses.id"), nullable=False, index=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=True)
+    location_key = Column(String(80), nullable=False)
+    quantity = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=now_naive)
+    updated_at = Column(DateTime, default=now_naive, onupdate=now_naive)
+
+    house = relationship("House")
+    product = relationship("Product", lazy="joined")
+    employee = relationship("Employee")

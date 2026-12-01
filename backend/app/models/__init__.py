@@ -58,6 +58,7 @@ from app.models.stock import (
     InventoryLedger,
     ProductBatch,
     SerialUnit,
+    StockBalance,
     StockDocument,
     StockDocumentLine,
     StockLocation,

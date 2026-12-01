@@ -3377,6 +3377,34 @@ async def _migrate_inventory_indexes():
         _migration_warning("inventory indexes", e)
 
 
+async def _migrate_qty_only_stock_sales(db_engine=None):
+    """Additive qty-only stock balance model and backfill from serial units.
+
+    Always invokes the revision (never short-circuits on "table exists") so
+    partial backfills/index repairs replay. Serialized by advisory lock and
+    boot-fatal on failure, matching other additive boot migrations.
+    """
+    active_engine = db_engine or engine
+    try:
+        async with active_engine.begin() as connection:
+            if connection.sync_connection.dialect.name == "postgresql":
+                await connection.execute(
+                    text("SELECT pg_advisory_xact_lock(:key)"),
+                    {"key": _BOOT_COLUMN_LOCK_KEY},
+                )
+            logger.info("Checking qty-only stock sales migration on boot...")
+            await connection.run_sync(
+                lambda sync_conn: _apply_alembic_revision(
+                    "2026_12_01_qty_only_stock_sales.py",
+                    "qty_only_stock_sales_migration",
+                    sync_conn,
+                )
+            )
+            logger.info("Migration complete: qty-only stock sales")
+    except Exception as error:
+        _startup_fatal("qty-only stock sales migration failed", error)
+
+
 _INVENTORY_COST_TABLES = (
     "product_batches",
     "serial_units",
@@ -3885,6 +3913,7 @@ async def init_db():
         await _migrate_drop_stock_sales_module()
         await _migrate_drop_inventory_cost_columns()
         await _migrate_inventory_indexes()
+        await _migrate_qty_only_stock_sales()
         await _migrate_billing_fail_closed()
         await _migrate_subscriptions_off_deleted_plans()
         await _migrate_bts_own_plan_module()

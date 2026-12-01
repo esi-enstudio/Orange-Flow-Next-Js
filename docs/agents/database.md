@@ -74,6 +74,7 @@ Exempt models:
 | Model | Table | Why |
 |---|---|---|
 | `LiveC2CRow` | `live_c2c` | A per-day snapshot: imports append only transfers that are not stored yet, and the scheduler clears every row after midnight. There is no per-row delete or restore. |
+| `StockBalance` | `stock_balances` | A transactionally maintained derived quantity snapshot. Rows are created/updated only by stock and sales posting logic; there is no independent user-facing delete/restore lifecycle. |
 
 Adding a new exemption requires a row in this table plus the reason. Do not use
 this section to skip soft delete on transactional or editable records.

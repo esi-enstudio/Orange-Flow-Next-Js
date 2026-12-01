@@ -1,0 +1,188 @@
+"""Add additive qty-only stock balances and backfill from serial units.
+
+Revision ID: 2026_12_01_qty_only_stock_sales
+Revises: e9f1a2b3c4d5
+Create Date: 2026-12-01 00:00:00.000000
+
+Additive only: serial tables/columns remain so existing code keeps running.
+Task 7 amends this revision for destructive drops.
+"""
+
+from typing import Sequence, Union
+
+from alembic import op
+import sqlalchemy as sa
+
+
+revision: str = "2026_12_01_qty_only_stock_sales"
+down_revision: Union[str, None] = "e9f1a2b3c4d5"
+branch_labels: Union[str, Sequence[str], None] = None
+depends_on: Union[str, Sequence[str], None] = None
+
+
+def _tables() -> set[str]:
+    return set(sa.inspect(op.get_bind()).get_table_names())
+
+
+def _columns(table: str) -> set[str]:
+    return {column["name"] for column in sa.inspect(op.get_bind()).get_columns(table)}
+
+
+def _indexes(table: str) -> set[str]:
+    return {index["name"] for index in sa.inspect(op.get_bind()).get_indexes(table)}
+
+
+def _unique_constraints(table: str) -> set[str]:
+    return {
+        uc["name"]
+        for uc in sa.inspect(op.get_bind()).get_unique_constraints(table)
+        if uc.get("name")
+    }
+
+
+def _ensure_stock_balances() -> None:
+    if "stock_balances" not in _tables():
+        op.create_table(
+            "stock_balances",
+            sa.Column("id", sa.Integer(), primary_key=True),
+            sa.Column("house_id", sa.Integer(), sa.ForeignKey("houses.id"), nullable=False),
+            sa.Column("product_id", sa.Integer(), sa.ForeignKey("products.id"), nullable=False),
+            sa.Column("employee_id", sa.Integer(), sa.ForeignKey("employees.id"), nullable=True),
+            sa.Column("location_key", sa.String(length=80), nullable=False),
+            sa.Column("quantity", sa.Integer(), nullable=False, server_default="0"),
+            sa.Column("created_at", sa.DateTime(), nullable=True),
+            sa.Column("updated_at", sa.DateTime(), nullable=True),
+        )
+
+    if "stock_balances" not in _tables():
+        return
+
+    existing_indexes = _indexes("stock_balances")
+    index_specs = [
+        ("ix_stock_balances_house_id", ["house_id"], False),
+        ("ix_stock_balances_product_id", ["product_id"], False),
+        ("ix_stock_balances_house_location", ["house_id", "location_key"], False),
+        ("ix_stock_balances_house_employee", ["house_id", "employee_id"], False),
+    ]
+    for name, cols, unique in index_specs:
+        if name not in existing_indexes:
+            op.create_index(name, "stock_balances", cols, unique=unique)
+
+    existing_uniques = _unique_constraints("stock_balances")
+    if "uq_stock_balance_house_product_location" not in existing_uniques:
+        # SQLite needs batch mode for unique constraints on existing tables; on
+        # fresh create above this is unnecessary but harmless to skip. We only
+        # add when missing. Use create_unique_constraint where supported.
+        bind = op.get_bind()
+        if bind.dialect.name == "sqlite":
+            # SQLite cannot ALTER TABLE ADD CONSTRAINT; create unique index instead.
+            if "uq_stock_balance_house_product_location" not in _indexes("stock_balances"):
+                op.create_index(
+                    "uq_stock_balance_house_product_location",
+                    "stock_balances",
+                    ["house_id", "product_id", "location_key"],
+                    unique=True,
+                )
+        else:
+            op.create_unique_constraint(
+                "uq_stock_balance_house_product_location",
+                "stock_balances",
+                ["house_id", "product_id", "location_key"],
+            )
+
+
+def _ensure_ledger_location_key() -> None:
+    if "inventory_ledger" not in _tables():
+        return
+    if "location_key" not in _columns("inventory_ledger"):
+        op.add_column(
+            "inventory_ledger",
+            sa.Column("location_key", sa.String(length=80), nullable=True),
+        )
+
+
+def _backfill_stock_balances() -> None:
+    if "stock_balances" not in _tables() or "serial_units" not in _tables():
+        return
+
+    # Additive backfill: insert missing balance rows from serial unit statuses.
+    # available -> house, assigned/returned -> employee:<id>,
+    # damaged/quarantine -> quarantine, sold -> no balance.
+    # Non-duplicating on replay via NOT EXISTS on the natural key.
+    op.execute(
+        sa.text(
+            """
+            INSERT INTO stock_balances (
+                house_id, product_id, employee_id, location_key, quantity, created_at, updated_at
+            )
+            SELECT
+                src.house_id,
+                src.product_id,
+                src.employee_id,
+                src.location_key,
+                src.quantity,
+                CURRENT_TIMESTAMP,
+                CURRENT_TIMESTAMP
+            FROM (
+                SELECT
+                    su.house_id,
+                    su.product_id,
+                    CASE
+                        WHEN su.status IN ('assigned', 'returned') THEN su.current_employee_id
+                        ELSE NULL
+                    END AS employee_id,
+                    CASE
+                        WHEN su.status = 'available' THEN 'house'
+                        WHEN su.status IN ('damaged', 'quarantine') THEN 'quarantine'
+                        WHEN su.status IN ('assigned', 'returned')
+                            AND su.current_employee_id IS NOT NULL
+                            THEN 'employee:' || CAST(su.current_employee_id AS VARCHAR(40))
+                        ELSE NULL
+                    END AS location_key,
+                    COUNT(*) AS quantity
+                FROM serial_units su
+                WHERE su.status IN ('available', 'assigned', 'returned', 'damaged', 'quarantine')
+                GROUP BY
+                    su.house_id,
+                    su.product_id,
+                    CASE
+                        WHEN su.status IN ('assigned', 'returned') THEN su.current_employee_id
+                        ELSE NULL
+                    END,
+                    CASE
+                        WHEN su.status = 'available' THEN 'house'
+                        WHEN su.status IN ('damaged', 'quarantine') THEN 'quarantine'
+                        WHEN su.status IN ('assigned', 'returned')
+                            AND su.current_employee_id IS NOT NULL
+                            THEN 'employee:' || CAST(su.current_employee_id AS VARCHAR(40))
+                        ELSE NULL
+                    END
+            ) src
+            WHERE src.location_key IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM stock_balances sb
+                  WHERE sb.house_id = src.house_id
+                    AND sb.product_id = src.product_id
+                    AND sb.location_key = src.location_key
+              )
+            """
+        )
+    )
+
+
+def upgrade() -> None:
+    _ensure_stock_balances()
+    _ensure_ledger_location_key()
+    _backfill_stock_balances()
+
+
+def downgrade() -> None:
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    if "inventory_ledger" in inspector.get_table_names():
+        if "location_key" in {c["name"] for c in inspector.get_columns("inventory_ledger")}:
+            with op.batch_alter_table("inventory_ledger") as batch_op:
+                batch_op.drop_column("location_key")
+    if "stock_balances" in inspector.get_table_names():
+        op.drop_table("stock_balances")
