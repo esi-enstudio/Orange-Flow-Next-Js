@@ -267,6 +267,7 @@ class InventoryLedger(Base):
     movement_type = Column(String(30), nullable=False, index=True)
     quantity = Column(Integer, nullable=False, default=0)
     location_id = Column(Integer, ForeignKey("stock_locations.id"), nullable=True)
+    location_key = Column(String(80), nullable=True)
     employee_id = Column(Integer, ForeignKey("employees.id"), nullable=True, index=True)
     status_before = Column(String(20), nullable=True)
     status_after = Column(String(20), nullable=True)

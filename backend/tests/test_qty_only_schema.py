@@ -162,3 +162,65 @@ async def test_qty_migration_backfills_balance_from_serial_statuses(db):
             )
         ).all()
         assert rows_after == rows
+
+
+@pytest.mark.asyncio
+async def test_qty_migration_maps_null_employee_assigned_returned_to_quarantine(db):
+    house = House(code="QTY-H2", name="Qty House 2", email="qty2@example.com")
+    db.add(house)
+    await db.flush()
+
+    product = Product(
+        product_code="SIM-QTY-2",
+        category="SIM",
+        product_name="Qty SIM 2",
+        status="Active",
+    )
+    db.add(product)
+    await db.flush()
+
+    now = now_naive()
+    db.add_all(
+        [
+            SerialUnit(
+                house_id=house.id,
+                product_id=product.id,
+                serial_number="QTY-SIM-NULL-A1",
+                status="assigned",
+                current_employee_id=None,
+                received_at=now,
+                status_updated_at=now,
+            ),
+            SerialUnit(
+                house_id=house.id,
+                product_id=product.id,
+                serial_number="QTY-SIM-NULL-R1",
+                status="returned",
+                current_employee_id=None,
+                received_at=now,
+                status_updated_at=now,
+            ),
+        ]
+    )
+    await db.commit()
+
+    async with test_engine.begin() as conn:
+        await conn.run_sync(
+            lambda sync_conn: db_service._apply_alembic_revision(
+                "2026_12_01_qty_only_stock_sales.py",
+                "qty_only_stock_sales_migration",
+                sync_conn,
+            )
+        )
+
+    async with test_engine.begin() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT location_key, quantity, employee_id "
+                    "FROM stock_balances WHERE house_id = :house_id AND product_id = :product_id"
+                ),
+                {"house_id": house.id, "product_id": product.id},
+            )
+        ).one()
+        assert row == ("quarantine", 2, None)

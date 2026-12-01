@@ -106,8 +106,9 @@ def _backfill_stock_balances() -> None:
         return
 
     # Additive backfill: insert missing balance rows from serial unit statuses.
-    # available -> house, assigned/returned -> employee:<id>,
-    # damaged/quarantine -> quarantine, sold -> no balance.
+    # available -> house, assigned/returned with employee -> employee:<id>,
+    # damaged/quarantine or anomalous assigned/returned without employee -> quarantine,
+    # sold -> no balance.
     # Non-duplicating on replay via NOT EXISTS on the natural key.
     op.execute(
         sa.text(
@@ -128,7 +129,9 @@ def _backfill_stock_balances() -> None:
                     su.house_id,
                     su.product_id,
                     CASE
-                        WHEN su.status IN ('assigned', 'returned') THEN su.current_employee_id
+                        WHEN su.status IN ('assigned', 'returned')
+                            AND su.current_employee_id IS NOT NULL
+                            THEN su.current_employee_id
                         ELSE NULL
                     END AS employee_id,
                     CASE
@@ -137,6 +140,9 @@ def _backfill_stock_balances() -> None:
                         WHEN su.status IN ('assigned', 'returned')
                             AND su.current_employee_id IS NOT NULL
                             THEN 'employee:' || CAST(su.current_employee_id AS VARCHAR(40))
+                        WHEN su.status IN ('assigned', 'returned')
+                            AND su.current_employee_id IS NULL
+                            THEN 'quarantine'
                         ELSE NULL
                     END AS location_key,
                     COUNT(*) AS quantity
@@ -146,7 +152,9 @@ def _backfill_stock_balances() -> None:
                     su.house_id,
                     su.product_id,
                     CASE
-                        WHEN su.status IN ('assigned', 'returned') THEN su.current_employee_id
+                        WHEN su.status IN ('assigned', 'returned')
+                            AND su.current_employee_id IS NOT NULL
+                            THEN su.current_employee_id
                         ELSE NULL
                     END,
                     CASE
@@ -155,6 +163,9 @@ def _backfill_stock_balances() -> None:
                         WHEN su.status IN ('assigned', 'returned')
                             AND su.current_employee_id IS NOT NULL
                             THEN 'employee:' || CAST(su.current_employee_id AS VARCHAR(40))
+                        WHEN su.status IN ('assigned', 'returned')
+                            AND su.current_employee_id IS NULL
+                            THEN 'quarantine'
                         ELSE NULL
                     END
             ) src
