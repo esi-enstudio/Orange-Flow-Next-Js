@@ -264,7 +264,7 @@ async def test_closing_difference_detects_short_cash(db, setup):
     await db.commit()
     assert closing.expected_cash == Decimal("1000.00")
     assert closing.difference == Decimal("-50.00")
-    assert closing.stock_snapshot == {}
+    assert closing.stock_snapshot == {"available": 0, "assigned": 0, "quarantine": 0}
     assert closing.topup_snapshot == []
 
 

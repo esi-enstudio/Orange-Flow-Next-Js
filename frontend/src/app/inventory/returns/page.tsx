@@ -21,16 +21,15 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
-import { SerialsInput, parseSerials } from "@/components/inventory/SerialsInput";
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
 
 const PER_PAGE = 20;
 const TODAY = new Date().toISOString().slice(0, 10);
-type Decision = "accept" | "damaged" | "reject";
 
 interface ProductOption {
   id: number;
   product_name: string;
+  product_code?: string | null;
   category: string;
 }
 
@@ -39,6 +38,15 @@ interface EmployeeOption {
   employee_name?: string | null;
   employee_type?: string | null;
   assigned_count: number;
+}
+
+interface ReturnLine {
+  id: number;
+  product_id: number;
+  product_name?: string | null;
+  product_code?: string | null;
+  category?: string | null;
+  quantity: number;
 }
 
 interface ReturnRow {
@@ -56,7 +64,13 @@ interface ReturnRow {
 interface ReturnDetail extends ReturnRow {
   reason?: string | null;
   notes?: string | null;
-  serials: { serial_number: string; status_after?: string | null; action: string }[];
+  lines: ReturnLine[];
+}
+
+interface VerifySplit {
+  accepted: string;
+  damaged: string;
+  rejected: string;
 }
 
 interface PaginationMeta {
@@ -66,6 +80,15 @@ interface PaginationMeta {
   total_pages: number;
   has_next: boolean;
   has_prev: boolean;
+}
+
+function splitTotal(split: VerifySplit | undefined): number {
+  if (!split) return 0;
+  return (
+    (Number.parseInt(split.accepted || "0", 10) || 0) +
+    (Number.parseInt(split.damaged || "0", 10) || 0) +
+    (Number.parseInt(split.rejected || "0", 10) || 0)
+  );
 }
 
 export default function StockReturnsPage() {
@@ -89,24 +112,23 @@ export default function StockReturnsPage() {
   const [form, setForm] = useState({
     employee_id: "",
     product_id: "",
+    quantity: "",
     business_date: TODAY,
     reason: "",
     notes: "",
   });
-  const [serials, setSerials] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const [verifyDoc, setVerifyDoc] = useState<ReturnDetail | null>(null);
   const [verifyLoading, setVerifyLoading] = useState(false);
-  const [decisions, setDecisions] = useState<Record<string, Decision>>({});
+  const [splits, setSplits] = useState<Record<number, VerifySplit>>({});
   const [verifyNotes, setVerifyNotes] = useState("");
   const [verifying, setVerifying] = useState(false);
 
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const canReturn = hasPermission("inventory.return");
   const canVerify = hasPermission("inventory.verify");
-  const parsed = useMemo(() => parseSerials(serials), [serials]);
 
   const fetchReturns = useCallback(async () => {
     if (!houseId) {
@@ -149,8 +171,14 @@ export default function StockReturnsPage() {
   }, [houseId]);
 
   const resetForm = () => {
-    setForm({ employee_id: "", product_id: "", business_date: TODAY, reason: "", notes: "" });
-    setSerials("");
+    setForm({
+      employee_id: "",
+      product_id: "",
+      quantity: "",
+      business_date: TODAY,
+      reason: "",
+      notes: "",
+    });
     setFormError(null);
     setFieldErrors({});
   };
@@ -158,27 +186,15 @@ export default function StockReturnsPage() {
   const submitReturn = async () => {
     setFormError(null);
     const errors: Record<string, string> = {};
-    const returnProductName = products.find(
-      (product) => product.id === Number(form.product_id)
-    )?.product_name;
+    const quantity = Number((form.quantity || "").trim());
     if (!form.employee_id) {
       errors.employee_id = t("inventory.common.required_return_employee");
     }
     if (!form.product_id) {
       errors.product_id = t("inventory.common.required_return_product");
     }
-    if (parsed.invalid.length > 0) {
-      errors.serials = t("inventory.common.invalid_serial_examples", {
-        serials: parsed.invalid.slice(0, 5).join(", "),
-      });
-    } else if (parsed.duplicates.length > 0) {
-      errors.serials = t("inventory.common.duplicate_serial_examples", {
-        serials: parsed.duplicates.slice(0, 5).join(", "),
-      });
-    } else if (parsed.valid.length === 0) {
-      errors.serials = t("inventory.common.required_serials_product", {
-        product: returnProductName || t("inventory.common.product"),
-      });
+    if (!form.quantity.trim() || !Number.isInteger(quantity) || quantity <= 0) {
+      errors.quantity = t("inventory.common.invalid_quantity");
     }
     if (Object.keys(errors).length) {
       setFieldErrors(errors);
@@ -192,10 +208,10 @@ export default function StockReturnsPage() {
         {
           employee_id: Number(form.employee_id),
           product_id: Number(form.product_id),
+          quantity,
           business_date: form.business_date || null,
           reason: form.reason || null,
           notes: form.notes || null,
-          serials: parsed.valid,
         },
         { headers: houseHeaders(houseId) }
       );
@@ -222,8 +238,17 @@ export default function StockReturnsPage() {
       const data: ReturnDetail = res.data.data;
       setVerifyDoc(data);
       setVerifyNotes(data.notes || "");
-      setDecisions(
-        Object.fromEntries(data.serials.map((line) => [line.serial_number, "accept" as Decision]))
+      setSplits(
+        Object.fromEntries(
+          (data.lines || []).map((line) => [
+            line.id,
+            {
+              accepted: String(line.quantity ?? 0),
+              damaged: "0",
+              rejected: "0",
+            } satisfies VerifySplit,
+          ])
+        )
       );
     } catch (err) {
       toast.error(apiError(err, t("inventory.common.error_generic")).message);
@@ -232,16 +257,36 @@ export default function StockReturnsPage() {
     }
   };
 
+  const verifyLines = useMemo(() => verifyDoc?.lines ?? [], [verifyDoc]);
+
+  const invalidSplitLine = useMemo(
+    () =>
+      verifyLines.find((line) => splitTotal(splits[line.id]) !== Number(line.quantity || 0)) ??
+      null,
+    [verifyLines, splits]
+  );
+
   const submitVerify = async () => {
     if (!verifyDoc) return;
+    if (invalidSplitLine) {
+      toast.error(
+        t("inventory.returns.quantity_mismatch", {
+          product: invalidSplitLine.product_name || "",
+          quantity: invalidSplitLine.quantity,
+        })
+      );
+      return;
+    }
     setVerifying(true);
     try {
       await axios.post(
         `/v1/inventory/returns/${verifyDoc.id}/verify`,
         {
-          decisions: verifyDoc.serials.map((line) => ({
-            serial_number: line.serial_number,
-            decision: decisions[line.serial_number] || "accept",
+          lines: verifyLines.map((line) => ({
+            line_id: line.id,
+            accepted_quantity: Number.parseInt(splits[line.id]?.accepted || "0", 10) || 0,
+            damaged_quantity: Number.parseInt(splits[line.id]?.damaged || "0", 10) || 0,
+            rejected_quantity: Number.parseInt(splits[line.id]?.rejected || "0", 10) || 0,
           })),
           notes: verifyNotes || null,
         },
@@ -255,6 +300,18 @@ export default function StockReturnsPage() {
     } finally {
       setVerifying(false);
     }
+  };
+
+  const setSplitField = (lineId: number, field: keyof VerifySplit, value: string) => {
+    setSplits((current) => ({
+      ...current,
+      [lineId]: {
+        accepted: current[lineId]?.accepted || "0",
+        damaged: current[lineId]?.damaged || "0",
+        rejected: current[lineId]?.rejected || "0",
+        [field]: value,
+      },
+    }));
   };
 
   const handleSearch = (value: string) => {
@@ -525,7 +582,7 @@ export default function StockReturnsPage() {
                 <select
                   value={form.employee_id}
                   onChange={(event) => setForm({ ...form, employee_id: event.target.value })}
-                  className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
+                  className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
                 >
                   <option value="">{t("inventory.common.select_employee")}</option>
                   {employees.map((employee) => (
@@ -546,7 +603,7 @@ export default function StockReturnsPage() {
                 <select
                   value={form.product_id}
                   onChange={(event) => setForm({ ...form, product_id: event.target.value })}
-                  className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
+                  className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
                 >
                   <option value="">{t("inventory.common.select_product")}</option>
                   {products.map((product) => (
@@ -562,6 +619,27 @@ export default function StockReturnsPage() {
 
               <div>
                 <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">
+                  {t("inventory.common.quantity")} <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  inputMode="numeric"
+                  value={form.quantity}
+                  onChange={(event) => {
+                    setForm({ ...form, quantity: event.target.value });
+                    setFieldErrors((current) => ({ ...current, quantity: "" }));
+                  }}
+                  className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
+                />
+                {fieldErrors.quantity ? (
+                  <p className="text-xs text-red-600 mt-1">{fieldErrors.quantity}</p>
+                ) : null}
+              </div>
+
+              <div>
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">
                   {t("inventory.common.business_date")}
                 </label>
                 <input
@@ -569,7 +647,7 @@ export default function StockReturnsPage() {
                   value={form.business_date}
                   max={TODAY}
                   onChange={(event) => setForm({ ...form, business_date: event.target.value })}
-                  className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
+                  className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
                 />
               </div>
 
@@ -580,23 +658,8 @@ export default function StockReturnsPage() {
                 <input
                   value={form.reason}
                   onChange={(event) => setForm({ ...form, reason: event.target.value })}
-                  className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
+                  className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
                 />
-              </div>
-
-              <div className="md:col-span-2">
-                <SerialsInput
-                  value={serials}
-                  onChange={(value) => {
-                    setSerials(value);
-                    setFieldErrors((current) => ({ ...current, serials: "" }));
-                  }}
-                  error={fieldErrors.serials || null}
-                  disabled={saving}
-                />
-                <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
-                  {t("inventory.returns.pending_notice")}
-                </p>
               </div>
 
               <div className="md:col-span-2">
@@ -609,6 +672,9 @@ export default function StockReturnsPage() {
                   onChange={(event) => setForm({ ...form, notes: event.target.value })}
                   className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
                 />
+                <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
+                  {t("inventory.returns.pending_notice")}
+                </p>
               </div>
             </div>
 
@@ -618,20 +684,20 @@ export default function StockReturnsPage() {
 
             <div className="flex items-center justify-between gap-2 mt-5 flex-wrap">
               <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                {t("inventory.common.serials")}: {parsed.valid.length}
+                {t("inventory.common.quantity")}: {Number(form.quantity) || 0}
               </p>
               <div className="flex gap-2">
                 <button
                   onClick={() => setShowCreate(false)}
                   disabled={saving}
-                  className="px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-sm font-semibold hover:bg-gray-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  className="min-h-11 px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-sm font-semibold hover:bg-gray-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
                 >
                   {t("inventory.common.cancel")}
                 </button>
                 <button
                   onClick={submitReturn}
                   disabled={saving}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
+                  className="min-h-11 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
                 >
                   {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
                   {saving ? t("inventory.common.saving") : t("inventory.common.submit")}
@@ -681,36 +747,66 @@ export default function StockReturnsPage() {
                     <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
                       {t("inventory.returns.verify_desc")}
                     </p>
-                    <div className="rounded-xl border border-gray-100 dark:border-slate-800 divide-y divide-gray-50 dark:divide-slate-800">
-                      {verifyDoc.serials.map((line) => (
-                        <div key={line.serial_number} className="px-3 py-2">
-                          <p className="font-mono text-xs">{line.serial_number}</p>
-                          <div className="flex flex-wrap gap-1.5 mt-1.5">
-                            {(["accept", "damaged", "reject"] as Decision[]).map((decision) => (
-                              <button
-                                key={decision}
-                                onClick={() =>
-                                  setDecisions((current) => ({
-                                    ...current,
-                                    [line.serial_number]: decision,
-                                  }))
-                                }
-                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
-                                  (decisions[line.serial_number] || "accept") === decision
-                                    ? decision === "accept"
-                                      ? "bg-green-600 border-green-600 text-white"
-                                      : decision === "damaged"
-                                        ? "bg-red-600 border-red-600 text-white"
-                                        : "bg-amber-500 border-amber-500 text-white"
-                                    : "border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300"
-                                }`}
-                              >
-                                {t(`inventory.returns.${decision}`)}
-                              </button>
-                            ))}
+                    <div className="space-y-2">
+                      {verifyLines.map((line) => {
+                        const split = splits[line.id];
+                        const total = splitTotal(split);
+                        const matches = total === Number(line.quantity || 0);
+                        return (
+                          <div
+                            key={line.id}
+                            className="rounded-xl border border-gray-100 dark:border-slate-800 p-3"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
+                                  {line.product_name}
+                                </p>
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                                  {line.product_code}
+                                </p>
+                              </div>
+                              <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 shrink-0">
+                                {t("inventory.common.quantity")}: {line.quantity}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-3 gap-2 mt-2">
+                              {(
+                                [
+                                  ["accepted", t("inventory.returns.accept")],
+                                  ["damaged", t("inventory.returns.damaged")],
+                                  ["rejected", t("inventory.returns.reject")],
+                                ] as [keyof VerifySplit, string][]
+                              ).map(([field, label]) => (
+                                <label key={field} className="block">
+                                  <span className="block text-[11px] font-medium text-gray-600 dark:text-gray-300 mb-1 truncate">
+                                    {label}
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step={1}
+                                    inputMode="numeric"
+                                    value={split?.[field] ?? "0"}
+                                    onChange={(event) =>
+                                      setSplitField(line.id, field, event.target.value)
+                                    }
+                                    className="w-full min-h-11 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-sm outline-none focus:ring-2 focus:ring-primary-500"
+                                  />
+                                </label>
+                              ))}
+                            </div>
+                            {!matches ? (
+                              <p className="mt-1.5 text-[11px] text-red-600 dark:text-red-400">
+                                {t("inventory.returns.quantity_mismatch", {
+                                  product: line.product_name || "",
+                                  quantity: line.quantity,
+                                })}
+                              </p>
+                            ) : null}
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
 
                     <textarea
@@ -725,14 +821,14 @@ export default function StockReturnsPage() {
                       <button
                         onClick={() => setVerifyDoc(null)}
                         disabled={verifying}
-                        className="flex-1 px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
+                        className="flex-1 min-h-11 px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
                       >
                         {t("inventory.common.cancel")}
                       </button>
                       <button
                         onClick={submitVerify}
-                        disabled={verifying}
-                        className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-green-600 hover:bg-green-700 text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
+                        disabled={verifying || Boolean(invalidSplitLine)}
+                        className="flex-1 min-h-11 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-green-600 hover:bg-green-700 text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
                       >
                         {verifying ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                         {t("inventory.returns.verify")}
@@ -741,15 +837,22 @@ export default function StockReturnsPage() {
                   </>
                 ) : (
                   <div className="space-y-1.5">
-                    {verifyDoc.serials.map((line) => (
+                    {verifyLines.map((line) => (
                       <div
-                        key={line.serial_number}
-                        className="flex items-center justify-between px-3 py-1.5 text-xs font-mono rounded-lg border border-gray-100 dark:border-slate-800"
+                        key={line.id}
+                        className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs rounded-lg border border-gray-100 dark:border-slate-800"
                       >
-                        <span>{line.serial_number}</span>
-                        <InventoryStatusBadge status={line.status_after || "returned"} />
+                        <span className="min-w-0 truncate">
+                          {line.product_name} • {line.product_code}
+                        </span>
+                        <span className="font-semibold">{line.quantity}</span>
                       </div>
                     ))}
+                    {verifyDoc.reason ? (
+                      <p className="text-xs text-gray-500 dark:text-gray-400 pt-1">
+                        {verifyDoc.reason}
+                      </p>
+                    ) : null}
                     {verifyDoc.notes ? (
                       <p className="text-xs text-gray-500 dark:text-gray-400 pt-2">{verifyDoc.notes}</p>
                     ) : null}

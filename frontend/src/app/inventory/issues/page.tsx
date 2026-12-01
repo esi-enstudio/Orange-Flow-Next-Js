@@ -3,8 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
-  AlertCircle,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Eye,
@@ -16,7 +14,6 @@ import {
   SlidersHorizontal,
   Trash2,
   X,
-  XCircle,
 } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "react-hot-toast";
@@ -27,22 +24,12 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
-import {
-  countSerialsWithRanges,
-  parseSerials,
-  parseSerialsWithRanges,
-  SerialsInput,
-} from "@/components/inventory/SerialsInput";
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 import EmployeeStockPanel from "@/components/inventory/EmployeeStockPanel";
-import IssueSerialDetails from "@/components/inventory/IssueSerialDetails";
 
 const PER_PAGE = 20;
 const TODAY = new Date().toISOString().slice(0, 10);
-const SERIAL_MODE_RANGE = "range";
-const SERIAL_MODE_LIST = "list";
-type SerialMode = typeof SERIAL_MODE_RANGE | typeof SERIAL_MODE_LIST;
 
 interface ProductOption {
   id: number;
@@ -105,14 +92,12 @@ interface IssueRow {
   employee_name?: string | null;
   dms_code?: string | null;
   total_quantity: number;
-  serials_count?: number;
   created_at?: string | null;
 }
 
 interface IssueDetail extends IssueRow {
   notes?: string | null;
   lines?: IssueLine[];
-  serials: { serial_number: string; product_id?: number | null; status_after?: string | null }[];
 }
 
 interface PaginationMeta {
@@ -179,14 +164,9 @@ export default function StockIssuePage() {
   });
   const [selectedEmployeeName, setSelectedEmployeeName] = useState<string | null>(null);
   const [selectedProductIds, setSelectedProductIds] = useState<(string | number)[]>([]);
-  const [lineModes, setLineModes] = useState<Record<number, SerialMode>>({});
-  const [rangeValues, setRangeValues] = useState<Record<number, string>>({});
-  const [listValues, setListValues] = useState<Record<number, string>>({});
+  const [lineQuantities, setLineQuantities] = useState<Record<number, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [serialValidation, setSerialValidation] = useState<
-    Record<number, { loading: boolean; results: { serial_number: string; valid: boolean; status: string; message: string }[]; error: string | null }>
-  >({});
 
   const [detail, setDetail] = useState<IssueDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -267,7 +247,7 @@ export default function StockIssuePage() {
     setFormDataLoading(true);
     Promise.all([
       axios.get("/v1/inventory/employees", { headers }),
-      // Only products that still hold available serials in this house can be issued.
+      // Only products that still hold available quantity in this house can be issued.
       axios.get("/v1/inventory/products", {
         headers,
         params: { in_stock_only: true },
@@ -337,22 +317,14 @@ export default function StockIssuePage() {
     [selectedProductIds, formProducts]
   );
 
-  const totalSerials = useMemo(
+  const totalQuantity = useMemo(
     () =>
-      selectedProducts.reduce((sum, product) => {
-        const mode = lineModes[product.id] ?? SERIAL_MODE_RANGE;
-        const text =
-          mode === SERIAL_MODE_RANGE
-            ? rangeValues[product.id] || ""
-            : listValues[product.id] || "";
-        return (
-          sum +
-          (mode === SERIAL_MODE_RANGE
-            ? countSerialsWithRanges(text)
-            : parseSerials(text).valid.length)
-        );
-      }, 0),
-    [selectedProducts, lineModes, rangeValues, listValues]
+      selectedProducts.reduce(
+        (sum, product) =>
+          sum + (Number.parseInt(lineQuantities[product.id] || "0", 10) || 0),
+        0
+      ),
+    [selectedProducts, lineQuantities]
   );
 
   const openDetail = async (id: number, forHouseId: number | undefined = houseId) => {
@@ -375,12 +347,9 @@ export default function StockIssuePage() {
     setSelectedEmployeeName(null);
     setFormHouseId(initialHouseId);
     setSelectedProductIds([]);
-    setLineModes({});
-    setRangeValues({});
-    setListValues({});
+    setLineQuantities({});
     setFormError(null);
     setFieldErrors({});
-    setSerialValidation({});
   };
 
   const openCreateModal = () => {
@@ -401,12 +370,9 @@ export default function StockIssuePage() {
     setFormEmployees([]);
     setFormProducts([]);
     setSelectedProductIds([]);
-    setLineModes({});
-    setRangeValues({});
-    setListValues({});
+    setLineQuantities({});
     setFormError(null);
     setFieldErrors({});
-    setSerialValidation({});
   };
 
   const handleProductSelection = (ids: (string | number)[]) => {
@@ -418,143 +384,22 @@ export default function StockIssuePage() {
       // Newly selected items go first; previously selected keep their relative order.
       return [...added.reverse(), ...kept];
     });
-    setLineModes((current) => {
-      const next: Record<number, SerialMode> = {};
-      for (const id of ids) next[Number(id)] = current[Number(id)] ?? SERIAL_MODE_RANGE;
-      return next;
-    });
-    setRangeValues((current) => {
+    setLineQuantities((current) => {
       const next: Record<number, string> = {};
       for (const id of ids) next[Number(id)] = current[Number(id)] || "";
-      return next;
-    });
-    setListValues((current) => {
-      const next: Record<number, string> = {};
-      for (const id of ids) next[Number(id)] = current[Number(id)] || "";
-      return next;
-    });
-    setSerialValidation((current) => {
-      const next: typeof current = {};
-      for (const id of ids) if (current[Number(id)]) next[Number(id)] = current[Number(id)];
       return next;
     });
     setFieldErrors((current) => {
       const next: Record<string, string> = { ...current, products: "" };
       for (const key of Object.keys(next)) {
-        if (key.startsWith("serials_")) {
-          const id = Number(key.replace("serials_", ""));
+        if (key.startsWith("quantity_")) {
+          const id = Number(key.replace("quantity_", ""));
           if (!ids.map(Number).includes(id)) delete next[key];
         }
       }
       return next;
     });
   };
-
-  const setLineMode = (productId: number, mode: SerialMode) => {
-    setLineModes((current) => ({ ...current, [productId]: mode }));
-    setFieldErrors((current) => ({ ...current, [`serials_${productId}`]: "" }));
-    setSerialValidation((current) => ({
-      ...current,
-      [productId]: { loading: false, results: [], error: null },
-    }));
-  };
-
-  const validateProductSerials = useCallback(
-    async (product: ProductOption) => {
-      if (!formHouseId) return;
-      const mode = lineModes[product.id] ?? SERIAL_MODE_RANGE;
-      const text =
-        mode === SERIAL_MODE_RANGE ? rangeValues[product.id] || "" : listValues[product.id] || "";
-      const parsed =
-        mode === SERIAL_MODE_RANGE ? parseSerialsWithRanges(text) : parseSerials(text);
-
-      if (!text.trim()) {
-        setSerialValidation((current) => ({
-          ...current,
-          [product.id]: { loading: false, results: [], error: null },
-        }));
-        return;
-      }
-
-      if (parsed.invalid.length > 0 || parsed.duplicates.length > 0) {
-        const localResults = [
-          ...parsed.valid.map((serial) => ({
-            serial_number: serial,
-            valid: false,
-            status: "pending",
-            message: t("inventory.issues.serial_pending_check"),
-          })),
-          ...parsed.duplicates.map((serial) => ({
-            serial_number: serial,
-            valid: false,
-            status: "duplicate",
-            message: t("inventory.common.duplicate_serial_examples", { serials: serial }),
-          })),
-          ...parsed.invalid.map((serial) => ({
-            serial_number: serial,
-            valid: false,
-            status: "invalid_format",
-            message: t("inventory.common.invalid_serial_examples", { serials: serial }),
-          })),
-        ];
-        setSerialValidation((current) => ({
-          ...current,
-          [product.id]: { loading: false, results: localResults, error: null },
-        }));
-        return;
-      }
-
-      if (parsed.valid.length === 0) {
-        setSerialValidation((current) => ({
-          ...current,
-          [product.id]: { loading: false, results: [], error: null },
-        }));
-        return;
-      }
-
-      setSerialValidation((current) => ({
-        ...current,
-        [product.id]: { loading: true, results: current[product.id]?.results || [], error: null },
-      }));
-      try {
-        const res = await axios.post(
-          "/v1/inventory/issues/validate-serials",
-          { product_id: product.id, serials: parsed.valid },
-          { headers: houseHeaders(Number(formHouseId)) }
-        );
-        const results = res.data?.data?.results || [];
-        setSerialValidation((current) => ({
-          ...current,
-          [product.id]: { loading: false, results, error: null },
-        }));
-      } catch (err) {
-        const { message } = apiError(err, t("inventory.common.error_generic"));
-        setSerialValidation((current) => ({
-          ...current,
-          [product.id]: { loading: false, results: [], error: message },
-        }));
-      }
-    },
-    [formHouseId, lineModes, listValues, rangeValues, t]
-  );
-
-  useEffect(() => {
-    if (!showCreate || !formHouseId || selectedProducts.length === 0) return;
-    const timers = selectedProducts.map((product) =>
-      setTimeout(() => {
-        validateProductSerials(product);
-      }, 450)
-    );
-    return () => timers.forEach(clearTimeout);
-  }, [
-    showCreate,
-    formHouseId,
-    selectedProducts,
-    lineModes,
-    rangeValues,
-    listValues,
-    validateProductSerials,
-  ]);
 
   const submitIssue = async () => {
     setFormError(null);
@@ -563,111 +408,26 @@ export default function StockIssuePage() {
     if (!form.employee_id) errors.employee_id = t("inventory.common.required_employee");
     if (selectedProducts.length === 0) errors.products = t("inventory.common.required_product");
 
-    const lines: { product_id: number; serials: string[] }[] = [];
-    const seenSerials = new Set<string>();
-    const crossDuplicates = new Set<string>();
+    const lines: { product_id: number; quantity: number }[] = [];
 
     for (const product of selectedProducts) {
-      const mode = lineModes[product.id] ?? SERIAL_MODE_RANGE;
-      const text =
-        mode === SERIAL_MODE_RANGE
-          ? rangeValues[product.id] || ""
-          : listValues[product.id] || "";
-      const parsedLine =
-        mode === SERIAL_MODE_RANGE
-          ? parseSerialsWithRanges(text)
-          : parseSerials(text);
-
-      for (const serial of parsedLine.valid) {
-        if (seenSerials.has(serial)) crossDuplicates.add(serial);
-        else seenSerials.add(serial);
-      }
-
-      if (parsedLine.invalid.length > 0) {
-        errors[`serials_${product.id}`] = t(
-          "inventory.common.invalid_serial_examples",
-          { serials: parsedLine.invalid.slice(0, 5).join(", ") }
-        );
-      } else if (parsedLine.duplicates.length > 0) {
-        errors[`serials_${product.id}`] = t(
-          "inventory.common.duplicate_serial_examples",
-          { serials: parsedLine.duplicates.slice(0, 5).join(", ") }
-        );
-      } else if (parsedLine.valid.length === 0) {
-        errors[`serials_${product.id}`] = t(
-          "inventory.common.required_serials_product",
-          { product: product.product_name }
+      const raw = (lineQuantities[product.id] || "").trim();
+      const quantity = Number(raw);
+      const available = product.available_qty ?? 0;
+      if (!raw || !Number.isInteger(quantity) || quantity <= 0) {
+        errors[`quantity_${product.id}`] = t("inventory.common.invalid_quantity");
+      } else if (quantity > available) {
+        errors[`quantity_${product.id}`] = t(
+          "inventory.common.insufficient_quantity",
+          { available }
         );
       } else {
-        const validation = serialValidation[product.id];
-        if (validation?.loading) {
-          errors[`serials_${product.id}`] = t("inventory.issues.serial_validation_loading");
-        } else if (validation?.results?.length) {
-          const invalid = validation.results.filter((row) => !row.valid);
-          if (invalid.length > 0) {
-            errors[`serials_${product.id}`] = t("inventory.issues.serial_mismatch_submit", {
-              serials: invalid
-                .slice(0, 5)
-                .map((row) => row.serial_number)
-                .join(", "),
-            });
-          } else {
-            lines.push({ product_id: product.id, serials: parsedLine.valid });
-          }
-        } else {
-          lines.push({ product_id: product.id, serials: parsedLine.valid });
-        }
+        lines.push({ product_id: product.id, quantity });
       }
     }
 
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
-      return;
-    }
-
-    // Final server-side validation for the selected product serials.
-    for (const product of selectedProducts) {
-      const parsedLine =
-        (lineModes[product.id] ?? SERIAL_MODE_RANGE) === SERIAL_MODE_RANGE
-          ? parseSerialsWithRanges(rangeValues[product.id] || "")
-          : parseSerials(listValues[product.id] || "");
-      if (parsedLine.valid.length === 0) continue;
-      try {
-        const res = await axios.post(
-          "/v1/inventory/issues/validate-serials",
-          { product_id: product.id, serials: parsedLine.valid },
-          { headers: houseHeaders(Number(formHouseId)) }
-        );
-        const results = res.data?.data?.results || [];
-        setSerialValidation((current) => ({
-          ...current,
-          [product.id]: { loading: false, results, error: null },
-        }));
-        const invalid = results.filter((row: { valid: boolean }) => !row.valid);
-        if (invalid.length > 0) {
-          setFieldErrors((current) => ({
-            ...current,
-            [`serials_${product.id}`]: t("inventory.issues.serial_mismatch_submit", {
-              serials: invalid
-                .slice(0, 5)
-                .map((row: { serial_number: string }) => row.serial_number)
-                .join(", "),
-            }),
-          }));
-          return;
-        }
-      } catch (err) {
-        const { message } = apiError(err, t("inventory.common.error_generic"));
-        setFieldErrors((current) => ({ ...current, [`serials_${product.id}`]: message }));
-        return;
-      }
-    }
-    if (crossDuplicates.size > 0) {
-      setFormError(
-        t("inventory.common.duplicate_across_products", {
-          serials: Array.from(crossDuplicates).slice(0, 5).join(", "),
-        })
-      );
       return;
     }
 
@@ -691,8 +451,7 @@ export default function StockIssuePage() {
       if (res.data?.data?.id) await openDetail(res.data.data.id, targetHouseId);
     } catch (err) {
       const { message, fields } = apiError(err, t("inventory.common.error_generic"));
-      const serialDetail = fields?.serials;
-      setFormError(serialDetail ? `${message} — ${serialDetail}` : message);
+      setFormError(message);
       const mapped: Record<string, string> = {};
       if (fields?.employee_id) mapped.employee_id = fields.employee_id;
       if (fields?.product_id) mapped.products = fields.product_id;
@@ -1214,8 +973,7 @@ export default function StockIssuePage() {
                 ) : (
                   <div className="space-y-3">
                     {selectedProducts.map((product, index) => {
-                      const mode = lineModes[product.id] ?? SERIAL_MODE_RANGE;
-                      const errorKey = `serials_${product.id}`;
+                      const errorKey = `quantity_${product.id}`;
                       return (
                         <div
                           key={product.id}
@@ -1261,152 +1019,32 @@ export default function StockIssuePage() {
                             </button>
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 mb-2">
-                            <p className="text-[11px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                              {t("inventory.issues.serial_input_mode")}
+                          <label className="block text-[11px] font-medium text-gray-600 dark:text-gray-300 mb-1">
+                            {t("inventory.common.quantity")}
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            step={1}
+                            inputMode="numeric"
+                            value={lineQuantities[product.id] || ""}
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              setLineQuantities((current) => ({
+                                ...current,
+                                [product.id]: value,
+                              }));
+                              setFieldErrors((current) => ({ ...current, [errorKey]: "" }));
+                            }}
+                            disabled={saving}
+                            placeholder={t("inventory.common.quantity")}
+                            className="w-full h-11 min-h-[44px] rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-sm outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
+                          />
+                          {fieldErrors[errorKey] ? (
+                            <p className="mt-1 text-xs text-red-600 dark:text-red-400">
+                              {fieldErrors[errorKey]}
                             </p>
-                            <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-gray-100 dark:bg-slate-800">
-                              <button
-                                type="button"
-                                onClick={() => setLineMode(product.id, SERIAL_MODE_RANGE)}
-                                disabled={saving}
-                                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md cursor-pointer disabled:cursor-not-allowed ${
-                                  mode === SERIAL_MODE_RANGE
-                                    ? "bg-white dark:bg-slate-900 text-gray-900 dark:text-gray-100 shadow-sm"
-                                    : "text-gray-500 dark:text-gray-400"
-                                }`}
-                              >
-                                {t("inventory.issues.mode_range")}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setLineMode(product.id, SERIAL_MODE_LIST)}
-                                disabled={saving}
-                                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md cursor-pointer disabled:cursor-not-allowed ${
-                                  mode === SERIAL_MODE_LIST
-                                    ? "bg-white dark:bg-slate-900 text-gray-900 dark:text-gray-100 shadow-sm"
-                                    : "text-gray-500 dark:text-gray-400"
-                                }`}
-                              >
-                                {t("inventory.issues.mode_single")}
-                              </button>
-                            </div>
-                          </div>
-
-                          {mode === SERIAL_MODE_RANGE ? (
-                            <SerialsInput
-                              value={rangeValues[product.id] || ""}
-                              onChange={(value) => {
-                                setRangeValues((current) => ({
-                                  ...current,
-                                  [product.id]: value,
-                                }));
-                                setFieldErrors((current) => ({ ...current, [errorKey]: "" }));
-                                setSerialValidation((current) => ({
-                                  ...current,
-                                  [product.id]: { loading: false, results: [], error: null },
-                                }));
-                              }}
-                              error={fieldErrors[errorKey] || null}
-                              disabled={saving}
-                              expandRanges
-                            />
-                          ) : (
-                            <SerialsInput
-                              value={listValues[product.id] || ""}
-                              onChange={(value) => {
-                                setListValues((current) => ({
-                                  ...current,
-                                  [product.id]: value,
-                                }));
-                                setFieldErrors((current) => ({ ...current, [errorKey]: "" }));
-                                setSerialValidation((current) => ({
-                                  ...current,
-                                  [product.id]: { loading: false, results: [], error: null },
-                                }));
-                              }}
-                              error={fieldErrors[errorKey] || null}
-                              disabled={saving}
-                            />
-                          )}
-
-                          {(() => {
-                            const validation = serialValidation[product.id];
-                            if (!validation) return null;
-                            if (validation.loading) {
-                              return (
-                                <p className="mt-2 flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400">
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  {t("inventory.issues.serial_validation_loading")}
-                                </p>
-                              );
-                            }
-                            if (validation.error) {
-                              return (
-                                <p className="mt-2 flex items-center gap-1.5 text-[11px] text-red-600 dark:text-red-400">
-                                  <AlertCircle className="w-3.5 h-3.5" />
-                                  {validation.error}
-                                </p>
-                              );
-                            }
-                            if (validation.results.length === 0) return null;
-                            const invalid = validation.results.filter((row) => !row.valid);
-                            return (
-                              <div className="mt-2 space-y-1.5">
-                                <p
-                                  className={`text-[11px] font-semibold ${
-                                    invalid.length === 0
-                                      ? "text-emerald-600 dark:text-emerald-400"
-                                      : "text-red-600 dark:text-red-400"
-                                  }`}
-                                >
-                                  {invalid.length === 0
-                                    ? t("inventory.issues.serials_all_matched")
-                                    : t("inventory.issues.serials_mismatch_count", {
-                                        count: invalid.length,
-                                      })}
-                                </p>
-                                <div className="max-h-36 overflow-y-auto rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 divide-y divide-gray-100 dark:divide-slate-800">
-                                  {validation.results.map((row) => (
-                                    <div
-                                      key={`${product.id}-${row.serial_number}-${row.status}`}
-                                      className="flex items-start gap-2 px-2.5 py-2 text-[11px]"
-                                    >
-                                      {row.valid ? (
-                                        <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 text-emerald-500 shrink-0" />
-                                      ) : (
-                                        <XCircle className="w-3.5 h-3.5 mt-0.5 text-red-500 shrink-0" />
-                                      )}
-                                      <div className="min-w-0 flex-1">
-                                        <p className="font-mono text-gray-800 dark:text-gray-200 break-all">
-                                          {row.serial_number}
-                                        </p>
-                                        <p
-                                          className={
-                                            row.valid
-                                              ? "text-emerald-600 dark:text-emerald-400"
-                                              : "text-red-600 dark:text-red-400"
-                                          }
-                                        >
-                                          {row.valid
-                                            ? t("inventory.issues.serial_match_ok")
-                                            : row.status === "not_found"
-                                              ? t("inventory.issues.serial_not_found")
-                                              : row.status === "duplicate"
-                                                ? t("inventory.issues.serial_duplicate")
-                                                : row.status === "invalid_format"
-                                                  ? t("inventory.issues.serial_invalid_format")
-                                                  : t("inventory.issues.serial_not_available", {
-                                                      status: row.status,
-                                                    })}
-                                        </p>
-                                      </div>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            );
-                          })()}
+                          ) : null}
                         </div>
                       );
                     })}
@@ -1422,7 +1060,7 @@ export default function StockIssuePage() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mt-4 sm:mt-5">
               <p className="text-[11px] text-gray-500 dark:text-gray-400">
                 {selectedProducts.length} {t("inventory.issues.products_unit")} •{" "}
-                {t("inventory.common.serials")}: {totalSerials}
+                {t("inventory.common.quantity")}: {totalQuantity}
               </p>
               <div className="grid grid-cols-2 sm:flex gap-2 w-full sm:w-auto">
                 <button
@@ -1505,13 +1143,6 @@ export default function StockIssuePage() {
                     ))}
                   </div>
                 </div>
-
-                {!detailLoading && detail ? (
-                  <IssueSerialDetails
-                    lines={detail.lines ?? []}
-                    serials={detail.serials ?? []}
-                  />
-                ) : null}
 
                 {detail.notes ? (
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-3">{detail.notes}</p>

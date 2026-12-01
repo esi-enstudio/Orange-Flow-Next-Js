@@ -27,7 +27,7 @@ from app.models.finance import (
     TopupEntry,
 )
 from app.models.itopup_balance import ITopUpBalance, ITopUpTransfer
-from app.models.stock import SerialUnit
+from app.models.stock import StockBalance
 from app.services.inventory_service import resolve_business_date
 from app.services.itopup_service import apply_itopup_change
 from app.utils.timezone import now_naive
@@ -487,24 +487,31 @@ async def cashbook(db: AsyncSession, *, house_id: int, business_date: date) -> d
 # daily closing
 # --------------------------------------------------------------------------- #
 async def _snapshots(db: AsyncSession, house_id: int) -> Tuple[dict, list, list]:
-    serial_rows = (
+    balance_rows = (
         await db.execute(
-            select(SerialUnit.status, func.count(SerialUnit.id))
-            .where(SerialUnit.house_id == house_id)
-            .group_by(SerialUnit.status)
+            select(StockBalance.location_key, func.sum(StockBalance.quantity))
+            .where(StockBalance.house_id == house_id)
+            .group_by(StockBalance.location_key)
         )
     ).all()
-    stock = {status: count for status, count in serial_rows}
+    stock = {"available": 0, "assigned": 0, "quarantine": 0}
+    for location_key, quantity in balance_rows:
+        quantity = int(quantity or 0)
+        if location_key == "house":
+            stock["available"] += quantity
+        elif location_key == "quarantine":
+            stock["quarantine"] += quantity
+        elif str(location_key).startswith("employee:"):
+            stock["assigned"] += quantity
 
     employee_rows = (
         await db.execute(
-            select(SerialUnit.current_employee_id, func.count(SerialUnit.id))
+            select(StockBalance.employee_id, func.sum(StockBalance.quantity))
             .where(
-                SerialUnit.house_id == house_id,
-                SerialUnit.current_employee_id.isnot(None),
-                SerialUnit.status == "assigned",
+                StockBalance.house_id == house_id,
+                StockBalance.employee_id.is_not(None),
             )
-            .group_by(SerialUnit.current_employee_id)
+            .group_by(StockBalance.employee_id)
         )
     ).all()
     employee_ids = [row[0] for row in employee_rows]
@@ -517,7 +524,11 @@ async def _snapshots(db: AsyncSession, house_id: int) -> Tuple[dict, list, list]
             ).scalars().all()
         }
     employee_snapshot = [
-        {"employee_id": emp_id, "employee_name": employees.get(emp_id), "assigned": count}
+        {
+            "employee_id": emp_id,
+            "employee_name": employees.get(emp_id),
+            "assigned": int(count or 0),
+        }
         for emp_id, count in employee_rows
     ]
 

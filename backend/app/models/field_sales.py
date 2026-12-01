@@ -1,8 +1,8 @@
-"""Field sales (P2): serial-wise employee sales with cashier approval.
+"""Field sales (P2): quantity-wise employee sales with cashier approval.
 
 A sale is created as ``draft`` and never affects stock until a cashier
-``approve``s it. Only approval flips the serials to ``sold`` and appends the
-inventory ledger, so a rejected or pending submission can never leak stock.
+``approve``s it. Only approval moves the employee's stock balances and appends
+the inventory ledger, so a rejected or pending submission can never leak stock.
 """
 
 from sqlalchemy import (
@@ -67,9 +67,6 @@ class Sale(Base):
     employee = relationship("Employee")
     retailer = relationship("Retailer")
     lines = relationship("SaleLine", back_populates="sale", cascade="all, delete-orphan")
-    serial_lines = relationship(
-        "SaleSerialLine", back_populates="sale", cascade="all, delete-orphan"
-    )
 
 
 class SaleLine(Base):
@@ -88,29 +85,3 @@ class SaleLine(Base):
 
     sale = relationship("Sale", back_populates="lines")
     product = relationship("Product", lazy="joined")
-    serial_lines = relationship("SaleSerialLine", back_populates="line")
-
-
-class SaleSerialLine(Base):
-    """Serial-level link between a sale and the unit that was sold."""
-
-    __tablename__ = "sale_serial_lines"
-    __table_args__ = (
-        Index("ix_sale_serial_lines_sale", "sale_id", "serial_unit_id"),
-    )
-
-    id = Column(Integer, primary_key=True)
-    sale_id = Column(
-        Integer, ForeignKey("sales.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    sale_line_id = Column(Integer, ForeignKey("sale_lines.id"), nullable=True, index=True)
-    serial_unit_id = Column(Integer, ForeignKey("serial_units.id"), nullable=False, index=True)
-    serial_number = Column(String(100), nullable=False)
-    product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
-    status_before = Column(String(20), nullable=True)
-    status_after = Column(String(20), nullable=True)
-    created_at = Column(DateTime, default=now_naive)
-
-    sale = relationship("Sale", back_populates="serial_lines")
-    line = relationship("SaleLine", back_populates="serial_lines")
-    serial_unit = relationship("SerialUnit")

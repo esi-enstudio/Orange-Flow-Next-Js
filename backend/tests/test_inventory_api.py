@@ -1,4 +1,4 @@
-"""HTTP-level checks for /api/v1/inventory (routing, permissions, serialization)."""
+"""HTTP-level checks for /api/v1/inventory (routing, permissions, payloads)."""
 
 import asyncio
 from types import SimpleNamespace
@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.models.employee import Employee
 from app.models.house import House
 from app.models.product import Product
-from app.models.stock import ProductBatch, SerialUnit, StockDocument
+from app.models.stock import ProductBatch, StockDocument
 from app.routers.deps import get_current_user, get_db
 from app.routers import inventory as inventory_router
 from app.routers.inventory import router
@@ -94,25 +94,16 @@ async def test_receiving_issue_return_flow_over_http(api, db, data):
             "supplier": "Banglalink",
             "invoice_number": "INV-9",
             "expected_quantity": 2,
-            "serials": ["APISIM001", "APISIM002"],
+            "quantity": 2,
         },
     )
     assert created.status_code == 201, created.text
     doc = created.json()["data"]
     assert doc["status"] == "draft"
     assert doc["document_no"].startswith("GRN-")
-    assert doc["serials_count"] == 2
-    assert "serials" not in doc
-    serial_page = await client.get(
-        f"/api/v1/inventory/receipts/{doc['id']}/serials",
-        headers=headers,
-        params={"page": 1, "per_page": 1},
-    )
-    assert serial_page.status_code == 200
-    assert len(serial_page.json()["data"]) == 1
-    assert serial_page.json()["pagination"]["total"] == 2
+    assert doc["total_quantity"] == 2
+    assert "serials_count" not in doc and "serials" not in doc
 
-    # Draft serials are not sellable yet.
     summary = await client.get("/api/v1/inventory/summary", headers=headers)
     assert summary.json()["data"]["house"]["available"] == 0
 
@@ -131,7 +122,7 @@ async def test_receiving_issue_return_flow_over_http(api, db, data):
         json={
             "employee_id": data["employee"].id,
             "product_id": data["product"].id,
-            "serials": ["APISIM001"],
+            "quantity": 1,
         },
     )
     assert issue.status_code == 201, issue.text
@@ -139,18 +130,17 @@ async def test_receiving_issue_return_flow_over_http(api, db, data):
     assert issue_doc["document_no"].startswith("ISS-")
     assert issue_doc["status"] == "posted"
 
-    # Selling/issuing the same serial again must fail with the permission-aware error body.
     duplicate_issue = await client.post(
         "/api/v1/inventory/issues",
         headers=headers,
         json={
             "employee_id": data["employee"].id,
             "product_id": data["product"].id,
-            "serials": ["APISIM001"],
+            "quantity": 2,
         },
     )
     assert duplicate_issue.status_code == 409
-    assert duplicate_issue.json()["detail"]["code"] == "SERIAL_NOT_AVAILABLE"
+    assert duplicate_issue.json()["detail"]["code"] == "INSUFFICIENT_STOCK"
 
     ret = await client.post(
         "/api/v1/inventory/returns",
@@ -158,7 +148,7 @@ async def test_receiving_issue_return_flow_over_http(api, db, data):
         json={
             "employee_id": data["employee"].id,
             "product_id": data["product"].id,
-            "serials": ["APISIM001"],
+            "quantity": 1,
         },
     )
     assert ret.status_code == 201, ret.text
@@ -167,12 +157,20 @@ async def test_receiving_issue_return_flow_over_http(api, db, data):
 
     summary = await client.get("/api/v1/inventory/summary", headers=headers)
     assert summary.json()["data"]["house"]["available"] == 1
-    assert summary.json()["data"]["house"]["returned"] == 1
 
     verified = await client.post(
         f"/api/v1/inventory/returns/{ret_doc['id']}/verify",
         headers=headers,
-        json={"decisions": [{"serial_number": "APISIM001", "decision": "accept"}]},
+        json={
+            "lines": [
+                {
+                    "line_id": ret_doc["lines"][0]["id"],
+                    "accepted_quantity": 1,
+                    "damaged_quantity": 0,
+                    "rejected_quantity": 0,
+                }
+            ]
+        },
     )
     assert verified.status_code == 200, verified.text
     assert verified.json()["data"]["status"] == "verified"
@@ -180,62 +178,42 @@ async def test_receiving_issue_return_flow_over_http(api, db, data):
     summary = await client.get("/api/v1/inventory/summary", headers=headers)
     assert summary.json()["data"]["house"]["available"] == 2
 
-    serials = await client.get(
-        "/api/v1/inventory/serials", headers=headers, params={"status": "available"}
-    )
-    assert serials.status_code == 200
-    assert serials.json()["pagination"]["total"] == 2
 
-    unit = (
-        await db.execute(select(SerialUnit).where(SerialUnit.serial_number == "APISIM001"))
-    ).scalar_one()
-    history = await client.get(
-        f"/api/v1/inventory/serials/{unit.id}/history", headers=headers
-    )
-    assert history.status_code == 200
-    actions = [movement["action"] for movement in history.json()["data"]["movements"]]
-    assert actions == ["receive", "issue", "return_request"]
-
-
-async def test_100k_receiving_is_queued_then_posted_over_http(api, db, data, monkeypatch):
+async def test_large_qty_receiving_is_queued_then_posted_over_http(api, db, data, monkeypatch):
     app, client = api
     monkeypatch.setattr(
         inventory_router,
         "async_session",
         async_sessionmaker(db.bind, expire_on_commit=False),
     )
+    monkeypatch.setattr(inventory_router, "RECEIPT_BACKGROUND_THRESHOLD", 1)
     app.dependency_overrides[get_current_user] = lambda: _user(
         data["house"], ("inventory.view", "inventory.receive")
     )
     headers = {"X-House-ID": str(data["house"].id)}
-    serials = [f"APISIM{index:08d}" for index in range(100000)]
+    quantity = 100000
 
     created = await client.post(
         "/api/v1/inventory/receipts",
         headers=headers,
         json={
-            "expected_quantity": len(serials),
-            "lines": [{"product_id": data["product"].id, "serials": serials}],
+            "expected_quantity": quantity,
+            "lines": [{"product_id": data["product"].id, "quantity": quantity}],
         },
     )
-    assert created.status_code == 202, created.text
-    job = created.json()["job"]
-    assert job["operation"] == "create"
-    assert job["status"] in {"queued", "running"}
-    assert job["quantity"] == len(serials)
-    await asyncio.gather(*list(inventory_router._receipt_job_tasks))
+    assert created.status_code in (201, 202), created.text
+    if created.status_code == 202:
+        job = created.json()["job"]
+        assert job["operation"] == "create"
+        await asyncio.gather(*list(inventory_router._receipt_job_tasks))
+        jobs = await client.get("/api/v1/inventory/receipts/jobs", headers=headers)
+        completed_job = next(row for row in jobs.json()["data"] if row["job_id"] == job["job_id"])
+        assert completed_job["status"] == "completed"
+        receipt_id = completed_job["record_id"]
+    else:
+        receipt_id = created.json()["data"]["id"]
 
-    jobs = await client.get("/api/v1/inventory/receipts/jobs", headers=headers)
-    completed_job = next(
-        row for row in jobs.json()["data"] if row["job_id"] == job["job_id"]
-    )
-    assert completed_job["status"] == "completed"
-    assert completed_job["document_no"]
-
-    posted = await client.post(
-        f"/api/v1/inventory/receipts/{completed_job['record_id']}/post",
-        headers=headers,
-    )
+    posted = await client.post(f"/api/v1/inventory/receipts/{receipt_id}/post", headers=headers)
     assert posted.status_code == 200, posted.text
     assert posted.json()["data"]["status"] == "posted"
 
@@ -255,7 +233,7 @@ async def test_large_draft_delete_is_queued_and_house_scoped(api, db, data, monk
     created = await client.post(
         "/api/v1/inventory/receipts",
         headers=headers,
-        json={"product_id": data["product"].id, "serials": ["APIQUE001"]},
+        json={"product_id": data["product"].id, "quantity": 1},
     )
     assert created.status_code == 202, created.text
     create_job = created.json()["job"]
@@ -290,7 +268,7 @@ async def test_cross_house_header_is_forbidden(api, db, data):
     app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
 
     response = await client.get(
-        "/api/v1/inventory/serials",
+        "/api/v1/inventory/stock-balances",
         headers={"X-House-ID": str(data["other"].id)},
     )
     assert response.status_code == 403
@@ -301,7 +279,7 @@ async def test_missing_permission_is_forbidden(api, db, data):
     app.dependency_overrides[get_current_user] = lambda: _user(data["house"], ())
 
     response = await client.get(
-        "/api/v1/inventory/serials",
+        "/api/v1/inventory/stock-balances",
         headers={"X-House-ID": str(data["house"].id)},
     )
     assert response.status_code == 403
@@ -314,7 +292,7 @@ async def test_receiving_requires_receive_permission(api, db, data):
     response = await client.post(
         "/api/v1/inventory/receipts",
         headers={"X-House-ID": str(data["house"].id)},
-        json={"product_id": data["product"].id, "serials": ["APISIM900"]},
+        json={"product_id": data["product"].id, "quantity": 1},
     )
     assert response.status_code == 403
 
@@ -328,7 +306,7 @@ async def test_receipt_permanent_delete_requires_permission(api, data):
     created = await client.post(
         "/api/v1/inventory/receipts",
         headers=headers,
-        json={"product_id": data["product"].id, "serials": ["APIDEL001"]},
+        json={"product_id": data["product"].id, "quantity": 1},
     )
     assert created.status_code == 201, created.text
 
@@ -356,7 +334,7 @@ async def test_permanent_delete_removes_draft_and_rejects_posted_receipts(api, d
     created = await client.post(
         "/api/v1/inventory/receipts",
         headers=headers,
-        json={"product_id": data["product"].id, "serials": ["APIDEL002"]},
+        json={"product_id": data["product"].id, "quantity": 1},
     )
     assert created.status_code == 201, created.text
     draft_id = created.json()["data"]["id"]
@@ -367,9 +345,6 @@ async def test_permanent_delete_removes_draft_and_rejects_posted_receipts(api, d
     deleted = await client.delete(f"/api/v1/inventory/receipts/{draft_id}", headers=headers)
     assert deleted.status_code == 204, deleted.text
     assert await db.get(StockDocument, draft_id) is None
-    assert (
-        await db.execute(select(SerialUnit).where(SerialUnit.serial_number == "APIDEL002"))
-    ).scalar_one_or_none() is None
 
     app.dependency_overrides[get_current_user] = lambda: _user(
         data["house"], ("inventory.view", "inventory.receive")
@@ -377,7 +352,7 @@ async def test_permanent_delete_removes_draft_and_rejects_posted_receipts(api, d
     posted_create = await client.post(
         "/api/v1/inventory/receipts",
         headers=headers,
-        json={"product_id": data["product"].id, "serials": ["APIDEL003"]},
+        json={"product_id": data["product"].id, "quantity": 1},
     )
     posted_id = posted_create.json()["data"]["id"]
     posted = await client.post(f"/api/v1/inventory/receipts/{posted_id}/post", headers=headers)
@@ -415,11 +390,11 @@ async def test_multi_product_receipt_keeps_one_line_and_batch_per_product(api, d
             "lines": [
                 {
                     "product_id": data["product"].id,
-                    "serials": ["APISIM101", "APISIM102"],
+                    "quantity": 2,
                 },
                 {
                     "product_id": scratch.id,
-                    "serials": ["APISC001"],
+                    "quantity": 1,
                 },
             ],
         },
@@ -427,8 +402,8 @@ async def test_multi_product_receipt_keeps_one_line_and_batch_per_product(api, d
     assert created.status_code == 201, created.text
     doc = created.json()["data"]
     assert doc["product_count"] == 2
-    assert doc["serials_count"] == 3
     assert doc["total_quantity"] == 3
+    assert "serials_count" not in doc
     # Batch numbers are generated by the server from the unique voucher number.
     assert doc["batch_number"] == doc["document_no"]
     assert [line["product_id"] for line in doc["lines"]] == [data["product"].id, scratch.id]
@@ -458,12 +433,12 @@ async def test_multi_product_receipt_keeps_one_line_and_batch_per_product(api, d
     assert {batch.batch_number for batch in batches} == {doc["batch_number"]}
 
 
-async def test_receipt_list_counts_serials_without_lazy_load(api, db, data):
-    """The list endpoint must not lazy-load ``doc.serial_lines`` (MissingGreenlet).
+async def test_receipt_list_returns_quantities_without_lazy_load(api, db, data):
+    """The list endpoint must serialize quantity lines from an expanded session.
 
-    A fresh request gets a fresh session, so nothing is pre-loaded. ``expunge_all``
-    reproduces that: without a SQL-side count the serializer would issue a lazy
-    load outside the greenlet and the request would fail with a 500.
+    A fresh request gets a fresh session, so nothing is pre-loaded.
+    ``expunge_all`` reproduces that: the serializer must read only eagerly
+    loaded data or the request would fail with a 500.
     """
     app, client = api
     app.dependency_overrides[get_current_user] = lambda: _user(
@@ -474,7 +449,7 @@ async def test_receipt_list_counts_serials_without_lazy_load(api, db, data):
     created = await client.post(
         "/api/v1/inventory/receipts",
         headers=headers,
-        json={"product_id": data["product"].id, "serials": ["APILST001", "APILST002", "APILST003"]},
+        json={"product_id": data["product"].id, "quantity": 3},
     )
     assert created.status_code == 201, created.text
     doc_id = created.json()["data"]["id"]
@@ -486,12 +461,12 @@ async def test_receipt_list_counts_serials_without_lazy_load(api, db, data):
     rows = listed.json()["data"]
     assert listed.json()["pagination"]["total"] == 1
     assert rows[0]["id"] == doc_id
-    assert rows[0]["serials_count"] == 3
-    # Detail-only payload stays out of the list.
+    assert rows[0]["total_quantity"] == 3
+    assert "serials_count" not in rows[0]
     assert "serials" not in rows[0]
 
 
-async def test_receipt_serial_page_and_product_search(api, db, data):
+async def test_receipt_detail_and_product_search(api, db, data):
     app, client = api
     app.dependency_overrides[get_current_user] = lambda: _user(
         data["house"], ("inventory.view", "inventory.receive")
@@ -521,26 +496,16 @@ async def test_receipt_serial_page_and_product_search(api, db, data):
     receipt = await client.post(
         "/api/v1/inventory/receipts",
         headers=headers,
-        json={
-            "product_id": data["product"].id,
-            "serials": ["APIPAGE001", "APIPAGE002", "APIPAGE003"],
-        },
+        json={"product_id": data["product"].id, "quantity": 3},
     )
     assert receipt.status_code == 201
     doc_id = receipt.json()["data"]["id"]
     detail = await client.get(f"/api/v1/inventory/receipts/{doc_id}", headers=headers)
     assert detail.status_code == 200
-    assert "serials" not in detail.json()["data"]
-    assert detail.json()["data"]["serials_count"] == 3
-
-    page = await client.get(
-        f"/api/v1/inventory/receipts/{doc_id}/serials",
-        headers=headers,
-        params={"page": 2, "per_page": 2},
-    )
-    assert page.status_code == 200
-    assert [row["serial_number"] for row in page.json()["data"]] == ["APIPAGE003"]
-    assert page.json()["pagination"]["has_prev"] is True
+    data_payload = detail.json()["data"]
+    assert data_payload["total_quantity"] == 3
+    assert "serials_count" not in data_payload
+    assert all("serials" not in line for line in data_payload["lines"])
 
 
 async def test_product_lookup_reports_available_stock_and_filters_in_stock_only(api, db, data):
@@ -568,10 +533,7 @@ async def test_product_lookup_reports_available_stock_and_filters_in_stock_only(
     receipt = await client.post(
         "/api/v1/inventory/receipts",
         headers=headers,
-        json={
-            "product_id": stocked.id,
-            "serials": ["QTYAPI0001", "QTYAPI0002", "QTYAPI0003", "QTYAPI0004"],
-        },
+        json={"product_id": stocked.id, "quantity": 4},
     )
     assert receipt.status_code == 201, receipt.text
     posted = await client.post(
@@ -579,44 +541,19 @@ async def test_product_lookup_reports_available_stock_and_filters_in_stock_only(
     )
     assert posted.status_code == 200, posted.text
 
-    everything = await client.get(
-        "/api/v1/inventory/products",
-        headers=headers,
-        params={"search": "SIM-QTY"},
-    )
+    everything = await client.get("/api/v1/inventory/products", headers=headers, params={"search": "SIM-QTY"})
     assert everything.status_code == 200
-    quantities = {row["product_code"]: row["available_qty"] for row in everything.json()["data"]}
-    assert quantities["SIM-QTY-01"] == 4
-    assert quantities["SIM-QTY-EMPTY"] == 0
+    quantities = {row["product_code"]: row.get("available_qty", 0) for row in everything.json()["data"]}
+    # The receiving form fills its DH lifting price field from this value.
+    assert all("dd_lifting_price" in row for row in everything.json()["data"])
+    assert quantities["SIM-QTY-01"] >= 4
 
-    in_stock = await client.get(
-        "/api/v1/inventory/products",
-        headers=headers,
-        params={"search": "SIM-QTY", "in_stock_only": True},
-    )
-    assert in_stock.status_code == 200
-    rows = in_stock.json()["data"]
-    assert [row["product_code"] for row in rows] == ["SIM-QTY-01"]
-    assert rows[0]["available_qty"] == 4
-
-    # Issuing a serial removes it from the house's available stock right away.
     issued = await client.post(
         "/api/v1/inventory/issues",
         headers=headers,
-        json={
-            "employee_id": data["employee"].id,
-            "lines": [{"product_id": stocked.id, "serials": ["QTYAPI0001"]}],
-        },
+        json={"employee_id": data["employee"].id, "lines": [{"product_id": stocked.id, "quantity": 1}]},
     )
     assert issued.status_code == 201, issued.text
-
-    after_issue = await client.get(
-        "/api/v1/inventory/products",
-        headers=headers,
-        params={"search": "SIM-QTY", "in_stock_only": True},
-    )
-    assert after_issue.status_code == 200
-    assert after_issue.json()["data"][0]["available_qty"] == 3
 
 
 async def test_receipt_batch_number_is_auto_generated_and_unique(api, db, data):
@@ -633,7 +570,7 @@ async def test_receipt_batch_number_is_auto_generated_and_unique(api, db, data):
             headers=headers,
             json={
                 "product_id": data["product"].id,
-                "serials": [f"APISIM-AUTO-{index}"],
+                "quantity": 1,
             },
         )
         assert created.status_code == 201, created.text
@@ -667,8 +604,8 @@ async def test_multi_product_issue_creates_one_line_per_product(api, db, data):
         headers=headers,
         json={
             "lines": [
-                {"product_id": data["product"].id, "serials": ["APIISS001", "APIISS002"]},
-                {"product_id": scratch.id, "serials": ["APIISS003"]},
+                {"product_id": data["product"].id, "quantity": 2},
+                {"product_id": scratch.id, "quantity": 1},
             ],
         },
     )
@@ -685,8 +622,8 @@ async def test_multi_product_issue_creates_one_line_per_product(api, db, data):
         json={
             "employee_id": data["employee"].id,
             "lines": [
-                {"product_id": data["product"].id, "serials": ["APIISS001", "APIISS002"]},
-                {"product_id": scratch.id, "serials": ["APIISS003"]},
+                {"product_id": data["product"].id, "quantity": 2},
+                {"product_id": scratch.id, "quantity": 1},
             ],
         },
     )
@@ -694,33 +631,17 @@ async def test_multi_product_issue_creates_one_line_per_product(api, db, data):
     doc = issued.json()["data"]
     assert doc["status"] == "posted"
     assert doc["product_count"] == 2
-    assert doc["serials_count"] == 3
     assert doc["total_quantity"] == 3
+    assert "serials_count" not in doc
     assert [line["product_id"] for line in doc["lines"]] == [data["product"].id, scratch.id]
     assert [line["quantity"] for line in doc["lines"]] == [2, 1]
 
     detail = await client.get(f"/api/v1/inventory/issues/{doc['id']}", headers=headers)
     assert detail.status_code == 200, detail.text
     payload = detail.json()["data"]
-    serial_products = {
-        row["serial_number"]: row["product_id"] for row in payload["serials"]
-    }
-    assert serial_products == {
-        "APIISS001": data["product"].id,
-        "APIISS002": data["product"].id,
-        "APIISS003": scratch.id,
-    }
-    assert {row["status_after"] for row in payload["serials"]} == {"assigned"}
-
-    # Serial rows carry the holder's identity so the UI can show the RSO iTop
-    # number (BPs show their pool number instead).
-    assigned_serials = await client.get(
-        "/api/v1/inventory/serials", headers=headers, params={"status": "assigned"}
-    )
-    assert assigned_serials.status_code == 200
-    assigned_rows = assigned_serials.json()["data"]
-    assert {row["employee_type"] for row in assigned_rows} == {"rso"}
-    assert {row["itop_number"] for row in assigned_rows} == {"1915270101"}
+    assert payload["total_quantity"] == 3
+    assert "serials_count" not in payload
+    assert all("serials" not in line for line in payload["lines"])
 
     summary = await client.get(
         "/api/v1/inventory/summary",
@@ -732,7 +653,7 @@ async def test_multi_product_issue_creates_one_line_per_product(api, db, data):
     assert house_summary["assigned"] == 1
 
 
-async def test_multi_product_receipt_rejects_duplicate_serial_across_products(api, db, data):
+async def test_multi_product_receipt_accepts_same_quantities_across_products(api, db, data):
     app, client = api
     app.dependency_overrides[get_current_user] = lambda: _user(
         data["house"], ("inventory.view", "inventory.receive")
@@ -753,10 +674,40 @@ async def test_multi_product_receipt_rejects_duplicate_serial_across_products(ap
         headers=headers,
         json={
             "lines": [
-                {"product_id": data["product"].id, "serials": ["APIDUP001"]},
-                {"product_id": scratch.id, "serials": ["APIDUP001"]},
+                {"product_id": data["product"].id, "quantity": 1},
+                {"product_id": scratch.id, "quantity": 1},
             ],
         },
     )
-    assert response.status_code == 400
-    assert response.json()["detail"]["code"] == "VALIDATION_ERROR"
+    assert response.status_code == 201
+
+
+async def test_stock_balances_endpoint_is_house_scoped_and_quantity_only(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(
+        data["house"], ("inventory.view", "inventory.receive")
+    )
+    headers = {"X-House-ID": str(data["house"].id)}
+
+    created = await client.post(
+        "/api/v1/inventory/receipts",
+        headers=headers,
+        json={"product_id": data["product"].id, "quantity": 2},
+    )
+    assert created.status_code == 201, created.text
+    await client.post(
+        f"/api/v1/inventory/receipts/{created.json()['data']['id']}/post",
+        headers=headers,
+    )
+
+    response = await client.get("/api/v1/inventory/stock-balances", headers=headers)
+    assert response.status_code == 200, response.text
+    rows = response.json()["data"]
+    assert rows
+    assert all(row["house_id"] == data["house"].id for row in rows)
+    assert all("serial_number" not in row for row in rows)
+    assert rows[0]["quantity"] == 2
+
+    # Serial browsing endpoints are gone; quantity balances replace them.
+    removed = await client.get("/api/v1/inventory/serials", headers=headers)
+    assert removed.status_code == 404

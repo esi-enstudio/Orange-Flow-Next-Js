@@ -1,7 +1,8 @@
 """Field sales API (P2).
 
-Sale entry is serial-validated; approval is a separate permission so a
-field user can submit but never approve their own sale.
+Sale entry is quantity-validated against the employee's stock; approval is a
+separate permission so a field user can submit but never approve their own
+sale.
 """
 
 from datetime import date
@@ -53,14 +54,6 @@ def _pagination(page: int, per_page: int, total: int) -> dict:
 
 
 def _sale_out(sale: Sale) -> dict:
-    serials_by_line: dict = {}
-    for serial_line in sale.serial_lines:
-        serials_by_line.setdefault(serial_line.sale_line_id, []).append(
-            {
-                "serial_number": serial_line.serial_number,
-                "status_after": serial_line.status_after,
-            }
-        )
     employee = sale.employee
     retailer = sale.retailer
     return {
@@ -94,7 +87,6 @@ def _sale_out(sale: Sale) -> dict:
                 "quantity": line.quantity,
                 "unit_price": float(line.unit_price or 0),
                 "total_amount": float(line.total_amount or 0),
-                "serials": serials_by_line.get(line.id, []),
             }
             for line in sale.lines
         ],

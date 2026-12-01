@@ -2,28 +2,16 @@ from datetime import date
 from decimal import Decimal
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 PaymentStatus = Literal["cash", "due", "partial", "other"]
 
 
-def _clean_serials(value: List[str]) -> List[str]:
-    cleaned = [item.strip() for item in value if item and item.strip()]
-    if not cleaned:
-        raise ValueError("At least one serial is required")
-    return cleaned
-
-
 class SaleItem(BaseModel):
     product_id: int
-    serials: List[str] = Field(..., min_length=1, max_length=5000)
+    quantity: int = Field(..., gt=0)
     unit_price: Decimal = Field(default=Decimal("0"), ge=0)
     notes: Optional[str] = Field(None, max_length=500)
-
-    @field_validator("serials")
-    @classmethod
-    def _serials_not_blank(cls, value: List[str]) -> List[str]:
-        return _clean_serials(value)
 
 
 class SaleCreate(BaseModel):

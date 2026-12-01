@@ -1,4 +1,4 @@
-"""HTTP checks for /api/v1/sales (permissions, workflow, serialization)."""
+"""HTTP checks for /api/v1/sales (permissions, workflow, quantity payloads)."""
 
 from types import SimpleNamespace
 
@@ -11,7 +11,7 @@ from app.models.employee import Employee
 from app.models.house import House
 from app.models.product import Product
 from app.models.retailer import Retailer
-from app.models.stock import SerialUnit
+from app.models.stock import StockBalance
 from app.routers.deps import get_current_user, get_db
 from app.routers.field_sales import router
 from app.routers.inventory import router as inventory_router
@@ -85,7 +85,7 @@ async def data(db):
         db,
         house_id=house.id,
         user_id=1,
-        data=ReceiptCreate(product_id=product.id, serials=["FSSIM001", "FSSIM002"]),
+        data=ReceiptCreate(product_id=product.id, quantity=2),
     )
     await db.commit()
     await inv.post_receipt(db, house_id=house.id, doc_id=receipt.id, user_id=1)
@@ -95,7 +95,7 @@ async def data(db):
         house_id=house.id,
         user_id=1,
         data=IssueCreate(
-            employee_id=employee.id, product_id=product.id, serials=["FSSIM001", "FSSIM002"]
+            employee_id=employee.id, product_id=product.id, quantity=2
         ),
     )
     await db.commit()
@@ -109,7 +109,7 @@ async def data(db):
     }
 
 
-def _payload(data, serials=("FSSIM001",), submit=True):
+def _payload(data, quantity=1, submit=True):
     return {
         "employee_id": data["employee"].id,
         "retailer_id": data["retailer"].id,
@@ -118,11 +118,25 @@ def _payload(data, serials=("FSSIM001",), submit=True):
         "items": [
             {
                 "product_id": data["product"].id,
-                "serials": list(serials),
+                "quantity": quantity,
                 "unit_price": 55,
             }
         ],
     }
+
+
+async def _employee_quantity(db, data):
+    return int(
+        (
+            await db.execute(
+                select(func.coalesce(func.sum(StockBalance.quantity), 0)).where(
+                    StockBalance.house_id == data["house"].id,
+                    StockBalance.employee_id == data["employee"].id,
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
 
 
 async def test_sale_create_submit_approve_over_http(api, db, data):
@@ -137,7 +151,9 @@ async def test_sale_create_submit_approve_over_http(api, db, data):
     assert sale["sale_no"].startswith("SAL-")
     assert sale["total_quantity"] == 1
     assert sale["total_amount"] == 55.0
-    assert sale["lines"][0]["serials"][0]["serial_number"] == "FSSIM001"
+    assert sale["lines"][0]["quantity"] == 1
+    assert "serials" not in sale["lines"][0]
+    assert await _employee_quantity(db, data) == 2
 
     listed = await client.get("/api/v1/sales", headers=headers, params={"status": "submitted"})
     assert listed.status_code == 200
@@ -148,18 +164,27 @@ async def test_sale_create_submit_approve_over_http(api, db, data):
     )
     assert approved.status_code == 200, approved.text
     assert approved.json()["data"]["status"] == "approved"
-
-    sold = (
-        await db.execute(
-            select(func.count(SerialUnit.id)).where(SerialUnit.status == "sold")
-        )
-    ).scalar()
-    assert sold == 1
+    assert await _employee_quantity(db, data) == 1
 
     dashboard = await client.get("/api/v1/sales/dashboard", headers=headers)
     assert dashboard.status_code == 200
     assert dashboard.json()["data"]["scope"] == "house"
     assert dashboard.json()["data"]["today"]["sold_units"] == 1
+
+
+async def test_sale_payload_rejects_serial_field(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    payload = _payload(data)
+    payload["items"][0]["serials"] = ["FSSIM001"]
+    payload["items"][0].pop("quantity")
+
+    response = await client.post(
+        "/api/v1/sales",
+        headers={"X-House-ID": str(data["house"].id)},
+        json=payload,
+    )
+    assert response.status_code == 422
 
 
 async def test_field_user_cannot_approve_own_sale(api, db, data):
@@ -182,7 +207,7 @@ async def test_field_user_cannot_approve_own_sale(api, db, data):
     other = await client.post(
         "/api/v1/sales",
         headers=headers,
-        json=_payload(data, serials=("FSSIM002",)),
+        json=_payload(data, quantity=1),
     )
     assert other.status_code == 201, other.text
 
@@ -229,16 +254,4 @@ async def test_reject_requires_reason(api, db, data):
     )
     assert rejected.status_code == 200
     assert rejected.json()["data"]["status"] == "rejected"
-
-    assigned = (
-        await db.execute(
-            select(func.count(SerialUnit.id)).where(SerialUnit.status == "assigned")
-        )
-    ).scalar()
-    sold = (
-        await db.execute(
-            select(func.count(SerialUnit.id)).where(SerialUnit.status == "sold")
-        )
-    ).scalar()
-    assert assigned == 2
-    assert sold == 0
+    assert await _employee_quantity(db, data) == 2

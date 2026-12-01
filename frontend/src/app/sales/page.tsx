@@ -24,7 +24,6 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
-import { SerialsInput, parseSerials } from "@/components/inventory/SerialsInput";
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
 
 const PER_PAGE = 20;
@@ -61,7 +60,6 @@ interface SaleLine {
   quantity: number;
   unit_price: number;
   total_amount: number;
-  serials: { serial_number: string; status_after?: string | null }[];
 }
 
 interface SaleRow {
@@ -128,7 +126,7 @@ export default function DailySalesPage() {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState({ ...emptyForm });
-  const [serials, setSerials] = useState("");
+  const [quantity, setQuantity] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -154,9 +152,9 @@ export default function DailySalesPage() {
   const canApprove = hasPermission("field_sales.approve");
   const canReject = hasPermission("field_sales.reject");
 
-  const parsed = useMemo(() => parseSerials(serials), [serials]);
+  const quantityValue = Number(quantity || 0);
   const unitPrice = Number(form.unit_price || 0);
-  const subtotal = unitPrice * parsed.valid.length;
+  const subtotal = unitPrice * (Number.isInteger(quantityValue) ? quantityValue : 0);
 
   const fetchSales = useCallback(async () => {
     if (!houseId) {
@@ -213,7 +211,7 @@ export default function DailySalesPage() {
 
   const resetForm = () => {
     setForm({ ...emptyForm });
-    setSerials("");
+    setQuantity("");
     setRetailerQuery("");
     setSelectedRetailer(null);
     setEditingId(null);
@@ -240,7 +238,7 @@ export default function DailySalesPage() {
       payment_status: sale.payment_status || "cash",
       notes: sale.notes || "",
     });
-    setSerials(line?.serials.map((line) => line.serial_number).join("\n") || "");
+    setQuantity(line ? String(line.quantity) : "");
     setSelectedRetailer(
       sale.retailer_id && sale.retailer_name
         ? {
@@ -262,9 +260,8 @@ export default function DailySalesPage() {
     const errors: Record<string, string> = {};
     if (!form.employee_id) errors.employee_id = t("field_sales.common.required_field");
     if (!form.product_id) errors.product_id = t("field_sales.common.required_field");
-    if (parsed.valid.length === 0) errors.serials = t("field_sales.common.required_field");
-    if (parsed.duplicates.length || parsed.invalid.length) {
-      errors.serials = `${t("inventory.common.duplicates")}: ${parsed.duplicates.length}, ${t("inventory.common.invalid")}: ${parsed.invalid.length}`;
+    if (!quantity.trim() || !Number.isInteger(quantityValue) || quantityValue <= 0) {
+      errors.quantity = t("inventory.common.invalid_quantity");
     }
     if (Object.keys(errors).length) {
       setFieldErrors(errors);
@@ -285,7 +282,7 @@ export default function DailySalesPage() {
         items: [
           {
             product_id: Number(form.product_id),
-            serials: parsed.valid,
+            quantity: quantityValue,
             unit_price: unitPrice,
           },
         ],
@@ -834,20 +831,24 @@ export default function DailySalesPage() {
                 />
               </Field>
 
-              <div className="md:col-span-2">
-                <SerialsInput
-                  value={serials}
-                  onChange={(value) => {
-                    setSerials(value);
-                    setFieldErrors((current) => ({ ...current, serials: "" }));
+              <Field label={t("field_sales.common.quantity")}>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  inputMode="numeric"
+                  value={quantity}
+                  onChange={(event) => {
+                    setQuantity(event.target.value);
+                    setFieldErrors((current) => ({ ...current, quantity: "" }));
                   }}
-                  error={fieldErrors.serials || null}
                   disabled={saving}
+                  className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
                 />
-                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
-                  {t("field_sales.common.serials_hint")}
-                </p>
-              </div>
+                {fieldErrors.quantity ? (
+                  <p className="text-xs text-red-600 dark:text-red-400 mt-1">{fieldErrors.quantity}</p>
+                ) : null}
+              </Field>
 
               <div className="md:col-span-2">
                 <Field label={t("field_sales.common.notes")}>
@@ -863,7 +864,7 @@ export default function DailySalesPage() {
 
             <div className="mt-3 rounded-xl bg-gray-50 dark:bg-slate-800/50 px-3 py-2 flex items-center justify-between text-sm">
               <span className="text-gray-500 dark:text-gray-400">
-                {t("field_sales.common.subtotal")} ({parsed.valid.length})
+                {t("field_sales.common.subtotal")} ({Number.isInteger(quantityValue) ? quantityValue : 0})
               </span>
               <span className="font-bold">{subtotal.toFixed(2)}</span>
             </div>
@@ -956,16 +957,7 @@ export default function DailySalesPage() {
                       {line.quantity} × {line.unit_price.toFixed(2)}
                     </span>
                   </div>
-                  <div className="mt-1.5 flex flex-wrap gap-1">
-                    {line.serials.map((serial) => (
-                      <span
-                        key={serial.serial_number}
-                        className="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-slate-800 font-mono text-[10px]"
-                      >
-                        {serial.serial_number}
-                      </span>
-                    ))}
-                  </div>
+
                 </div>
               ))}
             </div>

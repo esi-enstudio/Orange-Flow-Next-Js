@@ -53,16 +53,13 @@ from app.models.zoom_in import (
     ZoomInEventBTS, ZoomInEventRSO, ZoomInEventBP, ZoomInEventRetailer,
 )
 from app.models.sim_inventory import SimInventory
-from app.models.field_sales import Sale, SaleLine, SaleSerialLine
+from app.models.field_sales import Sale, SaleLine
 from app.models.stock import (
     InventoryLedger,
     ProductBatch,
-    SerialUnit,
     StockBalance,
     StockDocument,
     StockDocumentLine,
-    StockLocation,
-    StockSerialLine,
 )
 from app.models.finance import (
     CashAccount,

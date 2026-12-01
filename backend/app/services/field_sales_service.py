@@ -2,13 +2,13 @@
 
 Invariants:
 
-* a sale can only contain serials that are currently ``assigned`` to the same
+* a sale can only contain quantity that is currently assigned to the same
   employee (never house stock, never another employee's bag);
-* pending (submitted) sales reserve their serials, so two cashiers cannot sell
-  the same unit twice;
+* pending (submitted) sales reserve their quantity, so two cashiers cannot sell
+  the same units twice;
 * stock changes only on approval - a submitted or rejected sale leaves the
   employee's stock untouched;
-* approval flips every serial to ``sold`` and appends an inventory ledger row.
+* approval decrements the employee balance and appends inventory ledger rows.
 """
 
 from datetime import date
@@ -22,16 +22,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.employee import Employee
-from app.models.field_sales import Sale, SaleLine, SaleSerialLine
+from app.models.field_sales import Sale, SaleLine
 from app.models.product import Product
 from app.models.retailer import Retailer
-from app.models.stock import InventoryLedger, SerialUnit
+from app.models.stock import InventoryLedger, StockBalance
 from app.services.inventory_service import (
-    clean_serials,
+    adjust_stock_balance,
     get_active_employee,
-    get_location,
-    get_serial_product,
-    lock_serial_units,
+    get_active_product,
+    get_stock_balance,
     resolve_business_date,
 )
 from app.utils.timezone import now_naive
@@ -57,7 +56,6 @@ async def get_sale(db: AsyncSession, house_id: int, sale_id: int, *, for_update:
             selectinload(Sale.employee),
             selectinload(Sale.retailer),
             selectinload(Sale.lines).selectinload(SaleLine.product),
-            selectinload(Sale.serial_lines),
         )
         .where(
             Sale.id == sale_id,
@@ -84,7 +82,6 @@ async def _idempotent_sale(db: AsyncSession, house_id: int, key: Optional[str]) 
             selectinload(Sale.employee),
             selectinload(Sale.retailer),
             selectinload(Sale.lines).selectinload(SaleLine.product),
-            selectinload(Sale.serial_lines),
         )
         .where(Sale.house_id == house_id, Sale.idempotency_key == key)
     )
@@ -127,141 +124,91 @@ async def validate_sale_items(
     employee_id: int,
     items: Sequence,
     exclude_sale_id: Optional[int] = None,
-) -> Tuple[List[Tuple[int, List[str]]], dict]:
-    """Validate serial ownership and availability, returning units by serial."""
-    normalized: List[Tuple[int, List[str]]] = []
-    all_serials: List[str] = []
-    seen: set = set()
-    duplicates: List[str] = []
+) -> dict:
+    """Validate requested quantities against the employee's free balance.
 
+    Free balance is the employee's current stock minus the quantity already
+    reserved by submitted sales for the same employee/product.
+    """
+    requested: dict[int, int] = {}
     for item in items:
-        serials = clean_serials(item.serials)
-        for serial in serials:
-            if serial in seen:
-                duplicates.append(serial)
-            seen.add(serial)
-            all_serials.append(serial)
-        normalized.append((item.product_id, serials))
-
-    if duplicates:
-        _error(
-            400,
-            "VALIDATION_ERROR",
-            "Duplicate serial numbers in this sale",
-            {"serials": "Duplicate in sale: " + ", ".join(sorted(set(duplicates))[:10])},
-        )
-
-    units = list(
-        (
-            await db.execute(
-                lock_serial_units(
-                    select(SerialUnit).where(
-                        SerialUnit.house_id == house_id,
-                        SerialUnit.serial_number.in_(all_serials),
-                    )
-                )
+        quantity = int(getattr(item, "quantity", 0) or 0)
+        if quantity <= 0:
+            _error(
+                400,
+                "VALIDATION_ERROR",
+                "Quantity must be greater than zero",
+                {"quantity": "Quantity must be greater than zero"},
             )
-        )
-        .scalars()
-        .all()
-    )
-    by_serial = {unit.serial_number: unit for unit in units}
-
-    missing = [serial for serial in all_serials if serial not in by_serial]
-    if missing:
-        _error(
-            404,
-            "SERIAL_NOT_FOUND",
-            "Some serial numbers were not found",
-            {"serials": "Not found: " + ", ".join(missing[:10])},
-        )
-
-    for product_id, serials in normalized:
-        for serial in serials:
-            unit = by_serial[serial]
-            if unit.product_id != product_id:
-                _error(
-                    400,
-                    "VALIDATION_ERROR",
-                    "A serial belongs to a different product",
-                    {"serials": f"{serial} does not belong to the selected product"},
-                )
-            if unit.current_employee_id != employee_id:
-                _error(
-                    409,
-                    "SERIAL_NOT_ASSIGNED_TO_EMPLOYEE",
-                    "Some serials are not assigned to this employee",
-                    {"serials": "Not assigned to this employee: " + serial},
-                )
-            if unit.status != "assigned":
-                _error(
-                    409,
-                    "SERIAL_NOT_AVAILABLE",
-                    "Some serials are not in assigned state",
-                    {"serials": f"{serial} is {unit.status}"},
-                )
+        requested[item.product_id] = requested.get(item.product_id, 0) + quantity
+    if not requested:
+        _error(400, "VALIDATION_ERROR", "Add at least one product before submitting")
 
     pending_query = (
-        select(SaleSerialLine.serial_number)
-        .join(Sale, Sale.id == SaleSerialLine.sale_id)
+        select(SaleLine.product_id, func.sum(SaleLine.quantity))
+        .join(Sale, Sale.id == SaleLine.sale_id)
         .where(
             Sale.house_id == house_id,
             Sale.status == "submitted",
             Sale.is_deleted.is_(False),
-            SaleSerialLine.serial_unit_id.in_([unit.id for unit in units]),
+            SaleLine.product_id.in_(list(requested.keys())),
         )
+        .group_by(SaleLine.product_id)
     )
     if exclude_sale_id:
         pending_query = pending_query.where(Sale.id != exclude_sale_id)
-    pending = sorted({row[0] for row in (await db.execute(pending_query)).all()})
-    if pending:
-        _error(
-            409,
-            "SERIAL_IN_PENDING_SALE",
-            "Some serials are already in a pending sale submission",
-            {"serials": "Pending in another sale: " + ", ".join(pending[:10])},
+    reserved = {
+        product_id: int(quantity or 0)
+        for product_id, quantity in (await db.execute(pending_query)).all()
+    }
+
+    employee_key = f"employee:{employee_id}"
+    for product_id, quantity in requested.items():
+        balance = await get_stock_balance(
+            db,
+            house_id,
+            product_id,
+            employee_key,
+            employee_id=employee_id,
+            for_update=True,
         )
-
-    return normalized, by_serial
-
-
-async def _write_lines(db: AsyncSession, sale: Sale, items: Sequence, units_by_serial: dict) -> None:
-    for item in items:
-        serials = clean_serials(item.serials)
-        quantity = len(serials)
-        unit_price = _money(item.unit_price)
-        line = SaleLine(
-            sale_id=sale.id,
-            product_id=item.product_id,
-            quantity=quantity,
-            unit_price=unit_price,
-            total_amount=(unit_price * quantity).quantize(TWO_PLACES),
-            notes=getattr(item, "notes", None),
-        )
-        db.add(line)
-        await db.flush()
-        for serial in serials:
-            unit = units_by_serial[serial]
-            db.add(
-                SaleSerialLine(
-                    sale_id=sale.id,
-                    sale_line_id=line.id,
-                    serial_unit_id=unit.id,
-                    serial_number=unit.serial_number,
-                    product_id=unit.product_id,
-                    status_before=unit.status,
-                    status_after=unit.status,
-                )
+        available = int(balance.quantity or 0) if balance else 0
+        free = available - reserved.get(product_id, 0)
+        if quantity > free:
+            _error(
+                409,
+                "INSUFFICIENT_STOCK",
+                "Insufficient stock",
+                {"quantity": f"Need {quantity - max(free, 0)} more unit(s)"},
             )
+
+    return requested
+
+
+async def _write_lines(db: AsyncSession, sale: Sale, items: Sequence) -> None:
+    for item in items:
+        quantity = int(item.quantity)
+        unit_price = _money(item.unit_price)
+        db.add(
+            SaleLine(
+                sale_id=sale.id,
+                product_id=item.product_id,
+                quantity=quantity,
+                unit_price=unit_price,
+                total_amount=(unit_price * quantity).quantize(TWO_PLACES),
+                notes=getattr(item, "notes", None),
+            )
+        )
+    await db.flush()
 
 
 def _totals(items: Sequence) -> Tuple[int, Decimal]:
     quantity = 0
     amount = Decimal("0")
     for item in items:
-        serials = clean_serials(item.serials)
-        quantity += len(serials)
-        amount += _money(item.unit_price) * len(serials)
+        item_quantity = int(item.quantity)
+        quantity += item_quantity
+        amount += _money(item.unit_price) * item_quantity
     return quantity, amount.quantize(TWO_PLACES)
 
 
@@ -301,10 +248,10 @@ async def create_sale(
     employee = await _resolve_employee(db, house_id, data.employee_id, scope_employee_id)
     retailer = await _resolve_retailer(db, house_id, data.retailer_id)
     for item in data.items:
-        await get_serial_product(db, item.product_id)
+        await get_active_product(db, item.product_id)
 
     business_date = resolve_business_date(data.business_date)
-    normalized, units_by_serial = await validate_sale_items(
+    await validate_sale_items(
         db, house_id=house_id, employee_id=employee.id, items=data.items
     )
 
@@ -330,7 +277,7 @@ async def create_sale(
         _error(409, "DUPLICATE_DOCUMENT", "This sale already exists")
 
     await _finalize_sale_no(db, sale)
-    await _write_lines(db, sale, data.items, units_by_serial)
+    await _write_lines(db, sale, data.items)
     await _apply_payment(sale, data.payment_status, data.paid_amount)
 
     if data.submit:
@@ -380,16 +327,15 @@ async def update_sale(
     if data.items is not None:
         for line in list(sale.lines):
             await db.delete(line)
-        for serial_line in list(sale.serial_lines):
-            await db.delete(serial_line)
         await db.flush()
 
         for item in data.items:
-            await get_serial_product(db, item.product_id)
-        normalized, units_by_serial = await validate_sale_items(
-            db, house_id=house_id, employee_id=sale.employee_id, items=data.items
+            await get_active_product(db, item.product_id)
+        await validate_sale_items(
+            db, house_id=house_id, employee_id=sale.employee_id, items=data.items,
+            exclude_sale_id=sale.id,
         )
-        await _write_lines(db, sale, data.items, units_by_serial)
+        await _write_lines(db, sale, data.items)
         sale.total_quantity, sale.total_amount = _totals(data.items)
         if sale.paid_amount > sale.total_amount:
             sale.paid_amount = sale.total_amount
@@ -403,25 +349,20 @@ async def update_sale(
 
 
 def _items_from_sale(sale: Sale) -> List[dict]:
-    by_line: dict = {}
-    for serial_line in sale.serial_lines:
-        by_line.setdefault(serial_line.sale_line_id, []).append(serial_line.serial_number)
-    items = []
-    for line in sale.lines:
-        items.append(
-            {
-                "product_id": line.product_id,
-                "serials": by_line.get(line.id, []),
-                "unit_price": line.unit_price,
-            }
-        )
-    return items
+    return [
+        {
+            "product_id": line.product_id,
+            "quantity": line.quantity,
+            "unit_price": line.unit_price,
+        }
+        for line in sale.lines
+    ]
 
 
 class _Item:
-    def __init__(self, product_id: int, serials: List[str], unit_price=0):
+    def __init__(self, product_id: int, quantity: int, unit_price=0):
         self.product_id = product_id
-        self.serials = serials
+        self.quantity = quantity
         self.unit_price = unit_price
 
 
@@ -433,11 +374,14 @@ async def submit_sale(
         _error(400, "INVALID_STATUS", "Only a draft or rejected sale can be submitted")
     if scope_employee_id and sale.employee_id != scope_employee_id:
         _error(403, "FORBIDDEN", "You can only submit your own sales")
-    if not sale.lines or not sale.serial_lines:
-        _error(400, "VALIDATION_ERROR", "Add at least one serial before submitting")
+    if not sale.lines or not any(int(line.quantity or 0) > 0 for line in sale.lines):
+        _error(400, "VALIDATION_ERROR", "Add at least one product before submitting")
 
     raw_items = _items_from_sale(sale)
-    items = [_Item(item["product_id"], item["serials"], item["unit_price"]) for item in raw_items]
+    items = [
+        _Item(item["product_id"], item["quantity"], item["unit_price"])
+        for item in raw_items
+    ]
     await validate_sale_items(
         db,
         house_id=house_id,
@@ -458,57 +402,34 @@ async def approve_sale(
     sale = await get_sale(db, house_id, sale_id, for_update=True)
     if sale.status != "submitted":
         _error(400, "INVALID_STATUS", "Only a submitted sale can be approved")
-    if not sale.serial_lines:
-        _error(400, "VALIDATION_ERROR", "This sale has no serials")
+    if not sale.lines:
+        _error(400, "VALIDATION_ERROR", "This sale has no products")
 
-    units = list(
-        (
-            await db.execute(
-                lock_serial_units(
-                    select(SerialUnit).where(
-                        SerialUnit.id.in_([line.serial_unit_id for line in sale.serial_lines])
-                    )
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    units_by_id = {unit.id: unit for unit in units}
-    employee_location = await get_location(db, house_id, "employee", sale.employee_id)
+    employee_key = f"employee:{sale.employee_id}"
     now = now_naive()
 
-    for serial_line in sale.serial_lines:
-        unit = units_by_id.get(serial_line.serial_unit_id)
-        if (
-            not unit
-            or unit.status != "assigned"
-            or unit.current_employee_id != sale.employee_id
-        ):
-            _error(
-                409,
-                "SERIAL_STATE_CONFLICT",
-                f"Serial {serial_line.serial_number} is no longer assigned to this employee",
-            )
-        unit.status = "sold"
-        unit.current_employee_id = None
-        unit.current_location_id = None
-        unit.status_updated_at = now
-        serial_line.status_after = "sold"
+    for line in sale.lines:
+        quantity = int(line.quantity or 0)
+        if quantity <= 0:
+            _error(400, "VALIDATION_ERROR", "Sale line quantity must be greater than zero")
+        await adjust_stock_balance(
+            db,
+            house_id,
+            line.product_id,
+            employee_key,
+            -quantity,
+            employee_id=sale.employee_id,
+        )
         db.add(
             InventoryLedger(
                 house_id=house_id,
-                product_id=unit.product_id,
-                serial_unit_id=unit.id,
-                serial_number=unit.serial_number,
+                product_id=line.product_id,
                 document_id=None,
                 document_no=sale.sale_no,
                 movement_type="sale",
-                quantity=-1,
-                location_id=employee_location.id,
+                quantity=-quantity,
+                location_key=employee_key,
                 employee_id=sale.employee_id,
-                status_before="assigned",
-                status_after="sold",
                 note=f"Sale {sale.sale_no}",
                 created_by=user_id,
                 created_at=now,
@@ -592,7 +513,6 @@ async def list_sales(
                     selectinload(Sale.employee),
                     selectinload(Sale.retailer),
                     selectinload(Sale.lines).selectinload(SaleLine.product),
-                    selectinload(Sale.serial_lines),
                 )
                 .where(*filters)
                 .order_by(Sale.id.desc())
@@ -610,53 +530,46 @@ async def sales_dashboard(
     db: AsyncSession, *, house_id: int, employee_id: Optional[int]
 ) -> dict:
     today = now_naive().date()
-    serial_filters = [SerialUnit.house_id == house_id]
+    balance_filters = [StockBalance.house_id == house_id]
     sale_filters = [Sale.house_id == house_id, Sale.is_deleted.is_(False)]
     if employee_id:
-        serial_filters.append(SerialUnit.current_employee_id == employee_id)
+        balance_filters.append(StockBalance.employee_id == employee_id)
         sale_filters.append(Sale.employee_id == employee_id)
 
-    status_rows = (
+    balance_rows = (
         await db.execute(
-            select(SerialUnit.product_id, SerialUnit.status, func.count(SerialUnit.id))
-            .where(*serial_filters)
-            .group_by(SerialUnit.product_id, SerialUnit.status)
+            select(StockBalance.product_id, func.sum(StockBalance.quantity))
+            .where(*balance_filters, StockBalance.employee_id.is_not(None))
+            .group_by(StockBalance.product_id)
         )
     ).all()
 
-    status_counts: dict = {}
     product_counts: dict = {}
-    for product_id, status, count in status_rows:
-        status_counts[status] = status_counts.get(status, 0) + count
+    assigned_total = 0
+    for product_id, quantity in balance_rows:
+        quantity = int(quantity or 0)
+        assigned_total += quantity
         entry = product_counts.setdefault(
             product_id, {"product_id": product_id, "assigned": 0, "returned": 0, "sold": 0}
         )
-        if status in entry:
-            entry[status] = count
+        entry["assigned"] += quantity
 
-    if employee_id:
-        # Approved sales are what an employee has sold; the serial itself no
-        # longer belongs to them once approved (current_employee_id is cleared).
-        sold_rows = (
-            await db.execute(
-                select(SaleSerialLine.product_id, func.count(SaleSerialLine.id))
-                .join(Sale, Sale.id == SaleSerialLine.sale_id)
-                .where(
-                    Sale.house_id == house_id,
-                    Sale.employee_id == employee_id,
-                    Sale.status == "approved",
-                    Sale.is_deleted.is_(False),
-                )
-                .group_by(SaleSerialLine.product_id)
-            )
-        ).all()
-        for product_id, count in sold_rows:
-            entry = product_counts.setdefault(
-                product_id,
-                {"product_id": product_id, "assigned": 0, "returned": 0, "sold": 0},
-            )
-            entry["sold"] = count
-        status_counts["sold"] = sum(count for _, count in sold_rows)
+    sold_rows = (
+        await db.execute(
+            select(SaleLine.product_id, func.sum(SaleLine.quantity))
+            .join(Sale, Sale.id == SaleLine.sale_id)
+            .where(*sale_filters, Sale.status == "approved")
+            .group_by(SaleLine.product_id)
+        )
+    ).all()
+    sold_total = 0
+    for product_id, quantity in sold_rows:
+        quantity = int(quantity or 0)
+        sold_total += quantity
+        entry = product_counts.setdefault(
+            product_id, {"product_id": product_id, "assigned": 0, "returned": 0, "sold": 0}
+        )
+        entry["sold"] = quantity
 
     product_map = {}
     if product_counts:
@@ -685,8 +598,8 @@ async def sales_dashboard(
     ).scalar() or 0
     today_sold_units = (
         await db.execute(
-            select(func.count(SaleSerialLine.id))
-            .join(Sale, Sale.id == SaleSerialLine.sale_id)
+            select(func.coalesce(func.sum(SaleLine.quantity), 0))
+            .join(Sale, Sale.id == SaleLine.sale_id)
             .where(*sale_filters, Sale.status == "approved", Sale.business_date == today)
         )
     ).scalar() or 0
@@ -699,7 +612,6 @@ async def sales_dashboard(
                     selectinload(Sale.employee),
                     selectinload(Sale.retailer),
                     selectinload(Sale.lines).selectinload(SaleLine.product),
-                    selectinload(Sale.serial_lines),
                 )
                 .where(*sale_filters)
                 .order_by(Sale.id.desc())
@@ -725,8 +637,8 @@ async def sales_dashboard(
             else None
         ),
         "today": {
-            "assigned": status_counts.get("assigned", 0),
-            "returned": status_counts.get("returned", 0),
+            "assigned": assigned_total,
+            "returned": 0,
             "sold_units": int(today_sold_units),
             "pending_submissions": int(pending_submissions),
             "sales_count": int(today_sales[0] or 0),
@@ -734,9 +646,9 @@ async def sales_dashboard(
             "sales_amount": float(today_sales[2] or 0),
         },
         "stock": {
-            "assigned": status_counts.get("assigned", 0),
-            "returned": status_counts.get("returned", 0),
-            "sold": status_counts.get("sold", 0),
+            "assigned": assigned_total,
+            "returned": 0,
+            "sold": sold_total,
             "by_product": [
                 {
                     **entry,
@@ -787,15 +699,15 @@ async def sale_employees(db: AsyncSession, *, house_id: int) -> List[dict]:
         .all()
     )
     counts = {
-        row[0]: row[1]
+        row[0]: int(row[1] or 0)
         for row in (
             await db.execute(
-                select(SerialUnit.current_employee_id, func.count(SerialUnit.id))
+                select(StockBalance.employee_id, func.sum(StockBalance.quantity))
                 .where(
-                    SerialUnit.house_id == house_id,
-                    SerialUnit.status == "assigned",
+                    StockBalance.house_id == house_id,
+                    StockBalance.employee_id.is_not(None),
                 )
-                .group_by(SerialUnit.current_employee_id)
+                .group_by(StockBalance.employee_id)
             )
         ).all()
     }

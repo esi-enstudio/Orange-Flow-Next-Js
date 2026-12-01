@@ -1,4 +1,4 @@
-"""Serial-tracked inventory API (P1).
+"""Quantity-based inventory API (P1).
 
 All endpoints require an explicit inventory permission **and** a resolvable
 house context, so a tenant can never read another house's stock even with a
@@ -20,17 +20,15 @@ from sqlalchemy.orm import selectinload
 
 from app.models.employee import Employee
 from app.models.product import Product
-from app.models.stock import InventoryLedger, SerialUnit, StockDocument, StockDocumentLine
+from app.models.stock import InventoryLedger, StockBalance, StockDocument, StockDocumentLine
 from app.models.user import User
 from app.routers.deps import (
     get_db,
-    has_any_permission,
     has_permission,
     require_house_context,
 )
 from app.schemas.stock import (
     IssueCreate,
-    IssueSerialValidationRequest,
     ReceiptCreate,
     ReturnCreate,
     ReturnVerifyRequest,
@@ -212,49 +210,32 @@ def _pagination(page: int, per_page: int, total: int) -> dict:
     }
 
 
-def _serial_out(unit: SerialUnit) -> dict:
-    employee = unit.employee
-    product = unit.product
+def _balance_out(row: StockBalance) -> dict:
+    product = row.product
+    employee = row.employee
     return {
-        "id": unit.id,
-        "serial_number": unit.serial_number,
-        "product_id": unit.product_id,
+        "id": row.id,
+        "house_id": row.house_id,
+        "product_id": row.product_id,
         "product_name": getattr(product, "product_name", None),
         "product_code": getattr(product, "product_code", None),
         "category": getattr(product, "category", None),
-        "status": unit.status,
-        "employee_id": unit.current_employee_id,
+        "location_key": row.location_key,
+        "employee_id": row.employee_id,
         "employee_name": getattr(employee, "employee_name", None),
         "dms_code": getattr(employee, "dms_code", None),
         "employee_type": getattr(employee, "employee_type", None),
-        # RSOs are identified by their iTop number, BPs by their pool number.
-        "itop_number": getattr(employee, "itop_number", None),
-        "pool_number": getattr(employee, "pool_number", None),
-        "location_id": unit.current_location_id,
-        "batch_id": unit.batch_id,
-        "received_at": unit.received_at.isoformat() if unit.received_at else None,
-        "status_updated_at": unit.status_updated_at.isoformat() if unit.status_updated_at else None,
-        "created_at": unit.created_at.isoformat() if unit.created_at else None,
+        "quantity": int(row.quantity or 0),
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
 
 
-def _doc_out(
-    doc: StockDocument,
-    *,
-    include_serials: bool = False,
-    serials_count: Optional[int] = None,
-) -> dict:
-    """Serialize a voucher.
-
-    List endpoints must pass ``serials_count`` (computed in SQL by
-    ``inventory_service.list_documents``). Touching ``doc.serial_lines`` without
-    it would trigger an implicit lazy load, which is not allowed under asyncio
-    (``MissingGreenlet``).
-    """
+def _doc_out(doc: StockDocument) -> dict:
+    """Serialize a voucher with product quantity lines only."""
     line = doc.lines[0] if doc.lines else None
     product = getattr(line, "product", None)
     employee = doc.employee
-    payload = {
+    return {
         "id": doc.id,
         "document_no": doc.document_no,
         "document_type": doc.document_type,
@@ -288,24 +269,10 @@ def _doc_out(
             }
             for doc_line in doc.lines
         ],
-        "serials_count": serials_count if serials_count is not None else len(doc.serial_lines),
         "created_at": doc.created_at.isoformat() if doc.created_at else None,
         "posted_at": doc.posted_at.isoformat() if doc.posted_at else None,
         "verified_at": doc.verified_at.isoformat() if doc.verified_at else None,
     }
-    if include_serials:
-        payload["serials"] = [
-            {
-                "serial_number": serial_line.serial_number,
-                "serial_unit_id": serial_line.serial_unit_id,
-                "product_id": serial_line.product_id,
-                "status_before": serial_line.status_before,
-                "status_after": serial_line.status_after,
-                "action": serial_line.action,
-            }
-            for serial_line in doc.serial_lines
-        ]
-    return payload
 
 
 def _ledger_out(entry: InventoryLedger) -> dict:
@@ -313,14 +280,12 @@ def _ledger_out(entry: InventoryLedger) -> dict:
         "id": entry.id,
         "product_id": entry.product_id,
         "product_name": getattr(entry.product, "product_name", None),
-        "serial_number": entry.serial_number,
         "document_no": entry.document_no,
         "movement_type": entry.movement_type,
         "quantity": entry.quantity,
+        "location_key": entry.location_key,
         "employee_id": entry.employee_id,
         "employee_name": getattr(entry.employee, "employee_name", None),
-        "status_before": entry.status_before,
-        "status_after": entry.status_after,
         "note": entry.note,
         "created_at": entry.created_at.isoformat() if entry.created_at else None,
     }
@@ -347,72 +312,33 @@ async def inventory_summary(
     return {"success": True, "data": data}
 
 
-@router.get("/serials")
-async def list_serials(
+@router.get("/stock-balances")
+async def list_stock_balances(
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
     search: Optional[str] = Query(None),
-    status_filter: Optional[str] = Query(None, alias="status"),
     product_id: Optional[int] = Query(None),
     employee_id: Optional[int] = Query(None),
-    sort_by: str = Query("id"),
-    sort_order: str = Query("desc"),
+    location_key: Optional[str] = Query(None),
     house_id: int = Depends(require_house_context),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(VIEW),
 ):
     scope = svc.employee_scope_id(current_user)
-    rows, total = await svc.list_serial_units(
+    rows, total = await svc.list_stock_balances(
         db,
         house_id=house_id,
         page=page,
         per_page=per_page,
-        search=search,
-        status=status_filter,
+        employee_id=scope or employee_id,
         product_id=product_id,
-        employee_id=employee_id,
-        sort_by=sort_by,
-        sort_order=sort_order,
-        scope_employee_id=scope,
+        location_key=location_key,
+        search=search,
     )
     return {
         "success": True,
-        "data": [_serial_out(unit) for unit in rows],
+        "data": [_balance_out(row) for row in rows],
         "pagination": _pagination(page, per_page, total),
-    }
-
-
-@router.get("/serials/{serial_id}/history")
-async def serial_history(
-    serial_id: int,
-    house_id: int = Depends(require_house_context),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(VIEW),
-):
-    history = await svc.serial_history(db, house_id=house_id, serial_id=serial_id)
-    unit = history["serial"]
-    if svc.employee_scope_id(current_user) not in (None, unit.current_employee_id):
-        raise HTTPException(status_code=403, detail="You do not have access to this serial")
-    return {
-        "success": True,
-        "data": {
-            "serial": _serial_out(unit),
-            "movements": [
-                {
-                    "id": line.id,
-                    "document_id": line.document_id,
-                    "action": line.action,
-                    "status_before": line.status_before,
-                    "status_after": line.status_after,
-                    "employee_before_id": line.employee_before_id,
-                    "employee_after_id": line.employee_after_id,
-                    "note": line.note,
-                    "created_at": line.created_at.isoformat() if line.created_at else None,
-                }
-                for line in history["movements"]
-            ],
-            "ledger": [_ledger_out(entry) for entry in history["ledger"]],
-        },
     }
 
 
@@ -420,7 +346,6 @@ async def serial_history(
 async def list_ledger(
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
-    serial_number: Optional[str] = Query(None),
     document_no: Optional[str] = Query(None),
     movement_type: Optional[str] = Query(None),
     product_id: Optional[int] = Query(None),
@@ -431,8 +356,6 @@ async def list_ledger(
     current_user: User = Depends(VIEW),
 ):
     filters = [InventoryLedger.house_id == house_id]
-    if serial_number:
-        filters.append(InventoryLedger.serial_number.ilike(f"%{serial_number.strip()}%"))
     if document_no:
         filters.append(InventoryLedger.document_no.ilike(f"%{document_no.strip()}%"))
     if movement_type:
@@ -477,16 +400,13 @@ async def inventory_products(
     limit: int = Query(30, ge=1, le=100),
     in_stock_only: bool = Query(
         False,
-        description="Only return products that currently have available serials in the house",
+        description="Only return products that currently have available quantity in the house",
     ),
     house_id: int = Depends(require_house_context),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(VIEW),
 ):
-    filters = [
-        Product.category.in_(["SIM", "Scratch Card"]),
-        Product.status == "Active",
-    ]
+    filters = [Product.status == "Active"]
     has_search = bool(search and search.strip())
     if has_search:
         term = f"%{search.strip()}%"
@@ -497,18 +417,17 @@ async def inventory_products(
             )
         )
 
-    # Available stock per product for the active house: serials physically in the
-    # house that have not been issued to an employee yet.
+    # Available stock per product for the active house.
     stock_subq = (
         select(
-            SerialUnit.product_id.label("product_id"),
-            func.count(SerialUnit.id).label("available_qty"),
+            StockBalance.product_id.label("product_id"),
+            func.sum(StockBalance.quantity).label("available_qty"),
         )
         .where(
-            SerialUnit.house_id == house_id,
-            SerialUnit.status == "available",
+            StockBalance.house_id == house_id,
+            StockBalance.location_key == "house",
         )
-        .group_by(SerialUnit.product_id)
+        .group_by(StockBalance.product_id)
         .subquery()
     )
     available_qty = func.coalesce(stock_subq.c.available_qty, 0)
@@ -533,6 +452,7 @@ async def inventory_products(
                 "product_name": product.product_name,
                 "category": product.category,
                 "mrp": product.mrp,
+                "dd_lifting_price": product.dd_lifting_price,
                 "available_qty": int(qty or 0),
             }
             for product, qty in rows
@@ -558,12 +478,12 @@ async def inventory_employees(
         row[0]: row[1]
         for row in (
             await db.execute(
-                select(SerialUnit.current_employee_id, func.count(SerialUnit.id))
+                select(StockBalance.employee_id, func.sum(StockBalance.quantity))
                 .where(
-                    SerialUnit.house_id == house_id,
-                    SerialUnit.status.in_(["assigned", "returned"]),
+                    StockBalance.house_id == house_id,
+                    StockBalance.employee_id.is_not(None),
                 )
-                .group_by(SerialUnit.current_employee_id)
+                .group_by(StockBalance.employee_id)
             )
         ).all()
     }
@@ -579,7 +499,7 @@ async def inventory_employees(
                 "employee_type": employee.employee_type,
                 "itop_number": employee.itop_number,
                 "pool_number": employee.pool_number,
-                "assigned_count": counts.get(employee.id, 0),
+                "assigned_count": int(counts.get(employee.id, 0) or 0),
             }
             for employee in employees
         ],
@@ -616,7 +536,7 @@ async def list_receipts(
     )
     return {
         "success": True,
-        "data": [_doc_out(doc, serials_count=serials_count) for doc, serials_count in rows],
+        "data": [_doc_out(doc) for doc in rows],
         "pagination": _pagination(page, per_page, total),
     }
 
@@ -645,54 +565,10 @@ async def receipt_detail(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(VIEW),
 ):
-    doc = await svc.document_detail(
-        db,
-        house_id=house_id,
-        doc_id=doc_id,
-        include_serial_lines=False,
-    )
+    doc = await svc.document_detail(db, house_id=house_id, doc_id=doc_id)
     if doc.document_type != "receipt":
         raise HTTPException(status_code=404, detail="Document not found")
-    return {
-        "success": True,
-        "data": _doc_out(doc, serials_count=doc.total_quantity),
-    }
-
-
-@router.get("/receipts/{doc_id}/serials")
-async def receipt_serials(
-    doc_id: int,
-    page: int = Query(1, ge=1),
-    per_page: int = Query(100, ge=1, le=500),
-    house_id: int = Depends(require_house_context),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(VIEW),
-):
-    # Serial pages are fetched while scrolling, so only the identity/type check
-    # runs here — never the full voucher load with its joins.
-    doc = await svc.document_brief(db, house_id=house_id, doc_id=doc_id)
-    if not doc or doc["document_type"] != "receipt":
-        raise HTTPException(status_code=404, detail="Document not found")
-    rows, total = await svc.list_document_serials(
-        db,
-        doc_id=doc["id"],
-        page=page,
-        per_page=per_page,
-    )
-    return {
-        "success": True,
-        "data": [
-            {
-                "serial_number": line.serial_number,
-                "serial_unit_id": line.serial_unit_id,
-                "status_before": line.status_before,
-                "status_after": line.status_after,
-                "action": line.action,
-            }
-            for line in rows
-        ],
-        "pagination": _pagination(page, per_page, total),
-    }
+    return {"success": True, "data": _doc_out(doc)}
 
 
 @router.post(
@@ -707,8 +583,8 @@ async def create_receipt(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(RECEIVE),
 ):
-    serial_count = sum(len(line["serials"]) for line in svc._receipt_input_lines(payload))
-    if serial_count >= RECEIPT_BACKGROUND_THRESHOLD:
+    total_quantity = sum(line["quantity"] for line in svc._receipt_input_lines(payload))
+    if total_quantity >= RECEIPT_BACKGROUND_THRESHOLD:
         job = _enqueue_receipt_job(
             operation="create",
             house_id=house_id,
@@ -716,7 +592,7 @@ async def create_receipt(
             user_name=current_user.name,
             request=request,
             payload=payload.model_dump(mode="json"),
-            quantity=serial_count,
+            quantity=total_quantity,
         )
         return JSONResponse(
             status_code=status.HTTP_202_ACCEPTED,
@@ -724,7 +600,7 @@ async def create_receipt(
         )
 
     doc = await svc.create_receipt(db, house_id=house_id, user_id=current_user.id, data=payload)
-    response_data = _doc_out(doc, serials_count=doc.total_quantity)
+    response_data = _doc_out(doc)
     # Commit the receiving on its own (one large voucher is one transaction):
     # a failed audit insert must never leave a saved voucher reported as a 500.
     await db.commit()
@@ -758,7 +634,7 @@ async def post_receipt(
     current_user: User = Depends(RECEIVE),
 ):
     doc = await svc.post_receipt(db, house_id=house_id, doc_id=doc_id, user_id=current_user.id)
-    response_data = _doc_out(doc, serials_count=doc.total_quantity)
+    response_data = _doc_out(doc)
     await log_activity(
         db,
         user_id=current_user.id,
@@ -878,7 +754,7 @@ async def list_issues(
     )
     return {
         "success": True,
-        "data": [_doc_out(doc, serials_count=serials_count) for doc, serials_count in rows],
+        "data": [_doc_out(doc) for doc in rows],
         "pagination": _pagination(page, per_page, total),
     }
 
@@ -896,23 +772,7 @@ async def issue_detail(
     scope = svc.employee_scope_id(current_user)
     if scope not in (None, doc.employee_id):
         raise HTTPException(status_code=403, detail="You do not have access to this voucher")
-    return {"success": True, "data": _doc_out(doc, include_serials=True)}
-
-
-@router.post("/issues/validate-serials")
-async def validate_issue_serials(
-    payload: IssueSerialValidationRequest,
-    house_id: int = Depends(require_house_context),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(ISSUE),
-):
-    data = await svc.validate_issue_serials(
-        db,
-        house_id=house_id,
-        product_id=payload.product_id,
-        serials=payload.serials,
-    )
-    return {"success": True, "data": data}
+    return {"success": True, "data": _doc_out(doc)}
 
 
 @router.post("/issues", status_code=status.HTTP_201_CREATED)
@@ -941,7 +801,7 @@ async def create_issue(
         request=request,
         status_code=201,
     )
-    return {"success": True, "data": _doc_out(doc, include_serials=True)}
+    return {"success": True, "data": _doc_out(doc)}
 
 
 # --------------------------------------------------------------------------- #
@@ -978,7 +838,7 @@ async def list_returns(
     )
     return {
         "success": True,
-        "data": [_doc_out(doc, serials_count=serials_count) for doc, serials_count in rows],
+        "data": [_doc_out(doc) for doc in rows],
         "pagination": _pagination(page, per_page, total),
     }
 
@@ -996,7 +856,7 @@ async def return_detail(
     scope = svc.employee_scope_id(current_user)
     if scope not in (None, doc.employee_id):
         raise HTTPException(status_code=403, detail="You do not have access to this return")
-    return {"success": True, "data": _doc_out(doc, include_serials=True)}
+    return {"success": True, "data": _doc_out(doc)}
 
 
 @router.post("/returns", status_code=status.HTTP_201_CREATED)
@@ -1025,7 +885,7 @@ async def create_return(
         request=request,
         status_code=201,
     )
-    return {"success": True, "data": _doc_out(doc, include_serials=True)}
+    return {"success": True, "data": _doc_out(doc)}
 
 
 @router.post("/returns/{doc_id}/verify")
@@ -1042,13 +902,15 @@ async def verify_return(
         house_id=house_id,
         doc_id=doc_id,
         user_id=current_user.id,
-        decisions=payload.decisions,
+        decisions=payload.lines,
         notes=payload.notes,
     )
     await db.commit()
-    counts: dict = {}
-    for decision in payload.decisions:
-        counts[decision.decision] = counts.get(decision.decision, 0) + 1
+    counts = {
+        "accepted": sum(line.accepted_quantity for line in payload.lines),
+        "damaged": sum(line.damaged_quantity for line in payload.lines),
+        "rejected": sum(line.rejected_quantity for line in payload.lines),
+    }
     await log_activity(
         db,
         user_id=current_user.id,
@@ -1057,7 +919,7 @@ async def verify_return(
         action="approve",
         record_id=doc.id,
         record_identifier=doc.document_no,
-        new_values={"status": doc.status, "decisions": counts},
+        new_values={"status": doc.status, "quantities": counts},
         request=request,
     )
-    return {"success": True, "data": _doc_out(doc, include_serials=True)}
+    return {"success": True, "data": _doc_out(doc)}

@@ -3340,27 +3340,16 @@ async def _migrate_location_telemetry_columns():
 
 
 async def _migrate_inventory_indexes():
-    """Add the indexes behind the inventory list/serial endpoints.
+    """Add the indexes behind the inventory list endpoints.
 
-    ``CREATE INDEX IF NOT EXISTS`` keeps the migration idempotent; the serial
-    index lets a receipt's serial page read 500 rows in index order instead of
-    sorting the whole voucher, and the document index pages a voucher list
-    without a sort.
+    ``CREATE INDEX IF NOT EXISTS`` keeps the migration idempotent; the document
+    index pages a voucher list without a sort.
     """
     statements = (
-        "CREATE INDEX IF NOT EXISTS ix_stock_serial_lines_document_id_id "
-        "ON stock_serial_lines (document_id, id)",
         "CREATE INDEX IF NOT EXISTS ix_stock_documents_house_type_id "
         "ON stock_documents (house_id, document_type, id)",
-        # Redundant single-column indexes: each one costs an extra index write
-        # for every serial a receiving moves (100,000 rows per voucher), while
-        # the composite/unique index that starts with the same column already
-        # serves the lookups.
-        "DROP INDEX IF EXISTS ix_serial_units_house_id",
-        "DROP INDEX IF EXISTS ix_serial_units_product_id",
-        "DROP INDEX IF EXISTS ix_serial_units_status",
-        "DROP INDEX IF EXISTS ix_serial_units_current_employee_id",
-        "DROP INDEX IF EXISTS ix_stock_serial_lines_document_id",
+        # Redundant single-column indexes: the composite index that starts with
+        # the same column already serves the lookups.
         "DROP INDEX IF EXISTS ix_inventory_ledger_product_id",
         "DROP INDEX IF EXISTS ix_inventory_ledger_created_at",
     )
@@ -3378,11 +3367,11 @@ async def _migrate_inventory_indexes():
 
 
 async def _migrate_qty_only_stock_sales(db_engine=None):
-    """Additive qty-only stock balance model and backfill from serial units.
+    """Qty-only stock balances: backfill from serial units, then drop serials.
 
     Always invokes the revision (never short-circuits on "table exists") so
     partial backfills/index repairs replay. Serialized by advisory lock and
-    boot-fatal on failure, matching other additive boot migrations.
+    boot-fatal on failure, matching other boot migrations.
     """
     active_engine = db_engine or engine
     try:

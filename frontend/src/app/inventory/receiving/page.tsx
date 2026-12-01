@@ -24,11 +24,6 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
-import {
-  countSerialsWithRanges,
-  parseSerialsWithRanges,
-  SerialsInput,
-} from "@/components/inventory/SerialsInput";
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 
@@ -41,6 +36,20 @@ interface ProductOption {
   product_code: string;
   product_name: string;
   category: string;
+  dd_lifting_price?: number | null;
+}
+
+interface ReceiptFormRow {
+  key: string;
+  product_id: string;
+  quantity: string;
+}
+
+let receiptRowCounter = 0;
+
+function createFormRow(): ReceiptFormRow {
+  receiptRowCounter += 1;
+  return { key: `row-${receiptRowCounter}`, product_id: "", quantity: "" };
 }
 
 interface ReceiptLine {
@@ -66,7 +75,6 @@ interface ReceiptRow {
   expected_quantity: number;
   total_quantity: number;
   discrepancy: number;
-  serials_count?: number;
   created_at?: string | null;
 }
 
@@ -130,8 +138,7 @@ export default function StockReceivingPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [createHouseId, setCreateHouseId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
-  const [selectedProductIds, setSelectedProductIds] = useState<(string | number)[]>([]);
-  const [lineSerials, setLineSerials] = useState<Record<number, string>>({});
+  const [formRows, setFormRows] = useState<ReceiptFormRow[]>([createFormRow()]);
 
   const [detail, setDetail] = useState<ReceiptDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -151,32 +158,31 @@ export default function StockReceivingPage() {
   ));
   const canDeleteDraft = hasPermission("inventory.delete.permanent") && isAdminUser;
 
-  const productItems = useMemo(
-    () =>
-      productResultIds
-        .map((id) => productsById[id])
-        .filter((product): product is ProductOption => Boolean(product))
-        .map((product) => ({
-          id: product.id,
-          label: product.product_name,
-          sublabel: product.product_code,
-          badge: product.category,
-          group: product.category,
-        })),
-    [productResultIds, productsById]
-  );
-
-  const selectedProducts = useMemo(
-    () =>
-      selectedProductIds
-        .map((id) => productsById[Number(id)])
-        .filter((product): product is ProductOption => Boolean(product)),
-    [selectedProductIds, productsById]
-  );
+  const productItems = useMemo(() => {
+    // Keep already-chosen products in the list so a search in another row does
+    // not blank out this row's selected label.
+    const ids = [...productResultIds];
+    for (const row of formRows) {
+      const id = Number(row.product_id);
+      if (id && productsById[id] && !ids.includes(id)) ids.push(id);
+    }
+    return ids
+      .map((id) => productsById[id])
+      .filter((product): product is ProductOption => Boolean(product))
+      .map((product) => ({
+        id: product.id,
+        label: product.product_name,
+        sublabel: product.product_code,
+        badge: product.category,
+        group: product.category,
+      }));
+  }, [formRows, productResultIds, productsById]);
 
   // The receiving voucher belongs to the house picked inside the modal, not
   // necessarily the globally active house.
   const targetHouseId = createHouseId ?? houseId ?? null;
+
+  const rowProductCount = formRows.filter((row) => row.product_id).length;
 
   const houseItems = useMemo(
     () =>
@@ -188,19 +194,25 @@ export default function StockReceivingPage() {
     [user?.houses]
   );
 
-  const [totalSerials, setTotalSerials] = useState(0);
+  const totalQuantity = useMemo(
+    () =>
+      formRows.reduce(
+        (sum, row) => sum + (Number.parseInt(row.quantity || "0", 10) || 0),
+        0
+      ),
+    [formRows]
+  );
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setTotalSerials(
-        selectedProducts.reduce(
-          (sum, product) => sum + countSerialsWithRanges(lineSerials[product.id] || ""),
-          0
-        )
-      );
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [lineSerials, selectedProducts]);
+  const totalAmount = useMemo(
+    () =>
+      formRows.reduce((sum, row) => {
+        const product = row.product_id ? productsById[Number(row.product_id)] : undefined;
+        const price = Number(product?.dd_lifting_price ?? 0);
+        const quantity = Number.parseInt(row.quantity || "0", 10) || 0;
+        return sum + price * quantity;
+      }, 0),
+    [formRows, productsById]
+  );
 
   const fetchReceipts = useCallback(async () => {
     if (!houseId) {
@@ -411,9 +423,7 @@ export default function StockReceivingPage() {
   const resetCreate = () => {
     setForm({ ...emptyForm });
     setCreateHouseId(houseId ?? null);
-    setSelectedProductIds([]);
-    setLineSerials({});
-    setTotalSerials(0);
+    setFormRows([createFormRow()]);
     setFormError(null);
     setFieldErrors({});
   };
@@ -422,24 +432,25 @@ export default function StockReceivingPage() {
     const nextHouseId = ids.length > 0 ? Number(ids[0]) : null;
     if (nextHouseId === createHouseId) return;
     setCreateHouseId(nextHouseId);
-    // Products belong to a house, so a house change invalidates the selection.
-    setSelectedProductIds([]);
-    setLineSerials({});
-    setTotalSerials(0);
+    // Products belong to a house, so a house change invalidates every row.
+    setFormRows([createFormRow()]);
     setFieldErrors((current) => ({ ...current, house: "", products: "" }));
   };
 
-  const handleProductSelection = (ids: (string | number)[]) => {
-    setSelectedProductIds(ids);
-    setLineSerials((current) => {
-      const next: Record<number, string> = {};
-      for (const id of ids) {
-        const key = Number(id);
-        next[key] = current[key] || "";
-      }
-      return next;
-    });
-    setFieldErrors((current) => ({ ...current, products: "" }));
+  const updateFormRow = (key: string, patch: Partial<ReceiptFormRow>) => {
+    setFormRows((current) =>
+      current.map((row) => (row.key === key ? { ...row, ...patch } : row))
+    );
+  };
+
+  const addFormRow = () => {
+    setFormRows((current) => [...current, createFormRow()]);
+  };
+
+  const removeFormRow = (key: string) => {
+    setFormRows((current) =>
+      current.length <= 1 ? current : current.filter((row) => row.key !== key)
+    );
   };
 
   const submitReceipt = async () => {
@@ -451,55 +462,26 @@ export default function StockReceivingPage() {
       return;
     }
 
-    if (selectedProducts.length === 0) {
+    if (rowProductCount === 0) {
       setFieldErrors({ products: t("inventory.common.required_product") });
       return;
     }
 
     const nextFieldErrors: Record<string, string> = {};
-    const lines: {
-      product_id: number;
-      serials: string[];
-    }[] = [];
-    const seenSerials = new Set<string>();
-    const crossDuplicates = new Set<string>();
-    for (const product of selectedProducts) {
-      const parsed = parseSerialsWithRanges(lineSerials[product.id] || "");
-      for (const serial of parsed.valid) {
-        if (seenSerials.has(serial)) crossDuplicates.add(serial);
-        else seenSerials.add(serial);
-      }
-      if (parsed.invalid.length > 0) {
-        nextFieldErrors[`serials_${product.id}`] = t(
-          "inventory.common.invalid_serial_examples",
-          { serials: parsed.invalid.slice(0, 5).join(", ") }
-        );
-      } else if (parsed.duplicates.length > 0) {
-        nextFieldErrors[`serials_${product.id}`] = t(
-          "inventory.common.duplicate_serial_examples",
-          { serials: parsed.duplicates.slice(0, 5).join(", ") }
-        );
-      } else if (parsed.valid.length === 0) {
-        nextFieldErrors[`serials_${product.id}`] = t(
-          "inventory.common.required_serials_product",
-          { product: product.product_name }
-        );
+    const lines: { product_id: number; quantity: number }[] = [];
+    for (const row of formRows) {
+      if (!row.product_id) continue;
+      const raw = (row.quantity || "").trim();
+      const quantity = Number(raw);
+      if (!raw || !Number.isInteger(quantity) || quantity <= 0) {
+        nextFieldErrors[`quantity_${row.key}`] = t("inventory.common.invalid_quantity");
       } else {
-        lines.push({
-          product_id: product.id,
-          serials: parsed.valid,
-        });
+        lines.push({ product_id: Number(row.product_id), quantity });
       }
     }
 
     if (Object.keys(nextFieldErrors).length > 0) {
       setFieldErrors(nextFieldErrors);
-      return;
-    }
-    if (crossDuplicates.size > 0) {
-      setFormError(
-        `${t("inventory.receiving.duplicate_across_products")}: ${Array.from(crossDuplicates).slice(0, 5).join(", ")}`
-      );
       return;
     }
 
@@ -512,7 +494,7 @@ export default function StockReceivingPage() {
           purchase_reference: form.purchase_reference || null,
           invoice_number: form.invoice_number || null,
           business_date: form.business_date || null,
-          expected_quantity: lines.reduce((sum, line) => sum + line.serials.length, 0),
+          expected_quantity: lines.reduce((sum, line) => sum + line.quantity, 0),
           notes: form.notes || null,
           lines,
         },
@@ -533,7 +515,7 @@ export default function StockReceivingPage() {
         rememberReceiptJob(res.data.job as ReceiptJob);
         toast.success(
           t("inventory.receiving.job_queued_toast", {
-            count: res.data.job.quantity || totalSerials,
+            count: res.data.job.quantity || totalQuantity,
           })
         );
         return;
@@ -1048,98 +1030,148 @@ export default function StockReceivingPage() {
               </div>
 
               <div className="space-y-3">
-                <div>
-                  <EntitySelector
-                    label={t("inventory.receiving.products_label")}
-                    items={productItems}
-                    selectedIds={selectedProductIds}
-                    onChange={handleProductSelection}
-                    onSearchChange={searchProducts}
-                    remoteSearch
-                    placeholder={t("inventory.receiving.products_placeholder")}
-                    searchPlaceholder={t("inventory.receiving.product_search")}
-                    emptyMessage={t("inventory.receiving.no_products")}
-                    noResultsMessage={t("inventory.receiving.no_products_search")}
-                    selectAllLabel={t("inventory.common.select_all")}
-                    clearLabel={t("inventory.common.clear")}
-                    selectedLabel={t("inventory.receiving.products_selected")}
-                    showSelectAll={false}
-                    closeOnSelect
-                    error={fieldErrors.products || undefined}
+                <div className="flex items-start justify-between gap-3 flex-wrap">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                      {t("inventory.receiving.products_label")}
+                    </h3>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
+                      {t("inventory.receiving.products_help")}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={addFormRow}
                     disabled={saving}
-                    required
-                    portal
-                  />
-                  <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1.5">
-                    {t("inventory.receiving.products_help")}
-                  </p>
+                    className="inline-flex min-h-11 items-center gap-1.5 px-3 rounded-xl border border-primary-200 dark:border-primary-900/60 bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 text-xs font-semibold hover:bg-primary-100 dark:hover:bg-primary-500/20 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {t("inventory.receiving.add_more")}
+                  </button>
                 </div>
 
-                {selectedProducts.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-gray-200 dark:border-slate-700 p-5 text-center">
-                    <Boxes className="w-8 h-8 mx-auto text-gray-300 dark:text-slate-600" />
-                    <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
-                      {t("inventory.receiving.products_empty")}
-                    </p>
-                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      {t("inventory.receiving.products_empty_desc")}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {selectedProducts.map((product, index) => {
-                      return (
-                        <div
-                          key={product.id}
-                          className="rounded-2xl border border-gray-200 dark:border-slate-800 bg-gray-50/40 dark:bg-slate-800/20 p-3"
-                        >
-                          <div className="flex items-start justify-between gap-2 mb-2">
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-md bg-primary-100 dark:bg-primary-900/30 text-[11px] font-bold text-primary-700 dark:text-primary-300">
-                                  {index + 1}
-                                </span>
-                                <p className="font-semibold text-sm text-gray-900 dark:text-gray-100 truncate">
-                                  {product.product_name}
-                                </p>
-                                <span className="shrink-0 px-1.5 py-0.5 text-[10px] font-medium bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-500 dark:text-gray-400 rounded-md">
-                                  {product.category}
-                                </span>
-                              </div>
-                              <p className="text-[11px] font-mono text-gray-500 dark:text-gray-400 mt-0.5">
-                                {product.product_code}
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleProductSelection(selectedProductIds.filter((id) => Number(id) !== product.id))}
+                {fieldErrors.products ? (
+                  <p className="text-xs text-red-600 dark:text-red-400">{fieldErrors.products}</p>
+                ) : null}
+
+                <div className="space-y-3">
+                  {formRows.map((row, index) => {
+                    const product = row.product_id
+                      ? productsById[Number(row.product_id)]
+                      : undefined;
+                    const price = Number(product?.dd_lifting_price ?? 0);
+                    const quantity = Number.parseInt(row.quantity || "0", 10) || 0;
+                    return (
+                      <div
+                        key={row.key}
+                        className="rounded-2xl border border-gray-200 dark:border-slate-800 bg-gray-50/40 dark:bg-slate-800/20 p-3"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-md bg-primary-100 dark:bg-primary-900/30 text-[11px] font-bold text-primary-700 dark:text-primary-300">
+                            {index + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeFormRow(row.key)}
+                            disabled={saving || formRows.length <= 1}
+                            title={t("inventory.receiving.remove_product")}
+                            aria-label={t("inventory.receiving.remove_product")}
+                            className="p-2 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                          <div className="sm:col-span-5">
+                            <EntitySelector
+                              label={t("inventory.common.product")}
+                              items={productItems}
+                              selectedIds={row.product_id ? [Number(row.product_id)] : []}
+                              onChange={(ids) => {
+                                updateFormRow(row.key, {
+                                  product_id: ids[0] != null ? String(ids[0]) : "",
+                                });
+                                setFieldErrors((current) => ({
+                                  ...current,
+                                  products: "",
+                                  [`quantity_${row.key}`]: "",
+                                }));
+                              }}
+                              onSearchChange={searchProducts}
+                              remoteSearch
+                              placeholder={t("inventory.receiving.products_placeholder")}
+                              searchPlaceholder={t("inventory.receiving.product_search")}
+                              emptyMessage={t("inventory.receiving.no_products")}
+                              noResultsMessage={t("inventory.receiving.no_products_search")}
+                              clearLabel={t("inventory.common.clear")}
+                              showSelectAll={false}
+                              closeOnSelect
+                              single
                               disabled={saving}
-                              title={t("inventory.receiving.remove_product")}
-                              aria-label={t("inventory.receiving.remove_product")}
-                              className="p-2 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                              required
+                              portal
+                            />
                           </div>
 
-                          <SerialsInput
-                            value={lineSerials[product.id] || ""}
-                            onChange={(value) => {
-                              setLineSerials((current) => ({ ...current, [product.id]: value }));
-                              setFieldErrors((current) => ({
-                                ...current,
-                                [`serials_${product.id}`]: "",
-                              }));
-                            }}
-                            error={fieldErrors[`serials_${product.id}`] || null}
-                            disabled={saving}
-                            expandRanges
-                          />
+                          <div className="sm:col-span-3">
+                            <Field label={t("inventory.receiving.lifting_price")}>
+                              <input
+                                value={product ? price.toFixed(2) : ""}
+                                readOnly
+                                disabled={saving}
+                                placeholder="0.00"
+                                aria-label={t("inventory.receiving.lifting_price")}
+                                className="w-full h-11 min-h-[44px] rounded-xl border border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-800 px-3 text-sm text-gray-700 dark:text-gray-200 outline-none cursor-default"
+                              />
+                            </Field>
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <Field label={t("inventory.common.quantity")}>
+                              <input
+                                type="number"
+                                min={1}
+                                step={1}
+                                inputMode="numeric"
+                                value={row.quantity}
+                                onChange={(event) => {
+                                  updateFormRow(row.key, { quantity: event.target.value });
+                                  setFieldErrors((current) => ({
+                                    ...current,
+                                    [`quantity_${row.key}`]: "",
+                                  }));
+                                }}
+                                disabled={saving}
+                                placeholder="0"
+                                className="w-full h-11 min-h-[44px] rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-sm outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
+                              />
+                            </Field>
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <Field label={t("inventory.receiving.amount")}>
+                              <input
+                                value={product ? (price * quantity).toFixed(2) : ""}
+                                readOnly
+                                disabled={saving}
+                                placeholder="0.00"
+                                aria-label={t("inventory.receiving.amount")}
+                                className="w-full h-11 min-h-[44px] rounded-xl border border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-800 px-3 text-sm font-semibold text-right text-gray-800 dark:text-gray-100 outline-none cursor-default"
+                              />
+                            </Field>
+                          </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+
+                        {fieldErrors[`quantity_${row.key}`] ? (
+                          <p className="mt-1 text-xs text-red-600 dark:text-red-400">
+                            {fieldErrors[`quantity_${row.key}`]}
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               <Field label={t("inventory.common.notes")}>
@@ -1158,8 +1190,9 @@ export default function StockReceivingPage() {
 
             <div className="flex items-center justify-between gap-2 mt-5 flex-wrap">
               <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                {selectedProducts.length} {t("inventory.receiving.products_unit")} •{" "}
-                {t("inventory.common.serials")}: {totalSerials}
+                {rowProductCount} {t("inventory.receiving.products_unit")} •{" "}
+                {t("inventory.common.quantity")}: {totalQuantity} •{" "}
+                {t("inventory.receiving.amount")}: {totalAmount.toFixed(2)}
               </p>
               <div className="flex gap-2">
                 <button

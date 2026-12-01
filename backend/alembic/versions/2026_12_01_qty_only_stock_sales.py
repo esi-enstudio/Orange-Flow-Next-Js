@@ -1,11 +1,12 @@
-"""Add additive qty-only stock balances and backfill from serial units.
+"""Qty-only stock balances: backfill, then drop the serial schema.
 
 Revision ID: 2026_12_01_qty_only_stock_sales
 Revises: e9f1a2b3c4d5
 Create Date: 2026-12-01 00:00:00.000000
 
-Additive only: serial tables/columns remain so existing code keeps running.
-Task 7 amends this revision for destructive drops.
+Order matters: balances are backfilled from ``serial_units`` first, then the
+serial tables/columns are dropped. Every DDL object is guarded independently so
+replaying the revision is safe.
 """
 
 from typing import Sequence, Union
@@ -18,6 +19,19 @@ revision: str = "2026_12_01_qty_only_stock_sales"
 down_revision: Union[str, None] = "e9f1a2b3c4d5"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
+
+SERIAL_TABLES = ("stock_serial_lines", "sale_serial_lines", "serial_units", "stock_locations")
+SERIAL_LEDGER_COLUMNS = (
+    "serial_unit_id",
+    "serial_number",
+    "location_id",
+    "status_before",
+    "status_after",
+)
+SERIAL_LEDGER_INDEXES = (
+    "ix_inventory_ledger_serial_unit_id",
+    "ix_inventory_ledger_serial_number",
+)
 
 
 def _tables() -> set[str]:
@@ -70,9 +84,6 @@ def _ensure_stock_balances() -> None:
 
     existing_uniques = _unique_constraints("stock_balances")
     if "uq_stock_balance_house_product_location" not in existing_uniques:
-        # SQLite needs batch mode for unique constraints on existing tables; on
-        # fresh create above this is unnecessary but harmless to skip. We only
-        # add when missing. Use create_unique_constraint where supported.
         bind = op.get_bind()
         if bind.dialect.name == "sqlite":
             # SQLite cannot ALTER TABLE ADD CONSTRAINT; create unique index instead.
@@ -102,90 +113,142 @@ def _ensure_ledger_location_key() -> None:
 
 
 def _backfill_stock_balances() -> None:
-    if "stock_balances" not in _tables() or "serial_units" not in _tables():
+    if "stock_balances" not in _tables():
         return
 
-    # Additive backfill: insert missing balance rows from serial unit statuses.
-    # available -> house, assigned/returned with employee -> employee:<id>,
-    # damaged/quarantine or anomalous assigned/returned without employee -> quarantine,
-    # sold -> no balance.
-    # Non-duplicating on replay via NOT EXISTS on the natural key.
-    op.execute(
-        sa.text(
-            """
-            INSERT INTO stock_balances (
-                house_id, product_id, employee_id, location_key, quantity, created_at, updated_at
-            )
-            SELECT
-                src.house_id,
-                src.product_id,
-                src.employee_id,
-                src.location_key,
-                src.quantity,
-                CURRENT_TIMESTAMP,
-                CURRENT_TIMESTAMP
-            FROM (
+    tables = _tables()
+    if "serial_units" in tables:
+        # Backfill from the serial ledger before it is dropped.
+        # available -> house, assigned/returned with employee -> employee:<id>,
+        # damaged/quarantine (and assigned/returned without employee) -> quarantine,
+        # sold -> no current balance.
+        op.execute(
+            sa.text(
+                """
+                INSERT INTO stock_balances (
+                    house_id, product_id, employee_id, location_key, quantity, created_at, updated_at
+                )
                 SELECT
-                    su.house_id,
-                    su.product_id,
-                    CASE
-                        WHEN su.status IN ('assigned', 'returned')
-                            AND su.current_employee_id IS NOT NULL
-                            THEN su.current_employee_id
-                        ELSE NULL
-                    END AS employee_id,
-                    CASE
-                        WHEN su.status = 'available' THEN 'house'
-                        WHEN su.status IN ('damaged', 'quarantine') THEN 'quarantine'
-                        WHEN su.status IN ('assigned', 'returned')
-                            AND su.current_employee_id IS NOT NULL
-                            THEN 'employee:' || CAST(su.current_employee_id AS VARCHAR(40))
-                        WHEN su.status IN ('assigned', 'returned')
-                            AND su.current_employee_id IS NULL
-                            THEN 'quarantine'
-                        ELSE NULL
-                    END AS location_key,
-                    COUNT(*) AS quantity
-                FROM serial_units su
-                WHERE su.status IN ('available', 'assigned', 'returned', 'damaged', 'quarantine')
-                GROUP BY
-                    su.house_id,
-                    su.product_id,
-                    CASE
-                        WHEN su.status IN ('assigned', 'returned')
-                            AND su.current_employee_id IS NOT NULL
-                            THEN su.current_employee_id
-                        ELSE NULL
-                    END,
-                    CASE
-                        WHEN su.status = 'available' THEN 'house'
-                        WHEN su.status IN ('damaged', 'quarantine') THEN 'quarantine'
-                        WHEN su.status IN ('assigned', 'returned')
-                            AND su.current_employee_id IS NOT NULL
-                            THEN 'employee:' || CAST(su.current_employee_id AS VARCHAR(40))
-                        WHEN su.status IN ('assigned', 'returned')
-                            AND su.current_employee_id IS NULL
-                            THEN 'quarantine'
-                        ELSE NULL
-                    END
-            ) src
-            WHERE src.location_key IS NOT NULL
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM stock_balances sb
-                  WHERE sb.house_id = src.house_id
-                    AND sb.product_id = src.product_id
-                    AND sb.location_key = src.location_key
-              )
-            """
+                    src.house_id,
+                    src.product_id,
+                    src.employee_id,
+                    src.location_key,
+                    src.quantity,
+                    CURRENT_TIMESTAMP,
+                    CURRENT_TIMESTAMP
+                FROM (
+                    SELECT
+                        su.house_id,
+                        su.product_id,
+                        CASE
+                            WHEN su.status IN ('assigned', 'returned')
+                                AND su.current_employee_id IS NOT NULL
+                                THEN su.current_employee_id
+                            ELSE NULL
+                        END AS employee_id,
+                        CASE
+                            WHEN su.status = 'available' THEN 'house'
+                            WHEN su.status IN ('damaged', 'quarantine') THEN 'quarantine'
+                            WHEN su.status IN ('assigned', 'returned')
+                                AND su.current_employee_id IS NOT NULL
+                                THEN 'employee:' || CAST(su.current_employee_id AS VARCHAR(40))
+                            WHEN su.status IN ('assigned', 'returned')
+                                AND su.current_employee_id IS NULL
+                                THEN 'quarantine'
+                            ELSE NULL
+                        END AS location_key,
+                        COUNT(*) AS quantity
+                    FROM serial_units su
+                    WHERE su.status IN ('available', 'assigned', 'returned', 'damaged', 'quarantine')
+                    GROUP BY
+                        su.house_id,
+                        su.product_id,
+                        CASE
+                            WHEN su.status IN ('assigned', 'returned')
+                                AND su.current_employee_id IS NOT NULL
+                                THEN su.current_employee_id
+                            ELSE NULL
+                        END,
+                        CASE
+                            WHEN su.status = 'available' THEN 'house'
+                            WHEN su.status IN ('damaged', 'quarantine') THEN 'quarantine'
+                            WHEN su.status IN ('assigned', 'returned')
+                                AND su.current_employee_id IS NOT NULL
+                                THEN 'employee:' || CAST(su.current_employee_id AS VARCHAR(40))
+                            WHEN su.status IN ('assigned', 'returned')
+                                AND su.current_employee_id IS NULL
+                                THEN 'quarantine'
+                            ELSE NULL
+                        END
+                ) src
+                WHERE src.location_key IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM stock_balances sb
+                      WHERE sb.house_id = src.house_id
+                        AND sb.product_id = src.product_id
+                        AND sb.location_key = src.location_key
+                  )
+                """
+            )
         )
-    )
+
+    if "inventory_ledger" in tables and "stock_locations" in tables:
+        ledger_columns = _columns("inventory_ledger")
+        if "location_key" in ledger_columns and "location_id" in ledger_columns:
+            op.execute(
+                sa.text(
+                    """
+                    UPDATE inventory_ledger
+                    SET location_key = (
+                        SELECT sl.location_key
+                        FROM stock_locations sl
+                        WHERE sl.id = inventory_ledger.location_id
+                    )
+                    WHERE location_key IS NULL
+                      AND location_id IS NOT NULL
+                    """
+                )
+            )
+
+
+def _drop_serial_schema() -> None:
+    bind = op.get_bind()
+    is_sqlite = bind.dialect.name == "sqlite"
+
+    # The ledger's serial columns (and the FK constraints they create) must go
+    # before the serial tables: PostgreSQL refuses to drop a table while another
+    # table still references it.
+    if "inventory_ledger" in _tables():
+        existing_indexes = _indexes("inventory_ledger")
+        for name in SERIAL_LEDGER_INDEXES:
+            if name in existing_indexes:
+                op.drop_index(name, table_name="inventory_ledger")
+
+        ledger_columns = _columns("inventory_ledger")
+        removable = [name for name in SERIAL_LEDGER_COLUMNS if name in ledger_columns]
+        if removable:
+            with op.batch_alter_table("inventory_ledger") as batch_op:
+                for name in removable:
+                    batch_op.drop_column(name)
+
+    # Children first, and CASCADE on PostgreSQL so any FK still pointing at a
+    # serial table (for example a leftover constraint) cannot block the drop.
+    tables = _tables()
+    for table in SERIAL_TABLES:
+        if table not in tables:
+            continue
+        if is_sqlite:
+            op.drop_table(table)
+        else:
+            bind.execute(sa.text(f'DROP TABLE IF EXISTS "{table}" CASCADE'))
 
 
 def upgrade() -> None:
     _ensure_stock_balances()
     _ensure_ledger_location_key()
     _backfill_stock_balances()
+    _drop_serial_schema()
 
 
 def downgrade() -> None:
