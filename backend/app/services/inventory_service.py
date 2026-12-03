@@ -783,7 +783,9 @@ async def get_stock_balance(
     else:
         query = query.where(StockBalance.employee_id == employee_id)
     if for_update:
-        query = query.with_for_update()
+        # StockBalance.product is eager/outer-joined. PostgreSQL rejects
+        # locking the nullable side of that join. Lock only StockBalance.
+        query = query.with_for_update(of=StockBalance)
     return (await db.execute(query)).scalar_one_or_none()
 
 

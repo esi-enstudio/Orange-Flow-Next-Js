@@ -99,19 +99,10 @@ async def test_receiving_issue_return_flow_over_http(api, db, data):
     )
     assert created.status_code == 201, created.text
     doc = created.json()["data"]
-    assert doc["status"] == "draft"
+    assert doc["status"] == "posted"
     assert doc["document_no"].startswith("GRN-")
     assert doc["total_quantity"] == 2
     assert "serials_count" not in doc and "serials" not in doc
-
-    summary = await client.get("/api/v1/inventory/summary", headers=headers)
-    assert summary.json()["data"]["house"]["available"] == 0
-
-    posted = await client.post(
-        f"/api/v1/inventory/receipts/{doc['id']}/post", headers=headers
-    )
-    assert posted.status_code == 200, posted.text
-    assert posted.json()["data"]["status"] == "posted"
 
     summary = await client.get("/api/v1/inventory/summary", headers=headers)
     assert summary.json()["data"]["house"]["available"] == 2
@@ -213,9 +204,9 @@ async def test_large_qty_receiving_is_queued_then_posted_over_http(api, db, data
     else:
         receipt_id = created.json()["data"]["id"]
 
-    posted = await client.post(f"/api/v1/inventory/receipts/{receipt_id}/post", headers=headers)
-    assert posted.status_code == 200, posted.text
-    assert posted.json()["data"]["status"] == "posted"
+    receipt = await client.get(f"/api/v1/inventory/receipts/{receipt_id}", headers=headers)
+    assert receipt.status_code == 200, receipt.text
+    assert receipt.json()["data"]["status"] == "posted"
 
 
 async def test_large_draft_delete_is_queued_and_house_scoped(api, db, data, monkeypatch):
@@ -245,22 +236,9 @@ async def test_large_draft_delete_is_queued_and_house_scoped(api, db, data, monk
         data["house"], ("inventory.delete.permanent",), role_name="admin"
     )
     deleted = await client.delete(f"/api/v1/inventory/receipts/{receipt_id}", headers=headers)
-    assert deleted.status_code == 202, deleted.text
-    delete_job = deleted.json()["job"]
-    assert delete_job["operation"] == "delete"
-    assert delete_job["record_id"] == receipt_id
-    await asyncio.gather(*list(inventory_router._receipt_job_tasks))
+    assert deleted.status_code == 409, deleted.text
 
-    status_response = await client.get(
-        "/api/v1/inventory/receipts/jobs", headers=headers
-    )
-    completed_delete = next(
-        job
-        for job in status_response.json()["data"]
-        if job["job_id"] == delete_job["job_id"]
-    )
-    assert completed_delete["status"] == "completed"
-    assert await db.get(StockDocument, receipt_id) is None
+    assert await db.get(StockDocument, receipt_id) is not None
 
 
 async def test_cross_house_header_is_forbidden(api, db, data):
@@ -337,26 +315,7 @@ async def test_permanent_delete_removes_draft_and_rejects_posted_receipts(api, d
         json={"product_id": data["product"].id, "quantity": 1},
     )
     assert created.status_code == 201, created.text
-    draft_id = created.json()["data"]["id"]
-
-    app.dependency_overrides[get_current_user] = lambda: _user(
-        data["house"], ("inventory.delete.permanent",), role_name="admin"
-    )
-    deleted = await client.delete(f"/api/v1/inventory/receipts/{draft_id}", headers=headers)
-    assert deleted.status_code == 204, deleted.text
-    assert await db.get(StockDocument, draft_id) is None
-
-    app.dependency_overrides[get_current_user] = lambda: _user(
-        data["house"], ("inventory.view", "inventory.receive")
-    )
-    posted_create = await client.post(
-        "/api/v1/inventory/receipts",
-        headers=headers,
-        json={"product_id": data["product"].id, "quantity": 1},
-    )
-    posted_id = posted_create.json()["data"]["id"]
-    posted = await client.post(f"/api/v1/inventory/receipts/{posted_id}/post", headers=headers)
-    assert posted.status_code == 200
+    posted_id = created.json()["data"]["id"]
 
     app.dependency_overrides[get_current_user] = lambda: _user(
         data["house"], ("inventory.delete.permanent",), role_name="admin"
@@ -409,11 +368,7 @@ async def test_multi_product_receipt_keeps_one_line_and_batch_per_product(api, d
     assert [line["product_id"] for line in doc["lines"]] == [data["product"].id, scratch.id]
     assert [line["quantity"] for line in doc["lines"]] == [2, 1]
 
-    posted = await client.post(
-        f"/api/v1/inventory/receipts/{doc['id']}/post", headers=headers
-    )
-    assert posted.status_code == 200, posted.text
-    assert posted.json()["data"]["status"] == "posted"
+    assert doc["status"] == "posted"
 
     summary = await client.get(
         "/api/v1/inventory/summary",
@@ -536,10 +491,7 @@ async def test_product_lookup_reports_available_stock_and_filters_in_stock_only(
         json={"product_id": stocked.id, "quantity": 4},
     )
     assert receipt.status_code == 201, receipt.text
-    posted = await client.post(
-        f"/api/v1/inventory/receipts/{receipt.json()['data']['id']}/post", headers=headers
-    )
-    assert posted.status_code == 200, posted.text
+    assert receipt.json()["data"]["status"] == "posted"
 
     everything = await client.get("/api/v1/inventory/products", headers=headers, params={"search": "SIM-QTY"})
     assert everything.status_code == 200
@@ -611,10 +563,7 @@ async def test_multi_product_issue_creates_one_line_per_product(api, db, data):
     )
     assert received.status_code == 201, received.text
     receipt_id = received.json()["data"]["id"]
-    posted = await client.post(
-        f"/api/v1/inventory/receipts/{receipt_id}/post", headers=headers
-    )
-    assert posted.status_code == 200, posted.text
+    assert received.json()["data"]["status"] == "posted"
 
     issued = await client.post(
         "/api/v1/inventory/issues",
@@ -695,11 +644,6 @@ async def test_stock_balances_endpoint_is_house_scoped_and_quantity_only(api, db
         json={"product_id": data["product"].id, "quantity": 2},
     )
     assert created.status_code == 201, created.text
-    await client.post(
-        f"/api/v1/inventory/receipts/{created.json()['data']['id']}/post",
-        headers=headers,
-    )
-
     response = await client.get("/api/v1/inventory/stock-balances", headers=headers)
     assert response.status_code == 200, response.text
     rows = response.json()["data"]

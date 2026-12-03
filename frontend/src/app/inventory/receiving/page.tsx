@@ -12,16 +12,19 @@ import {
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "react-hot-toast";
 
 import axios from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
+import { DateRangePicker } from "@/components/date-picker/DateRangePicker";
 import PageGuideModal from "@/components/PageGuideModal";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
@@ -105,6 +108,20 @@ interface ReceiptDetail extends ReceiptRow {
   lines: ReceiptLine[];
 }
 
+interface ReceiptFilters {
+  status: string;
+  productId: string;
+  dateFrom: string;
+  dateTo: string;
+}
+
+const EMPTY_RECEIPT_FILTERS: ReceiptFilters = {
+  status: "",
+  productId: "",
+  dateFrom: "",
+  dateTo: "",
+};
+
 const emptyForm = {
   supplier: "Banglalink",
   purchase_reference: "",
@@ -125,7 +142,16 @@ export default function StockReceivingPage() {
   const [pagination, setPagination] = useState<PaginationMeta | null>(null);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
+  const [appliedFilters, setAppliedFilters] = useState<ReceiptFilters>({
+    ...EMPTY_RECEIPT_FILTERS,
+  });
+  const [draftFilters, setDraftFilters] = useState<ReceiptFilters>({
+    ...EMPTY_RECEIPT_FILTERS,
+  });
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filterProductsById, setFilterProductsById] = useState<Record<number, ProductOption>>({});
+  const [filterProductResultIds, setFilterProductResultIds] = useState<number[]>([]);
+  const [filterProductsLoading, setFilterProductsLoading] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
 
   const [productsById, setProductsById] = useState<Record<number, ProductOption>>({});
@@ -147,6 +173,8 @@ export default function StockReceivingPage() {
   const [deleteConfirm, setDeleteConfirm] = useState<ReceiptRow | null>(null);
   const [deletingReceiptId, setDeletingReceiptId] = useState<number | null>(null);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const filterProductSearchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const filterProductSearchRequest = useRef(0);
   const knownJobStatuses = useRef<Record<string, ReceiptJob["status"]>>({});
   const jobsErrorShown = useRef(false);
 
@@ -177,6 +205,28 @@ export default function StockReceivingPage() {
         group: product.category,
       }));
   }, [formRows, productResultIds, productsById]);
+
+  const filterProductItems = useMemo(() => {
+    const ids = [...filterProductResultIds];
+    const selectedProductId = Number(draftFilters.productId);
+    if (selectedProductId && filterProductsById[selectedProductId] && !ids.includes(selectedProductId)) {
+      ids.push(selectedProductId);
+    }
+    return ids
+      .map((id) => filterProductsById[id])
+      .filter((product): product is ProductOption => Boolean(product))
+      .map((product) => ({
+        id: product.id,
+        label: product.product_name,
+        sublabel: product.product_code,
+        badge: product.category,
+      }));
+  }, [draftFilters.productId, filterProductResultIds, filterProductsById]);
+
+  const activeFilterCount =
+    Number(Boolean(appliedFilters.status)) +
+    Number(Boolean(appliedFilters.productId)) +
+    Number(Boolean(appliedFilters.dateFrom || appliedFilters.dateTo));
 
   // The receiving voucher belongs to the house picked inside the modal, not
   // necessarily the globally active house.
@@ -226,7 +276,10 @@ export default function StockReceivingPage() {
         per_page: PER_PAGE,
       };
       if (search) params.search = search;
-      if (statusFilter) params.status = statusFilter;
+      if (appliedFilters.status) params.status = appliedFilters.status;
+      if (appliedFilters.productId) params.product_id = Number(appliedFilters.productId);
+      if (appliedFilters.dateFrom) params.date_from = appliedFilters.dateFrom;
+      if (appliedFilters.dateTo) params.date_to = appliedFilters.dateTo;
       const res = await axios.get("/v1/inventory/receipts", {
         params,
         headers: houseHeaders(houseId),
@@ -238,7 +291,22 @@ export default function StockReceivingPage() {
     } finally {
       setLoading(false);
     }
-  }, [houseId, page, search, statusFilter, t]);
+  }, [appliedFilters, houseId, page, search, t]);
+
+  useEffect(() => {
+    filterProductSearchRequest.current += 1;
+    if (filterProductSearchTimer.current) clearTimeout(filterProductSearchTimer.current);
+    setAppliedFilters({ ...EMPTY_RECEIPT_FILTERS });
+    setDraftFilters({ ...EMPTY_RECEIPT_FILTERS });
+    setPage(1);
+    setFilterProductsById({});
+    setFilterProductResultIds([]);
+    setFilterProductsLoading(false);
+    return () => {
+      filterProductSearchRequest.current += 1;
+      if (filterProductSearchTimer.current) clearTimeout(filterProductSearchTimer.current);
+    };
+  }, [houseId]);
 
   const fetchReceiptJobs = useCallback(async () => {
     if (!houseId) return;
@@ -399,6 +467,75 @@ export default function StockReceivingPage() {
     }, 250);
   };
 
+  const fetchFilterProducts = useCallback(
+    async (value: string) => {
+      const requestId = ++filterProductSearchRequest.current;
+      const query = value.trim();
+      if (!houseId) return;
+
+      try {
+        const params: Record<string, string | number> = query
+          ? { search: query, limit: 30 }
+          : { limit: 100 };
+        const res = await axios.get("/v1/inventory/products", {
+          params,
+          headers: houseHeaders(houseId),
+        });
+        if (requestId !== filterProductSearchRequest.current) return;
+        const options = (res.data.data || []) as ProductOption[];
+        setFilterProductsById((current) => ({
+          ...current,
+          ...Object.fromEntries(options.map((product) => [product.id, product])),
+        }));
+        setFilterProductResultIds(options.map((product) => product.id));
+      } catch (err) {
+        if (requestId === filterProductSearchRequest.current) {
+          toast.error(apiError(err, t("inventory.common.error_generic")).message);
+        }
+      } finally {
+        if (requestId === filterProductSearchRequest.current) setFilterProductsLoading(false);
+      }
+    },
+    [houseId, t]
+  );
+
+  const searchFilterProducts = useCallback(
+    (value: string) => {
+      filterProductSearchRequest.current += 1;
+      if (filterProductSearchTimer.current) clearTimeout(filterProductSearchTimer.current);
+      if (value.trim()) setFilterProductResultIds([]);
+      setFilterProductsLoading(true);
+      filterProductSearchTimer.current = setTimeout(() => {
+        void fetchFilterProducts(value);
+      }, 250);
+    },
+    [fetchFilterProducts]
+  );
+
+  const openFilterDrawer = () => {
+    setDraftFilters({ ...appliedFilters });
+    setFiltersOpen(true);
+    if (filterProductResultIds.length === 0) void fetchFilterProducts("");
+  };
+
+  const closeFilterDrawer = () => {
+    setDraftFilters({ ...appliedFilters });
+    setFiltersOpen(false);
+  };
+
+  const applyFilters = () => {
+    setAppliedFilters({ ...draftFilters });
+    setPage(1);
+    setFiltersOpen(false);
+  };
+
+  const resetFilters = () => {
+    setAppliedFilters({ ...EMPTY_RECEIPT_FILTERS });
+    setDraftFilters({ ...EMPTY_RECEIPT_FILTERS });
+    setPage(1);
+    setFiltersOpen(false);
+  };
+
   const handleSearch = (value: string) => {
     setSearch(value);
     if (searchTimer.current) clearTimeout(searchTimer.current);
@@ -444,7 +581,7 @@ export default function StockReceivingPage() {
   };
 
   const addFormRow = () => {
-    setFormRows((current) => [...current, createFormRow()]);
+    setFormRows((current) => [createFormRow(), ...current]);
   };
 
   const removeFormRow = (key: string) => {
@@ -637,29 +774,156 @@ export default function StockReceivingPage() {
         </div>
       ) : (
         <>
-          <div className="flex flex-col sm:flex-row gap-2">
+          <div className="flex gap-2">
             <div className="relative flex-1">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
                 value={search}
                 onChange={(event) => handleSearch(event.target.value)}
                 placeholder={t("inventory.common.search_placeholder")}
-                className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-9 pr-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
+                className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-9 pr-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
               />
             </div>
-            <select
-              value={statusFilter}
-              onChange={(event) => {
-                setStatusFilter(event.target.value);
-                setPage(1);
-              }}
-              className="rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
+            <button
+              type="button"
+              onClick={openFilterDrawer}
+              aria-haspopup="dialog"
+              aria-expanded={filtersOpen}
+              aria-controls="receiving-filter-drawer"
+              className="relative inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
             >
-              <option value="">{t("inventory.common.all_status")}</option>
-              <option value="draft">{t("inventory.status.draft")}</option>
-              <option value="posted">{t("inventory.status.posted")}</option>
-            </select>
+              <SlidersHorizontal className="w-4 h-4" />
+              <span className="hidden sm:inline">{t("inventory.receiving.filters.open")}</span>
+              {activeFilterCount > 0 ? (
+                <span className="inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-primary-600 px-1 text-[11px] font-bold text-white">
+                  {activeFilterCount}
+                </span>
+              ) : null}
+            </button>
           </div>
+
+          <AnimatePresence>
+            {filtersOpen ? (
+              <>
+                <motion.button
+                  type="button"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  onClick={closeFilterDrawer}
+                  aria-label={t("common.close")}
+                  className="fixed inset-0 z-[100] bg-black/30 backdrop-blur-sm cursor-pointer"
+                />
+                <motion.aside
+                  id="receiving-filter-drawer"
+                  initial={{ x: "100%" }}
+                  animate={{ x: 0 }}
+                  exit={{ x: "100%" }}
+                  transition={{ type: "spring", damping: 25, stiffness: 200 }}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={t("inventory.receiving.filters.title")}
+                  className="fixed inset-y-0 right-0 z-[101] flex w-full flex-col bg-white shadow-2xl dark:bg-slate-900 sm:max-w-md"
+                >
+                  <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-5 py-4 dark:border-slate-800">
+                    <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                      {t("inventory.receiving.filters.title")}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={closeFilterDrawer}
+                      aria-label={t("common.close")}
+                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-600 dark:hover:text-gray-300 transition-colors cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+                    <EntitySelector
+                      label={t("inventory.receiving.filters.status")}
+                      items={[
+                        { id: "draft", label: t("inventory.status.draft") },
+                        { id: "posted", label: t("inventory.status.posted") },
+                      ]}
+                      selectedIds={draftFilters.status ? [draftFilters.status] : []}
+                      onChange={(ids) =>
+                        setDraftFilters((current) => ({
+                          ...current,
+                          status: String(ids[0] ?? ""),
+                        }))
+                      }
+                      placeholder={t("inventory.receiving.filters.status_placeholder")}
+                      searchPlaceholder={t("inventory.receiving.filters.status")}
+                      emptyMessage={t("inventory.receiving.filters.status_placeholder")}
+                      noResultsMessage={t("inventory.receiving.filters.status_placeholder")}
+                      single
+                      portal
+                      clearLabel={t("common.clear")}
+                    />
+
+                    <EntitySelector
+                      label={t("inventory.receiving.filters.product")}
+                      items={filterProductItems}
+                      selectedIds={draftFilters.productId ? [Number(draftFilters.productId)] : []}
+                      onChange={(ids) =>
+                        setDraftFilters((current) => ({
+                          ...current,
+                          productId: ids[0] === undefined ? "" : String(ids[0]),
+                        }))
+                      }
+                      placeholder={t("inventory.receiving.filters.product_placeholder")}
+                      searchPlaceholder={t("inventory.receiving.filters.product_search")}
+                      emptyMessage={
+                        filterProductsLoading
+                          ? t("inventory.receiving.filters.products_loading")
+                          : t("inventory.receiving.filters.no_products")
+                      }
+                      noResultsMessage={t("inventory.receiving.filters.no_products")}
+                      disabled={!houseId}
+                      single
+                      portal
+                      remoteSearch
+                      onSearchChange={searchFilterProducts}
+                      clearLabel={t("common.clear")}
+                    />
+
+                    <DateRangePicker
+                      label={t("inventory.receiving.filters.date_range")}
+                      value={{
+                        from: draftFilters.dateFrom || null,
+                        to: draftFilters.dateTo || null,
+                      }}
+                      onChange={(range) =>
+                        setDraftFilters((current) => ({
+                          ...current,
+                          dateFrom: range.from ?? "",
+                          dateTo: range.to ?? "",
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className="space-y-2 border-t border-gray-100 px-5 py-4 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-gray-200 px-4 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-slate-700 dark:text-gray-200 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      {t("inventory.receiving.filters.reset")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={applyFilters}
+                      className="inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-primary-600 px-4 text-sm font-semibold text-white hover:bg-primary-700 cursor-pointer"
+                    >
+                      {t("inventory.receiving.filters.apply")}
+                    </button>
+                  </div>
+                </motion.aside>
+              </>
+            ) : null}
+          </AnimatePresence>
 
           {visibleReceiptJobs.length > 0 && !jobsSectionDismissed ? (
             <section className="rounded-2xl border border-primary-100 dark:border-slate-700 bg-primary-50/60 dark:bg-slate-900 p-4">
@@ -1054,7 +1318,16 @@ export default function StockReceivingPage() {
                   <p className="text-xs text-red-600 dark:text-red-400">{fieldErrors.products}</p>
                 ) : null}
 
-                <div className="space-y-3">
+                <div className="overflow-hidden rounded-2xl border border-gray-200 dark:border-slate-800">
+                  <div className="hidden sm:grid grid-cols-[40px_minmax(220px,1fr)_145px_95px_120px_44px] items-center gap-2 border-b border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-800/60 px-3 py-2 text-[11px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                    <span>#</span>
+                    <span>{t("inventory.common.product")}</span>
+                    <span>{t("inventory.receiving.lifting_price")}</span>
+                    <span>{t("inventory.common.quantity")}</span>
+                    <span>{t("inventory.receiving.amount")}</span>
+                    <span className="sr-only">{t("common.action")}</span>
+                  </div>
+
                   {formRows.map((row, index) => {
                     const product = row.product_id
                       ? productsById[Number(row.product_id)]
@@ -1064,57 +1337,145 @@ export default function StockReceivingPage() {
                     return (
                       <div
                         key={row.key}
-                        className="rounded-2xl border border-gray-200 dark:border-slate-800 bg-gray-50/40 dark:bg-slate-800/20 p-3"
+                        className="border-b border-gray-200 last:border-b-0 dark:border-slate-800"
                       >
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                          <span className="inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-md bg-primary-100 dark:bg-primary-900/30 text-[11px] font-bold text-primary-700 dark:text-primary-300">
+                        <div className="hidden sm:grid grid-cols-[40px_minmax(220px,1fr)_145px_95px_120px_44px] items-start gap-2 px-3 py-3">
+                          <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-primary-100 text-[11px] font-bold text-primary-700 dark:bg-primary-900/30 dark:text-primary-300">
                             {index + 1}
                           </span>
+
+                          <EntitySelector
+                            label={t("inventory.common.product")}
+                            hideLabel
+                            items={productItems}
+                            selectedIds={row.product_id ? [Number(row.product_id)] : []}
+                            onChange={(ids) => {
+                              updateFormRow(row.key, {
+                                product_id: ids[0] != null ? String(ids[0]) : "",
+                              });
+                              setFieldErrors((current) => ({
+                                ...current,
+                                products: "",
+                                [`quantity_${row.key}`]: "",
+                              }));
+                            }}
+                            onSearchChange={searchProducts}
+                            remoteSearch
+                            placeholder={t("inventory.receiving.products_placeholder")}
+                            searchPlaceholder={t("inventory.receiving.product_search")}
+                            emptyMessage={t("inventory.receiving.no_products")}
+                            noResultsMessage={t("inventory.receiving.no_products_search")}
+                            clearLabel={t("inventory.common.clear")}
+                            showSelectAll={false}
+                            closeOnSelect
+                            single
+                            disabled={saving}
+                            required
+                            portal
+                          />
+
+                          <input
+                            value={product ? price.toFixed(2) : ""}
+                            readOnly
+                            disabled={saving}
+                            placeholder="0.00"
+                            aria-label={t("inventory.receiving.lifting_price")}
+                            className="h-11 min-h-[44px] w-full rounded-xl border border-gray-200 bg-gray-50 px-3 text-sm text-gray-700 outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-gray-200 cursor-default"
+                          />
+
+                          <input
+                            type="number"
+                            min={1}
+                            step={1}
+                            inputMode="numeric"
+                            value={row.quantity}
+                            onChange={(event) => {
+                              updateFormRow(row.key, { quantity: event.target.value });
+                              setFieldErrors((current) => ({
+                                ...current,
+                                [`quantity_${row.key}`]: "",
+                              }));
+                            }}
+                            disabled={saving}
+                            placeholder="0"
+                            aria-label={t("inventory.common.quantity")}
+                            className="h-11 min-h-[44px] w-full rounded-xl border border-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900"
+                          />
+
+                          <input
+                            value={product ? (price * quantity).toFixed(2) : ""}
+                            readOnly
+                            disabled={saving}
+                            placeholder="0.00"
+                            aria-label={t("inventory.receiving.amount")}
+                            className="h-11 min-h-[44px] w-full rounded-xl border border-gray-200 bg-gray-50 px-3 text-sm font-semibold text-right text-gray-800 outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-gray-100 cursor-default"
+                          />
+
                           <button
                             type="button"
                             onClick={() => removeFormRow(row.key)}
                             disabled={saving || formRows.length <= 1}
                             title={t("inventory.receiving.remove_product")}
                             aria-label={t("inventory.receiving.remove_product")}
-                            className="p-2 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                            className="flex h-11 w-11 items-center justify-center rounded-lg text-red-500 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer dark:hover:bg-red-500/10"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="h-4 w-4" />
                           </button>
+
+                          {fieldErrors[`quantity_${row.key}`] ? (
+                            <p className="col-start-3 col-span-3 text-xs text-red-600 dark:text-red-400">
+                              {fieldErrors[`quantity_${row.key}`]}
+                            </p>
+                          ) : null}
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                          <div className="sm:col-span-5">
-                            <EntitySelector
-                              label={t("inventory.common.product")}
-                              items={productItems}
-                              selectedIds={row.product_id ? [Number(row.product_id)] : []}
-                              onChange={(ids) => {
-                                updateFormRow(row.key, {
-                                  product_id: ids[0] != null ? String(ids[0]) : "",
-                                });
-                                setFieldErrors((current) => ({
-                                  ...current,
-                                  products: "",
-                                  [`quantity_${row.key}`]: "",
-                                }));
-                              }}
-                              onSearchChange={searchProducts}
-                              remoteSearch
-                              placeholder={t("inventory.receiving.products_placeholder")}
-                              searchPlaceholder={t("inventory.receiving.product_search")}
-                              emptyMessage={t("inventory.receiving.no_products")}
-                              noResultsMessage={t("inventory.receiving.no_products_search")}
-                              clearLabel={t("inventory.common.clear")}
-                              showSelectAll={false}
-                              closeOnSelect
-                              single
-                              disabled={saving}
-                              required
-                              portal
-                            />
+                        <div className="grid grid-cols-1 gap-2 p-3 sm:hidden">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-primary-100 text-[11px] font-bold text-primary-700 dark:bg-primary-900/30 dark:text-primary-300">
+                              {index + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => removeFormRow(row.key)}
+                              disabled={saving || formRows.length <= 1}
+                              title={t("inventory.receiving.remove_product")}
+                              aria-label={t("inventory.receiving.remove_product")}
+                              className="flex h-11 w-11 items-center justify-center rounded-lg text-red-500 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer dark:hover:bg-red-500/10"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
                           </div>
 
-                          <div className="sm:col-span-3">
+                          <EntitySelector
+                            label={t("inventory.common.product")}
+                            items={productItems}
+                            selectedIds={row.product_id ? [Number(row.product_id)] : []}
+                            onChange={(ids) => {
+                              updateFormRow(row.key, {
+                                product_id: ids[0] != null ? String(ids[0]) : "",
+                              });
+                              setFieldErrors((current) => ({
+                                ...current,
+                                products: "",
+                                [`quantity_${row.key}`]: "",
+                              }));
+                            }}
+                            onSearchChange={searchProducts}
+                            remoteSearch
+                            placeholder={t("inventory.receiving.products_placeholder")}
+                            searchPlaceholder={t("inventory.receiving.product_search")}
+                            emptyMessage={t("inventory.receiving.no_products")}
+                            noResultsMessage={t("inventory.receiving.no_products_search")}
+                            clearLabel={t("inventory.common.clear")}
+                            showSelectAll={false}
+                            closeOnSelect
+                            single
+                            disabled={saving}
+                            required
+                            portal
+                          />
+
+                          <div className="grid grid-cols-2 gap-2">
                             <Field label={t("inventory.receiving.lifting_price")}>
                               <input
                                 value={product ? price.toFixed(2) : ""}
@@ -1122,12 +1483,9 @@ export default function StockReceivingPage() {
                                 disabled={saving}
                                 placeholder="0.00"
                                 aria-label={t("inventory.receiving.lifting_price")}
-                                className="w-full h-11 min-h-[44px] rounded-xl border border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-800 px-3 text-sm text-gray-700 dark:text-gray-200 outline-none cursor-default"
+                                className="h-11 min-h-[44px] w-full rounded-xl border border-gray-200 bg-gray-50 px-3 text-sm text-gray-700 outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-gray-200 cursor-default"
                               />
                             </Field>
-                          </div>
-
-                          <div className="sm:col-span-2">
                             <Field label={t("inventory.common.quantity")}>
                               <input
                                 type="number"
@@ -1144,30 +1502,29 @@ export default function StockReceivingPage() {
                                 }}
                                 disabled={saving}
                                 placeholder="0"
-                                className="w-full h-11 min-h-[44px] rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-sm outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
+                                aria-label={t("inventory.common.quantity")}
+                                className="h-11 min-h-[44px] w-full rounded-xl border border-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900"
                               />
                             </Field>
                           </div>
 
-                          <div className="sm:col-span-2">
-                            <Field label={t("inventory.receiving.amount")}>
-                              <input
-                                value={product ? (price * quantity).toFixed(2) : ""}
-                                readOnly
-                                disabled={saving}
-                                placeholder="0.00"
-                                aria-label={t("inventory.receiving.amount")}
-                                className="w-full h-11 min-h-[44px] rounded-xl border border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-800 px-3 text-sm font-semibold text-right text-gray-800 dark:text-gray-100 outline-none cursor-default"
-                              />
-                            </Field>
-                          </div>
+                          <Field label={t("inventory.receiving.amount")}>
+                            <input
+                              value={product ? (price * quantity).toFixed(2) : ""}
+                              readOnly
+                              disabled={saving}
+                              placeholder="0.00"
+                              aria-label={t("inventory.receiving.amount")}
+                              className="h-11 min-h-[44px] w-full rounded-xl border border-gray-200 bg-gray-50 px-3 text-sm font-semibold text-right text-gray-800 outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-gray-100 cursor-default"
+                            />
+                          </Field>
+
+                          {fieldErrors[`quantity_${row.key}`] ? (
+                            <p className="text-xs text-red-600 dark:text-red-400">
+                              {fieldErrors[`quantity_${row.key}`]}
+                            </p>
+                          ) : null}
                         </div>
-
-                        {fieldErrors[`quantity_${row.key}`] ? (
-                          <p className="mt-1 text-xs text-red-600 dark:text-red-400">
-                            {fieldErrors[`quantity_${row.key}`]}
-                          </p>
-                        ) : null}
                       </div>
                     );
                   })}

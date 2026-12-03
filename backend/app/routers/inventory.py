@@ -131,6 +131,12 @@ async def _run_receipt_job(job_id: str) -> None:
                         user_id=job["owner_id"],
                         data=payload,
                     )
+                    doc = await svc.post_receipt(
+                        db,
+                        house_id=job["house_id"],
+                        doc_id=doc.id,
+                        user_id=job["owner_id"],
+                    )
                     await db.commit()
                     try:
                         await log_activity(
@@ -143,6 +149,7 @@ async def _run_receipt_job(job_id: str) -> None:
                             record_identifier=doc.document_no,
                             new_values={
                                 "document_type": "receipt",
+                                "status": "posted",
                                 "quantity": doc.total_quantity,
                             },
                             request=job["request"],
@@ -600,6 +607,12 @@ async def create_receipt(
         )
 
     doc = await svc.create_receipt(db, house_id=house_id, user_id=current_user.id, data=payload)
+    doc = await svc.post_receipt(
+        db,
+        house_id=house_id,
+        doc_id=doc.id,
+        user_id=current_user.id,
+    )
     response_data = _doc_out(doc)
     # Commit the receiving on its own (one large voucher is one transaction):
     # a failed audit insert must never leave a saved voucher reported as a 500.
@@ -613,7 +626,11 @@ async def create_receipt(
             action="create",
             record_id=doc.id,
             record_identifier=doc.document_no,
-            new_values={"document_type": "receipt", "quantity": doc.total_quantity},
+            new_values={
+                "document_type": "receipt",
+                "status": "posted",
+                "quantity": doc.total_quantity,
+            },
             request=request,
             status_code=201,
         )
