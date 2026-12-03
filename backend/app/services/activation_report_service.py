@@ -140,6 +140,10 @@ class ActivationReportService:
         column_key: Optional[str] = None,
         extra_where=None,
     ) -> int:
+        if retailer_ids is not None and not retailer_ids:
+            return 0
+        if retailer_codes is not None and not retailer_codes:
+            return 0
         q = select(func.count()).select_from(Activation).where(
             Activation.house_id == self.house_id,
             Activation.activation_date >= (start_date or self.month_start),
@@ -166,6 +170,10 @@ class ActivationReportService:
         return res.scalar_one_or_none()
 
     async def _count_activations_for_date(self, target_date: date, retailer_ids: Optional[set[int]] = None, retailer_codes: Optional[list[str]] = None, role: Optional[str] = None, apply_to: Optional[str] = None, column_key: Optional[str] = None, extra_where=None) -> int:
+        if retailer_ids is not None and not retailer_ids:
+            return 0
+        if retailer_codes is not None and not retailer_codes:
+            return 0
         q = select(func.count()).select_from(Activation).where(
             Activation.house_id == self.house_id,
             Activation.activation_date == target_date,
@@ -181,6 +189,10 @@ class ActivationReportService:
         return res.scalar() or 0
 
     async def _count_active_days(self, retailer_ids: Optional[set[int]] = None, retailer_codes: Optional[list[str]] = None, start_date: Optional[date] = None, end_date: Optional[date] = None, threshold: int = 1, role: Optional[str] = None, apply_to: Optional[str] = None, column_key: Optional[str] = None, extra_where=None) -> int:
+        if retailer_ids is not None and not retailer_ids:
+            return 0
+        if retailer_codes is not None and not retailer_codes:
+            return 0
         q = select(Activation.activation_date, func.count()).where(
             Activation.house_id == self.house_id,
             Activation.activation_date >= (start_date or self.month_start),
