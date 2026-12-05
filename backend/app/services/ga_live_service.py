@@ -726,23 +726,21 @@ class GaLiveQueryBuilder:
             rso_code = emp_id_to_code.get(rso_emp_id)
             rso_own = 0
             rso_market = 0
+            # Own GA is counted by the RSO's assisted code under the "own_ga"
+            # column rule. It is intentionally NOT limited to retailers assigned
+            # to the RSO: an assisted-code activation must count as own even when
+            # the retailer record is unassigned/missing (matches BP own behavior
+            # and the activation-report definition).
+            if rso_code:
+                own_q = base_act_rso_own.where(LiveActivation.retailer_code == rso_code)
+                if all_bp_codes_for_house:
+                    own_q = own_q.where(LiveActivation.retailer_code.notin_(all_bp_codes_for_house))
+                res = await self.db.execute(select(func.count()).select_from(own_q.subquery()))
+                rso_own = res.scalar() or 0
+            # Market GA is counted under its own column rule over the RSO's
+            # assigned retailers, then this RSO's own-code activations on those
+            # retailers are removed (so total = own + market, no double count).
             if rso_ret_ids:
-                if rso_code:
-                    # Own GA is counted under the "own_ga" column rule so it can
-                    # be filtered independently of Market GA.
-                    own_q = base_act_rso_own.where(
-                        and_(
-                            LiveActivation.retailer_code == rso_code,
-                            LiveActivation.retailer_id.in_(rso_ret_ids),
-                        )
-                    )
-                    if all_bp_codes_for_house:
-                        own_q = own_q.where(LiveActivation.retailer_code.notin_(all_bp_codes_for_house))
-                    res = await self.db.execute(select(func.count()).select_from(own_q.subquery()))
-                    rso_own = res.scalar() or 0
-                # Market GA is counted under its own column rule and then has this
-                # RSO's own-code activations removed, mirroring the previous
-                # total − own split when no column rule is configured.
                 market_q = base_act_rso_market.where(LiveActivation.retailer_id.in_(rso_ret_ids))
                 if all_bp_codes_for_house:
                     market_q = market_q.where(LiveActivation.retailer_code.notin_(all_bp_codes_for_house))
@@ -785,13 +783,14 @@ class GaLiveQueryBuilder:
         # section rule set, so the numbers are unchanged.
         yesterday = self.start_date - timedelta(days=1)
 
-        async def _yesterday_counts(column_key: str) -> tuple[dict[int, int], dict[tuple[int, str], int]]:
-            """Yesterday activation counts per retailer and per (retailer, code)
-            pair, filtered by the given RSO column's rule set."""
+        async def _yesterday_counts(column_key: str) -> tuple[dict[int, int], dict[tuple[int, str], int], dict[str, int]]:
+            """Yesterday activation counts per retailer, per (retailer, code)
+            pair, and per code, filtered by the given RSO column's rule set."""
             retailer_counts: dict[int, int] = {}
             pair_counts: dict[tuple[int, str], int] = {}
+            code_counts: dict[str, int] = {}
             if yesterday < date(2020, 1, 1):
-                return retailer_counts, pair_counts
+                return retailer_counts, pair_counts, code_counts
             exclude_product_codes, exclude_retailer_tags = await self._get_exclusions("rsos", column_key)
             # No role-ownership exemption: this column is only ever summed over
             # the section employees' own retailers, so exempting exactly those
@@ -822,10 +821,15 @@ class GaLiveQueryBuilder:
                     if rcode:
                         pair = (rid, rcode)
                         pair_counts[pair] = pair_counts.get(pair, 0) + 1
-            return retailer_counts, pair_counts
+                # Track code totals independent of retailer_id so an assisted-code
+                # activation still counts as own even when retailer mapping is
+                # missing/unassigned (matches live own-GA and activation-report logic).
+                if rcode:
+                    code_counts[rcode] = code_counts.get(rcode, 0) + 1
+            return retailer_counts, pair_counts, code_counts
 
-        _, yest_own_pairs = await _yesterday_counts("own_ga")
-        yest_market_retailers, yest_market_pairs = await _yesterday_counts("market_ga")
+        _, yest_own_pairs, yest_own_code_counts = await _yesterday_counts("own_ga")
+        yest_market_retailers, yest_market_pairs, _ = await _yesterday_counts("market_ga")
 
         for r in rso_data:
             emp_id = r["employee_id"]
@@ -835,15 +839,12 @@ class GaLiveQueryBuilder:
                     if eid == emp_id:
                         ret_ids.add(rid)
             r_code = r.get("assisted_code")
-            # Own GA follows the "own_ga" column rule; Market GA follows the
-            # "market_ga" column rule, minus that rule's own-code activations,
-            # mirroring how the live Market GA column is derived. Both own-code
-            # counts are restricted to this RSO's own retailer set, exactly as
-            # the live Own GA column is, so the two agree row for row.
-            y_own = (
-                sum(yest_own_pairs.get((rid, r_code), 0) for rid in ret_ids)
-                if r_code else 0
-            )
+            # Own GA follows the "own_ga" column rule and is counted by assisted
+            # code (not limited to assigned retailers), same as live Own GA.
+            y_own = yest_own_code_counts.get(r_code, 0) if r_code else 0
+            # Market GA follows the "market_ga" column rule over this RSO's
+            # assigned retailers, minus this RSO's own-code activations on those
+            # retailers so total = own + market with no double count.
             y_market_total = sum(yest_market_retailers.get(rid, 0) for rid in ret_ids)
             y_market_own = (
                 sum(yest_market_pairs.get((rid, r_code), 0) for rid in ret_ids)

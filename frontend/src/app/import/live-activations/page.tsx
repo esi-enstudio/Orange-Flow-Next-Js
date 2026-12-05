@@ -1,7 +1,8 @@
 "use client";
 import { useState, useRef, useEffect, useCallback } from "react";
+import Link from "next/link";
 import { useLanguage } from "@/i18n/useLanguage";
-import { Upload, Download, ChevronLeft, ChevronRight, ChevronDown, Loader2, Database, X, CheckCircle2, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, ChevronDown, ChevronRight as ChevronRightIcon, Database, Download, Home, Loader2, Trash2, Upload, X, CheckCircle2 } from "lucide-react";
 import { toast } from "react-hot-toast";
 import axios from "@/lib/api";
 import Cookies from "js-cookie";
@@ -13,6 +14,7 @@ import ActivationFilterBar, {
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
 import { AccessDenied } from "@/components/ui/AccessDenied";
+import PageGuideModal from "@/components/PageGuideModal";
 
 interface ActivationRecord {
   id: number; sim_no: string; activation_date: string; activation_time: string;
@@ -76,9 +78,9 @@ export default function ImportLiveActivationsPage() {
       const res = await axios.get("/live-activations", { params, headers });
       setData(res.data.data || []);
       setTotalRecords(res.data.total || 0);
-    } catch { toast.error("Failed to load"); }
+    } catch { toast.error(t("activations.filters.failed_load")); }
     finally { setLoading(false); }
-  }, [page, filters]);
+  }, [page, filters, t]);
 
   // Any filter change re-runs the query from the first page.
   const handleFilterChange = useCallback((next: ActivationFilters) => {
@@ -134,7 +136,7 @@ export default function ImportLiveActivationsPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     setImporting(true);
-    setImportProgress({ percent: 0, message: "Uploading file..." });
+    setImportProgress({ percent: 0, message: t("activations.filters.uploading") });
     try {
       const form = new FormData();
       form.append("file", file);
@@ -147,7 +149,7 @@ export default function ImportLiveActivationsPage() {
       });
       if (!response.ok) {
         const errText = await response.text();
-        let errMsg = "Import failed";
+        let errMsg = t("activations.filters.import_failed");
         try { const errJson = JSON.parse(errText); errMsg = errJson.detail || errMsg; } catch { }
         throw new Error(errMsg);
       }
@@ -157,7 +159,7 @@ export default function ImportLiveActivationsPage() {
         fetchData();
       }
     } catch (err: any) {
-      const msg = err?.message || "Import failed";
+      const msg = err?.message || t("activations.filters.import_failed");
       toast.error(typeof msg === "string" ? msg : JSON.stringify(msg));
     } finally {
       setImporting(false);
@@ -170,12 +172,12 @@ export default function ImportLiveActivationsPage() {
     setTruncating(true);
     try {
       await axios.delete("/live-activations/truncate");
-      toast.success("All live activations deleted");
+      toast.success(t("activations.filters.delete_success"));
       setData([]);
       setTotalRecords(0);
       setShowTruncateConfirm(false);
     } catch {
-      toast.error("Failed to delete");
+      toast.error(t("activations.filters.delete_failed"));
     } finally {
       setTruncating(false);
     }
@@ -203,8 +205,8 @@ export default function ImportLiveActivationsPage() {
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const a = document.createElement("a"); a.href = url; a.download = "live_activations.xlsx"; a.click();
       window.URL.revokeObjectURL(url);
-      toast.success("Exported");
-    } catch { toast.error("Export failed"); }
+      toast.success(t("activations.filters.export_success"));
+    } catch { toast.error(t("activations.filters.export_failed")); }
   };
 
   const totalPages = Math.ceil(totalRecords / limit);
@@ -222,7 +224,7 @@ export default function ImportLiveActivationsPage() {
 
       {showSummary && summaryData && (
         <div className="fixed top-0 left-0 right-0 z-[9999] pointer-events-none">
-          <div className={`mx-auto max-w-md mt-4 pointer-events-auto ${showSummary ? 'animate-slide-down' : ''}`}>
+          <div className="mx-auto max-w-md mt-4 pointer-events-auto animate-slide-down">
             <div className={`rounded-2xl shadow-[0_8px_32px_rgba(0,0,0,0.12)] border p-5 ${summaryType === "success"
                 ? "bg-white dark:bg-slate-800 border-gray-100 dark:border-slate-700"
                 : "bg-red-50 dark:bg-red-900/20 border-red-100 dark:border-red-800"
@@ -239,17 +241,17 @@ export default function ImportLiveActivationsPage() {
                 </div>
                 <div className="flex-1 min-w-0">
                   <h3 className="font-semibold text-gray-900 dark:text-gray-100">
-                    {summaryType === "success" ? "Import Complete" : "Import Failed"}
+                    {summaryType === "success" ? t("activations.filters.import_complete") : t("activations.filters.import_failed_title")}
                   </h3>
                   <p className="text-sm text-gray-600 dark:text-gray-400 mt-1 break-words">{summaryData.message}</p>
                   {summaryType === "success" && (
                     <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 bg-emerald-50 dark:bg-emerald-500/10 rounded-lg">
                       <span className="text-sm font-semibold text-emerald-600">{summaryData.count}</span>
-                      <span className="text-xs text-emerald-500">records</span>
+                      <span className="text-xs text-emerald-500">{t("activations.filters.records")}</span>
                     </div>
                   )}
                 </div>
-                <button onClick={() => setShowSummary(false)} className="flex-shrink-0 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors">
+                <button onClick={() => setShowSummary(false)} className="flex-shrink-0 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors cursor-pointer" aria-label={t("common.close")}>
                   <X className="w-5 h-5" />
                 </button>
               </div>
@@ -258,12 +260,57 @@ export default function ImportLiveActivationsPage() {
         </div>
       )}
 
+      <nav aria-label={t("nav.breadcrumb")} className="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400">
+        <Link href="/" className="flex items-center gap-1 hover:text-primary-600 dark:hover:text-primary-400 transition-colors">
+          <Home className="w-3.5 h-3.5" />
+          <span>{t("nav.home")}</span>
+        </Link>
+        <ChevronRightIcon className="w-3.5 h-3.5 opacity-50" />
+        <span>{t("nav.import")}</span>
+        <ChevronRightIcon className="w-3.5 h-3.5 opacity-50" />
+        <span className="text-gray-700 dark:text-gray-200 font-medium" aria-current="page">{t("nav.import_live_activations")}</span>
+      </nav>
+
+      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-primary-100 dark:bg-primary-500/20 flex items-center justify-center shrink-0">
+              <Database className="w-5 h-5 text-primary-600 dark:text-primary-400" />
+            </div>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100 truncate">{t("nav.import_live_activations")}</h1>
+              <PageGuideModal pageKey="import_live_activations" />
+            </div>
+          </div>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 sm:ml-[52px]">{t("import_live_activations.subtitle")}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
+          <input type="file" ref={fileInputRef} onChange={handleFileChange} className="hidden" accept=".xlsx,.xls" />
+          <button onClick={() => fileInputRef.current?.click()} disabled={importing}
+            className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-xl text-sm font-medium hover:bg-primary-700 disabled:opacity-50 transition-colors shadow-sm cursor-pointer disabled:cursor-not-allowed">
+            {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+            {importing ? t("activations.filters.importing") : t("activations.filters.import_excel")}
+          </button>
+          <button onClick={handleExport}
+            className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors cursor-pointer">
+            <Download className="w-4 h-4" /> {t("common.export")}
+          </button>
+          {/* The truncate endpoint is guarded by the same
+              `live_activations.import` permission as this page. */}
+          <button onClick={() => setShowTruncateConfirm(true)}
+            className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-800/50 rounded-xl text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors cursor-pointer">
+            <Trash2 className="w-4 h-4" /> {t("activations.filters.delete_all")}
+          </button>
+        </div>
+      </div>
+      <div className="border-b border-gray-100 dark:border-slate-800" />
+
       {importProgress && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm p-5">
           <div className="flex items-center justify-between mb-2">
             <div className="flex items-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-primary-600" />
-              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Import Progress</span>
+              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{t("activations.filters.import_progress")}</span>
             </div>
             <span className="text-sm font-semibold text-primary-600">{importProgress.percent}%</span>
           </div>
@@ -274,36 +321,7 @@ export default function ImportLiveActivationsPage() {
         </div>
       )}
 
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 bg-primary-100 dark:bg-primary-500/20 rounded-xl">
-            <Database className="w-5 h-5 text-primary-600" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold text-gray-900 dark:text-gray-100">{t('nav.import_live_activations')}</h1>
-            <p className="text-sm text-gray-500">Import and view live activation records</p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          <input type="file" ref={fileInputRef} onChange={handleFileChange} className="hidden" accept=".xlsx,.xls" />
-          <button onClick={() => fileInputRef.current?.click()} disabled={importing}
-            className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-xl text-sm font-medium hover:bg-primary-700 disabled:opacity-50 transition-colors shadow-md cursor-pointer disabled:cursor-not-allowed">
-            {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-            {importing ? "Importing..." : "Import Excel"}
-          </button>
-          <button onClick={handleExport}
-            className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors cursor-pointer">
-            <Download className="w-4 h-4" /> Export
-          </button>
-          {/* The truncate endpoint is guarded by the same
-              `live_activations.import` permission as this page. */}
-          <button onClick={() => setShowTruncateConfirm(true)}
-            className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-800/50 rounded-xl text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors cursor-pointer">
-            <Trash2 className="w-4 h-4" /> Delete All
-          </button>
-        </div>
-      </div>
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm overflow-visible">
         <ActivationFilterBar apiBase="/live-activations" filters={filters} onChange={handleFilterChange} />
         {loading ? (
           <div className="divide-y divide-gray-50 dark:divide-slate-800">
@@ -345,13 +363,13 @@ export default function ImportLiveActivationsPage() {
               <table className="w-full text-left whitespace-nowrap">
                 <thead>
                   <tr className="bg-gray-50/50 dark:bg-slate-800/50 text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest border-b border-gray-50 dark:border-slate-800">
-                    <th className="px-2 py-1">House</th>
-                    <th className="px-2 py-1">SIM / MSISDN</th>
-                    <th className="px-2 py-1">Date / Time</th>
-                    <th className="px-2 py-1">RSO</th>
-                    <th className="px-2 py-1">Retailer</th>
-                    <th className="px-2 py-1">Product / Price</th>
-                    <th className="px-2 py-1">BTS / Thana</th>
+                    <th className="px-2 py-1">{t("activations.filters.col_house")}</th>
+                    <th className="px-2 py-1">{t("activations.filters.col_sim_msisdn")}</th>
+                    <th className="px-2 py-1">{t("activations.filters.col_date_time")}</th>
+                    <th className="px-2 py-1">{t("activations.filters.col_rso")}</th>
+                    <th className="px-2 py-1">{t("activations.filters.col_retailer")}</th>
+                    <th className="px-2 py-1">{t("activations.filters.col_product_price")}</th>
+                    <th className="px-2 py-1">{t("activations.filters.col_bts_thana")}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-50 dark:divide-slate-800">
@@ -415,42 +433,42 @@ export default function ImportLiveActivationsPage() {
                       <div className="h-px bg-gray-100 dark:bg-slate-800" />
                       <div className="grid grid-cols-2 gap-3">
                         <div className="col-span-2">
-                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">House</p>
+                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">{t("activations.filters.col_house")}</p>
                           <p className="text-xs font-medium text-gray-700 dark:text-gray-200">{r.house?.name || "-"}</p>
                           {r.house?.code && <p className="text-[11px] text-gray-500">{r.house.code}</p>}
                         </div>
                         <div>
-                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">SIM</p>
+                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">{t("activations.filters.sim_number")}</p>
                           <p className="text-xs font-mono font-medium text-gray-700 dark:text-gray-200">{r.sim_no}</p>
                         </div>
                         <div>
-                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">MSISDN</p>
+                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">{t("activations.filters.msisdn_number")}</p>
                           <p className="text-xs font-mono font-medium text-gray-700 dark:text-gray-200">{r.msisdn || "-"}</p>
                         </div>
                         <div>
-                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">Date / Time</p>
+                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">{t("activations.filters.col_date_time")}</p>
                           <p className="text-xs font-medium text-gray-700 dark:text-gray-200">{formatDate(r.activation_date)}</p>
                           {r.activation_time && <p className="text-[11px] text-gray-500">{r.activation_time}</p>}
                         </div>
                         <div>
-                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">Retailer</p>
+                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">{t("activations.filters.retailer")}</p>
                           <p className="text-xs font-medium text-gray-700 dark:text-gray-200">{r.retailer_name || "-"}</p>
                           <p className="text-[11px] text-gray-500">{r.retailer_code || ""}</p>
                         </div>
                         <div className="col-span-2">
-                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">RSO</p>
+                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">{t("activations.filters.col_rso")}</p>
                           <p className="text-xs font-medium text-gray-700 dark:text-gray-200">{r.rso_name || "-"}</p>
                           {(r.rso_dms_code || r.rso_itop_number) && (
                             <p className="text-[11px] text-gray-500">{r.rso_dms_code}{r.rso_itop_number ? ` | ${r.rso_itop_number}` : ""}</p>
                           )}
                         </div>
                         <div>
-                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">Product</p>
+                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">{t("activations.filters.product")}</p>
                           <p className="text-xs font-medium text-gray-700 dark:text-gray-200">{r.product_name || "-"}</p>
                           <p className="text-[11px] text-gray-500">{r.product_code || ""}{r.selling_price ? ` / ৳${r.selling_price}` : ""}</p>
                         </div>
                         <div>
-                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">BTS / Thana</p>
+                          <p className="text-[10px] font-bold text-gray-400 uppercase mb-0.5">{t("activations.filters.col_bts_thana")}</p>
                           <p className="text-xs font-medium text-gray-700 dark:text-gray-200">{r.bts_code || "-"}</p>
                           <p className="text-[11px] text-gray-500">{r.thana || ""}</p>
                         </div>
@@ -465,21 +483,26 @@ export default function ImportLiveActivationsPage() {
         {totalRecords > 0 && (
           <div className="p-4 border-t border-gray-50 dark:border-slate-800 flex items-center justify-between">
             <p className="text-xs text-gray-500 dark:text-gray-400">
-              Showing {totalRecords === 0 ? 0 : page * limit + 1} to{" "}
-              {Math.min((page + 1) * limit, totalRecords)} of {totalRecords}
+              {t("activations.filters.showing_range", {
+                from: totalRecords === 0 ? 0 : page * limit + 1,
+                to: Math.min((page + 1) * limit, totalRecords),
+                total: totalRecords,
+              })}
             </p>
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setPage((p) => Math.max(0, p - 1))}
                 disabled={page === 0}
-                className="p-2 border rounded-lg hover:bg-gray-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                className="p-2 border border-gray-200 dark:border-slate-700 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                aria-label={t("common.prev")}
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
               <button
                 onClick={() => setPage((p) => p + 1)}
                 disabled={page >= totalPages - 1}
-                className="p-2 border rounded-lg hover:bg-gray-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                className="p-2 border border-gray-200 dark:border-slate-700 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                aria-label={t("common.next")}
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -492,9 +515,9 @@ export default function ImportLiveActivationsPage() {
         isOpen={showTruncateConfirm}
         onClose={() => setShowTruncateConfirm(false)}
         onConfirm={handleTruncate}
-        title="Delete All Data"
-        message="Are you sure you want to delete ALL live activation records? This action cannot be undone."
-        confirmText={truncating ? "Deleting..." : "Delete All"}
+        title={t("activations.filters.delete_confirm_title")}
+        message={t("activations.filters.delete_confirm_message")}
+        confirmText={truncating ? t("activations.filters.deleting") : t("activations.filters.delete_all")}
         type="danger"
         loading={truncating}
       />
