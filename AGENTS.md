@@ -38,17 +38,19 @@ This file holds only what applies to **every** task: precedence, language, skill
 | Excel/CSV import or export | [import-export.md](docs/agents/import-export.md) |
 | Retailer-Employee attribution, supervisor handoff | [domain-rules.md](docs/agents/domain-rules.md) |
 | WhatsApp/Telegram reports | [report-delivery.md](docs/agents/report-delivery.md) |
-| Bulk or long-running operations | [background-jobs.md](docs/agents/background-jobs.md) |
+| Bulk actions, "select all matching", mass delete/update, ID payloads | [bulk-operations.md](docs/agents/bulk-operations.md) |
+| Long-running or queued operations | [background-jobs.md](docs/agents/background-jobs.md) |
 
 ## Non-Negotiables
 
-These five apply to almost every change. Details are in the linked docs.
+These six apply to almost every change. Details are in the linked docs.
 
 1. **Permissions** - every endpoint, button, menu item and route is permission controlled. Never trust frontend data. ([permissions.md](docs/agents/permissions.md))
 2. **House isolation** - every data model carries `house_id`; every query is house-scoped. ([multi-tenancy.md](docs/agents/multi-tenancy.md))
 3. **Bilingual** - every user-visible string has `en` and `bn` keys. ([i18n.md](docs/agents/i18n.md))
 4. **Audit** - every mutation writes an activity log entry. ([audit-log.md](docs/agents/audit-log.md))
 5. **Page headers** - every page follows the shared breadcrumb, icon/title, and subtitle pattern. ([ui-ux.md](docs/agents/ui-ux.md))
+6. **Server-side bulk actions** - the browser sends a filter or a capped ID list, never an unbounded dataset. Selection resolution, house/permission checks and the mutation happen on the backend with chunked, set-based SQL. ([bulk-operations.md](docs/agents/bulk-operations.md))
 
 
 ---
@@ -147,6 +149,7 @@ Every implementation must be:
 - Fully validated
 - Type-safe
 - User friendly
+- Server-side by default - the browser sends intent (filters, ids, form values) and renders results; validation, permissions, house scoping, filtering, selection resolution and bulk mutations are enforced on the backend.
 
 Never create quick temporary solutions.
 
@@ -166,6 +169,7 @@ A module is only complete as a full feature, never a subset. The rules for each 
 | Permissions, sidebar, route guards | [permissions.md](docs/agents/permissions.md) |
 | Validation, forms, field-level errors | [forms-validation.md](docs/agents/forms-validation.md) |
 | Activity log for every mutation | [audit-log.md](docs/agents/audit-log.md) |
+| Bulk actions, select-all, ID payload limits | [bulk-operations.md](docs/agents/bulk-operations.md) |
 | Page/nav registration, `allowed_modules` | [plan-modules.md](docs/agents/plan-modules.md) |
 | UI standards (selects, filters, tables) | [ui-ux.md](docs/agents/ui-ux.md) |
 | Page title, page guide, table accordion | [ui-components.md](docs/agents/ui-components.md) |
@@ -215,6 +219,9 @@ Before marking any feature complete:
 - [ ] Validation added
 - [ ] Authentication checked
 - [ ] Permission checked
+- [ ] Bulk actions resolve selection server-side (filter snapshot or capped IDs, chunked set-based SQL) — [bulk-operations.md](docs/agents/bulk-operations.md)
+- [ ] No unbounded ID arrays in request or response payloads
+- [ ] When an existing bulk action is modified, it is migrated to the contract in the same task
 
 **Frontend** (details: [i18n.md](docs/agents/i18n.md), [ui-components.md](docs/agents/ui-components.md))
 - [ ] Page created

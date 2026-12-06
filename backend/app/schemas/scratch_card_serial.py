@@ -1,6 +1,6 @@
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import BaseModel, Field, field_serializer, model_validator
 from typing import Optional, List
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 
 BST_TZ = timezone(timedelta(hours=6))
 
@@ -112,8 +112,47 @@ class BulkStatusUpdate(BaseModel):
     status: str = Field(..., pattern=r"^(available|used|allocated)$")
 
 
-class BatchSerialUpdate(BaseModel):
-    serial_ids: List[int] = Field(..., min_length=1)
+class SerialSelectionFilter(BaseModel):
+    """Snapshot of the list filters used by ``POST /select-all``.
+
+    Bulk actions accept this instead of a list of IDs so that a selection of
+    hundreds of thousands of rows never travels through the request body.
+    """
+
+    search: Optional[str] = Field(None, max_length=100)
+    product_id: Optional[int] = Field(None, ge=1)
+    status: Optional[str] = Field(None, pattern=r"^(available|used|allocated)$")
+    mrp: Optional[float] = Field(None, ge=0)
+    date_from: Optional[date] = None
+    date_to: Optional[date] = None
+    serial_from: Optional[str] = Field(None, min_length=1, max_length=100)
+    serial_to: Optional[str] = Field(None, min_length=1, max_length=100)
+
+
+class SerialSelection(BaseModel):
+    """Target rows of a bulk action: explicit IDs or a filter snapshot.
+
+    ``filter`` is resolved server-side with the exact same rules as
+    ``POST /select-all``. ``exclude_ids`` lets the UI deselect a few rows from
+    a filter selection (e.g. after "Select all matching").
+    """
+
+    serial_ids: Optional[List[int]] = None
+    filter: Optional[SerialSelectionFilter] = None
+    exclude_ids: List[int] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_mode(self):
+        if self.serial_ids is not None and self.filter is not None:
+            raise ValueError("Provide either serial_ids or filter, not both")
+        if self.serial_ids is None and self.filter is None:
+            raise ValueError("Either serial_ids or filter is required")
+        if self.serial_ids is not None and self.exclude_ids:
+            raise ValueError("exclude_ids is only supported with filter selection")
+        return self
+
+
+class BatchSerialUpdate(SerialSelection):
     exit_order_no: Optional[str] = None
     rf_no: Optional[str] = None
     notes: Optional[str] = None

@@ -6,6 +6,8 @@
 
 When a user submits or permanently deletes a large number of records (for example, bulk serial entry/deletion), do not make them wait for the full database operation in the HTTP request.
 
+> Selection shape, ID caps, chunk sizes and payload limits are specified in [bulk-operations.md](bulk-operations.md). Apply that contract first — only genuinely long workloads belong in the queue.
+
 ### Rules
 
 1. Define a sensible, workload-based threshold and enqueue operations above it. Keep small operations synchronous when that gives a better experience.

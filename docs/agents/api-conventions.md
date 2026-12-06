@@ -136,3 +136,5 @@ Every API must have:
 - Validation
 - Proper HTTP status code (see Error Response Standards)
 - Error handling
+
+Bulk endpoints that accept an ID array follow the selection contract in [bulk-operations.md](bulk-operations.md): filter snapshot or capped IDs, chunked set-based SQL, actual affected count, sampled activity log.

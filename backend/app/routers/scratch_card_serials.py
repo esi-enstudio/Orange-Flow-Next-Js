@@ -4,12 +4,13 @@ import logging
 import math
 import re
 from datetime import date, datetime
-from typing import Optional, List
+from types import SimpleNamespace
+from typing import Optional, List, Union
 from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from fastapi.responses import Response
-from sqlalchemy import select, or_, func, desc, and_, update
+from sqlalchemy import select, or_, func, desc, and_, update, delete
 from sqlalchemy.orm import joinedload
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +32,8 @@ from app.schemas.scratch_card_serial import (
     BulkStatusUpdate,
     BatchSerialUpdate,
     SerialFilterParams,
+    SerialSelection,
+    SerialSelectionFilter,
 )
 from app.schemas.pagination import PaginatedResponse, PaginationMeta, PaginationParams
 from app.utils.activity_logger import log_activity
@@ -42,6 +45,15 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/scratch-card-serials", tags=["Scratch Card Serials"])
 _SERIAL_LIST_CACHE_PREFIX = "scratch_card_serials:list:v3"
 _SERIAL_LIST_CACHE_TTL = 60
+
+# Bulk actions must never put an unbounded `IN (...)` list on the wire or in a
+# single SQL statement: asyncpg rejects statements with more than 32767 bind
+# parameters, and a 224k-ID JSON body (~1.6 MB) is also rejected/reset by
+# production reverse proxies. Explicit selections are capped and chunked;
+# large "select all matching" selections travel as a filter instead.
+_MAX_EXPLICIT_IDS = 10_000
+_BULK_CHUNK_SIZE = 1_000
+_ACTIVITY_LOG_ID_SAMPLE = 200
 
 # Static parts of the minimal xlsx package written by `_build_excel`.
 _XLSX_CONTENT_TYPES = (
@@ -191,6 +203,176 @@ def _check_house_access(record, current_user, house_context=None):
         raise HTTPException(status_code=403, detail="Access denied")
 
 
+# ---------------------------------------------------------------------------
+# BULK SELECTION HELPERS
+# ---------------------------------------------------------------------------
+async def _iter_chunks(items: List[int], size: int):
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
+
+def _normalize_selection(payload: Union[List[int], SerialSelection]):
+    """Return ``(explicit_ids, filter_payload, exclude_ids)``.
+
+    A bare list keeps older clients working; new clients send a
+    ``SerialSelection`` object so huge selections can travel as filters.
+    """
+    if isinstance(payload, list):
+        if not payload:
+            raise HTTPException(status_code=400, detail="Serial ID list is empty")
+        if len(payload) > _MAX_EXPLICIT_IDS:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Too many serial IDs in one request (max {_MAX_EXPLICIT_IDS}). "
+                    "Use filter selection instead."
+                ),
+            )
+        return list(dict.fromkeys(payload)), None, []
+
+    if payload.serial_ids is not None:
+        if not payload.serial_ids:
+            raise HTTPException(status_code=400, detail="Serial ID list is empty")
+        if len(payload.serial_ids) > _MAX_EXPLICIT_IDS:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Too many serial IDs in one request (max {_MAX_EXPLICIT_IDS}). "
+                    "Use filter selection instead."
+                ),
+            )
+        return list(dict.fromkeys(payload.serial_ids)), None, []
+
+    if payload.filter is None:
+        raise HTTPException(status_code=400, detail="A filter selection is required")
+    exclude_ids = list(dict.fromkeys(payload.exclude_ids))
+    if len(exclude_ids) > _MAX_EXPLICIT_IDS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Too many excluded serial IDs in one request (max {_MAX_EXPLICIT_IDS}). "
+                "Clear the selection and pick the rows again."
+            ),
+        )
+    return None, payload.filter, exclude_ids
+
+
+async def _build_selection_query(
+    *,
+    current_user: User,
+    db: AsyncSession,
+    house_context: Optional[int],
+    product_id: Optional[int] = None,
+    mrp: Optional[float] = None,
+    status: Optional[str] = None,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    search: Optional[str] = None,
+    serial_from: Optional[str] = None,
+    serial_to: Optional[str] = None,
+):
+    """Build the ID query for a selection, matching ``/select-all`` exactly.
+
+    Search keeps the same exact-serial-first fallback used by the list and
+    select-all endpoints so a filter-based action never touches rows the user
+    did not see as selected.
+    """
+    search = (search or "").strip()
+    has_search = _has_search_term(search)
+    has_serial_range = bool(serial_from or serial_to)
+
+    query = select(ScratchCardSerial.id)
+    query = _apply_house_filter(
+        query,
+        ScratchCardSerial,
+        current_user,
+        None if has_search or has_serial_range else house_context,
+    )
+
+    if has_search:
+        exact_query = query.where(ScratchCardSerial.serial_number == search)
+        if (await db.execute(exact_query.limit(1))).first():
+            return exact_query
+        q = f"%{search}%"
+        return query.where(
+            or_(
+                ScratchCardSerial.serial_number.ilike(q),
+                ScratchCardSerial.batch_id.ilike(q),
+                ScratchCardSerial.exit_order_no.ilike(q),
+                ScratchCardSerial.rf_no.ilike(q),
+            )
+        )
+
+    query = _apply_serial_range(query, serial_from, serial_to)
+    if product_id is not None:
+        query = query.where(ScratchCardSerial.product_id == product_id)
+    query = _apply_mrp_filter(query, mrp)
+    if status:
+        query = query.where(ScratchCardSerial.status == status)
+    if date_from:
+        query = query.where(
+            ScratchCardSerial.created_at
+            >= datetime.combine(date_from, datetime.min.time())
+        )
+    if date_to:
+        query = query.where(
+            ScratchCardSerial.created_at
+            <= datetime.combine(date_to, datetime.max.time())
+        )
+    return query
+
+
+async def _load_explicit_selection(
+    serial_ids: List[int],
+    *,
+    current_user: User,
+    db: AsyncSession,
+    status_filter: Optional[str] = None,
+) -> List[int]:
+    """Validate house access and return the rows that may be mutated.
+
+    Chunked so even a maximised explicit selection never produces an
+    oversized SQL statement.
+    """
+    accessible: List[int] = []
+    async for chunk in _iter_chunks(serial_ids, _BULK_CHUNK_SIZE):
+        query = select(ScratchCardSerial.id, ScratchCardSerial.house_id).where(
+            ScratchCardSerial.id.in_(chunk)
+        )
+        if status_filter:
+            query = query.where(ScratchCardSerial.status == status_filter)
+        for row in (await db.execute(query)).all():
+            _check_house_access(SimpleNamespace(house_id=row.house_id), current_user)
+            accessible.append(row.id)
+    return accessible
+
+
+async def _iter_filtered_id_batches(query, db: AsyncSession, size: int):
+    """Yield matching IDs in keyset-paginated batches (never all at once)."""
+    last_id: Optional[int] = None
+    while True:
+        batch_query = query
+        if last_id is not None:
+            batch_query = batch_query.where(ScratchCardSerial.id > last_id)
+        batch_query = batch_query.order_by(ScratchCardSerial.id).limit(size)
+        ids = list((await db.execute(batch_query)).scalars().all())
+        if not ids:
+            break
+        yield ids
+        if len(ids) < size:
+            break
+        last_id = ids[-1]
+
+
+async def _delete_ids(ids: List[int], db: AsyncSession) -> int:
+    if not ids:
+        return 0
+    result = await db.execute(
+        delete(ScratchCardSerial).where(ScratchCardSerial.id.in_(ids))
+    )
+    return result.rowcount or 0
+
+
 def _serial_to_schema(record):
     schema = ScratchCardSerialSchema.model_validate(record)
     if record.used_by_user:
@@ -336,51 +518,30 @@ async def select_all_serials(
     search: Optional[str] = Query(None),
     serial_from: Optional[str] = Query(None, min_length=1, max_length=100),
     serial_to: Optional[str] = Query(None, min_length=1, max_length=100),
+    count_only: bool = False,
     house_context: Optional[int] = Depends(get_house_context),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(has_permission("scratch_card_serials.view")),
 ):
-    search = (search or "").strip()
-    has_search = _has_search_term(search)
-    has_serial_range = bool(serial_from or serial_to)
-    if has_search:
-        query = select(ScratchCardSerial.id)
-        query = _apply_house_filter(query, ScratchCardSerial, current_user, None)
-        query = query.where(ScratchCardSerial.serial_number == search)
-        result = await db.execute(query)
-        ids = [row[0] for row in result.all()]
-        if ids:
-            return {"success": True, "data": {"ids": ids, "total": len(ids)}}
+    query = await _build_selection_query(
+        current_user=current_user,
+        db=db,
+        house_context=house_context,
+        product_id=product_id,
+        mrp=mrp,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+        search=search,
+        serial_from=serial_from,
+        serial_to=serial_to,
+    )
 
-        query = select(ScratchCardSerial.id)
-        query = _apply_house_filter(query, ScratchCardSerial, current_user, None)
-        q = f"%{search}%"
-        query = query.where(
-            or_(
-                ScratchCardSerial.serial_number.ilike(q),
-                ScratchCardSerial.batch_id.ilike(q),
-                ScratchCardSerial.exit_order_no.ilike(q),
-                ScratchCardSerial.rf_no.ilike(q),
-            )
-        )
-    else:
-        query = select(ScratchCardSerial.id)
-        query = _apply_house_filter(
-            query,
-            ScratchCardSerial,
-            current_user,
-            None if has_serial_range else house_context,
-        )
-        query = _apply_serial_range(query, serial_from, serial_to)
-        if product_id:
-            query = query.where(ScratchCardSerial.product_id == product_id)
-        query = _apply_mrp_filter(query, mrp)
-        if status:
-            query = query.where(ScratchCardSerial.status == status)
-        if date_from:
-            query = query.where(ScratchCardSerial.created_at >= datetime.combine(date_from, datetime.min.time()))
-        if date_to:
-            query = query.where(ScratchCardSerial.created_at <= datetime.combine(date_to, datetime.max.time()))
+    if count_only:
+        total = (
+            await db.execute(select(func.count()).select_from(query.subquery()))
+        ).scalar() or 0
+        return {"success": True, "data": {"total": total}}
 
     result = await db.execute(query)
     ids = [row[0] for row in result.all()]
@@ -588,27 +749,30 @@ async def bulk_update_status(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(has_permission("scratch_card_serials.edit")),
 ):
-    records = await db.execute(
-        select(ScratchCardSerial).where(
-            ScratchCardSerial.id.in_(payload.serial_ids)
+    if len(payload.serial_ids) > _MAX_EXPLICIT_IDS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Too many serial IDs in one request (max {_MAX_EXPLICIT_IDS})",
         )
+
+    target_ids = await _load_explicit_selection(
+        list(dict.fromkeys(payload.serial_ids)),
+        current_user=current_user,
+        db=db,
     )
-    records_list = records.scalars().all()
-    if not records_list:
+    if not target_ids:
         raise HTTPException(status_code=404, detail="No serials found")
 
-    for rec in records_list:
-        _check_house_access(rec, current_user)
-
     now = func.now()
-    await db.execute(
-        update(ScratchCardSerial).where(
-            ScratchCardSerial.id.in_(payload.serial_ids)
-        ).values(
-            status=payload.status,
-            used_at=now if payload.status == "used" else None,
+    async for batch_ids in _iter_chunks(target_ids, _BULK_CHUNK_SIZE):
+        await db.execute(
+            update(ScratchCardSerial).where(
+                ScratchCardSerial.id.in_(batch_ids)
+            ).values(
+                status=payload.status,
+                used_at=now if payload.status == "used" else None,
+            )
         )
-    )
     await db.commit()
     await _invalidate_serial_list_cache()
 
@@ -618,32 +782,24 @@ async def bulk_update_status(
         user_name=current_user.name,
         module="scratch_card_serials",
         action="edit",
-        new_values={"bulk_status": payload.status, "count": len(payload.serial_ids)},
+        new_values={"bulk_status": payload.status, "count": len(target_ids)},
     )
 
     return {
         "success": True,
-        "message": f"{len(payload.serial_ids)} serials updated to '{payload.status}'",
+        "message": f"{len(target_ids)} serials updated to '{payload.status}'",
+        "data": {"count": len(target_ids)},
     }
 
 
 @router.put("/bulk/update")
 async def batch_update_serials(
     payload: BatchSerialUpdate,
+    house_context: Optional[int] = Depends(get_house_context),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(has_permission("scratch_card_serials.edit")),
 ):
-    records = await db.execute(
-        select(ScratchCardSerial).where(
-            ScratchCardSerial.id.in_(payload.serial_ids)
-        )
-    )
-    records_list = records.scalars().all()
-    if not records_list:
-        raise HTTPException(status_code=404, detail="No serials found")
-
-    for rec in records_list:
-        _check_house_access(rec, current_user)
+    explicit_ids, selection_filter, exclude_ids = _normalize_selection(payload)
 
     update_values = {}
     if payload.exit_order_no is not None:
@@ -653,14 +809,53 @@ async def batch_update_serials(
     if payload.notes is not None:
         update_values["notes"] = payload.notes
 
+    target_ids: List[int] = []
+    affected_ids: List[int] = []
     if update_values:
-        await db.execute(
-            update(ScratchCardSerial).where(
-                ScratchCardSerial.id.in_(payload.serial_ids)
-            ).values(**update_values)
-        )
+        if explicit_ids is not None:
+            target_ids = await _load_explicit_selection(
+                explicit_ids, current_user=current_user, db=db
+            )
+            if not target_ids:
+                raise HTTPException(status_code=404, detail="No serials found")
+            batches = _iter_chunks(target_ids, _BULK_CHUNK_SIZE)
+        else:
+            query = await _build_selection_query(
+                current_user=current_user,
+                db=db,
+                house_context=house_context,
+                **selection_filter.model_dump(),
+            )
+            if exclude_ids:
+                query = query.where(ScratchCardSerial.id.notin_(exclude_ids))
+            batches = _iter_filtered_id_batches(query, db, _BULK_CHUNK_SIZE)
+
+        count = 0
+        async for batch_ids in batches:
+            affected_ids.extend(batch_ids)
+            result = await db.execute(
+                update(ScratchCardSerial)
+                .where(ScratchCardSerial.id.in_(batch_ids))
+                .values(**update_values)
+            )
+            count += result.rowcount or 0
+
+        if explicit_ids is not None and count == 0:
+            raise HTTPException(status_code=404, detail="No serials found")
+
         await db.commit()
         await _invalidate_serial_list_cache()
+    else:
+        target_ids = []
+        count = 0
+
+    log_values = {
+        "bulk_update": update_values,
+        "count": count,
+        "serial_ids": (affected_ids or target_ids)[:_ACTIVITY_LOG_ID_SAMPLE],
+    }
+    if len(affected_ids) > _ACTIVITY_LOG_ID_SAMPLE:
+        log_values["truncated"] = True
 
     await log_activity(
         db=db,
@@ -668,12 +863,13 @@ async def batch_update_serials(
         user_name=current_user.name,
         module="scratch_card_serials",
         action="edit",
-        new_values={"bulk_update": update_values, "count": len(payload.serial_ids)},
+        new_values=log_values,
     )
 
     return {
         "success": True,
-        "message": f"{len(payload.serial_ids)} serials updated",
+        "message": f"{count} serials updated",
+        "data": {"count": count},
     }
 
 
@@ -760,84 +956,130 @@ async def permanent_delete_serial(
 # ---------------------------------------------------------------------------
 @router.post("/bulk-permanent-delete")
 async def bulk_permanent_delete(
-    serial_ids: List[int],
+    payload: Union[List[int], SerialSelection],
+    house_context: Optional[int] = Depends(get_house_context),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(has_permission("scratch_card_serials.delete")),
 ):
-    if not serial_ids:
-        raise HTTPException(status_code=400, detail="Serial ID list is empty")
+    explicit_ids, selection_filter, exclude_ids = _normalize_selection(payload)
 
-    records = await db.execute(
-        select(ScratchCardSerial).where(
-            ScratchCardSerial.id.in_(serial_ids),
-            ScratchCardSerial.status == "used",
+    if selection_filter is not None and selection_filter.status not in (None, "used"):
+        raise HTTPException(
+            status_code=400,
+            detail="Only used serials can be permanently deleted",
         )
-    )
-    records_list = records.scalars().all()
 
-    for rec in records_list:
-        _check_house_access(rec, current_user)
+    if explicit_ids is not None:
+        deletable_ids = await _load_explicit_selection(
+            explicit_ids,
+            current_user=current_user,
+            db=db,
+            status_filter="used",
+        )
+        batches = _iter_chunks(deletable_ids, _BULK_CHUNK_SIZE)
+        log_values = {
+            "count": len(deletable_ids),
+            "serial_ids": deletable_ids[:_ACTIVITY_LOG_ID_SAMPLE],
+        }
+        if len(deletable_ids) > _ACTIVITY_LOG_ID_SAMPLE:
+            log_values["truncated"] = True
+    else:
+        filter_data = selection_filter.model_dump()
+        filter_data["status"] = "used"
+        query = await _build_selection_query(
+            current_user=current_user,
+            db=db,
+            house_context=house_context,
+            **filter_data,
+        )
+        if exclude_ids:
+            query = query.where(ScratchCardSerial.id.notin_(exclude_ids))
+        batches = _iter_filtered_id_batches(query, db, _BULK_CHUNK_SIZE)
+        log_values = {
+            "filter": selection_filter.model_dump(exclude_none=True),
+            "exclude_count": len(exclude_ids),
+        }
 
-    ids = [r.id for r in records_list]
-    count = len(ids)
-    for rec in records_list:
-        await db.delete(rec)
+    count = 0
+    async for batch_ids in batches:
+        count += await _delete_ids(batch_ids, db)
+
     await db.commit()
     await _invalidate_serial_list_cache()
 
+    log_values["count"] = count
     await log_activity(
         db=db,
         user_id=current_user.id,
         user_name=current_user.name,
         module="scratch_card_serials",
         action="permanent_delete",
-        new_values={"count": count, "serial_ids": ids},
+        new_values=log_values,
     )
 
     return {
         "success": True,
         "message": f"{count} used serials permanently deleted",
+        "data": {"count": count},
     }
 
 
 @router.post("/bulk-delete")
 async def bulk_delete_serials(
-    serial_ids: List[int],
+    payload: Union[List[int], SerialSelection],
+    house_context: Optional[int] = Depends(get_house_context),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(has_permission("scratch_card_serials.delete")),
 ):
-    if not serial_ids:
-        raise HTTPException(status_code=400, detail="Serial ID list is empty")
+    explicit_ids, selection_filter, exclude_ids = _normalize_selection(payload)
 
-    records = await db.execute(
-        select(ScratchCardSerial).where(
-            ScratchCardSerial.id.in_(serial_ids),
+    if explicit_ids is not None:
+        deletable_ids = await _load_explicit_selection(
+            explicit_ids, current_user=current_user, db=db
         )
-    )
-    records_list = records.scalars().all()
+        batches = _iter_chunks(deletable_ids, _BULK_CHUNK_SIZE)
+        log_values = {
+            "count": len(deletable_ids),
+            "serial_ids": deletable_ids[:_ACTIVITY_LOG_ID_SAMPLE],
+        }
+        if len(deletable_ids) > _ACTIVITY_LOG_ID_SAMPLE:
+            log_values["truncated"] = True
+    else:
+        query = await _build_selection_query(
+            current_user=current_user,
+            db=db,
+            house_context=house_context,
+            **selection_filter.model_dump(),
+        )
+        if exclude_ids:
+            query = query.where(ScratchCardSerial.id.notin_(exclude_ids))
+        batches = _iter_filtered_id_batches(query, db, _BULK_CHUNK_SIZE)
+        log_values = {
+            "filter": selection_filter.model_dump(exclude_none=True),
+            "exclude_count": len(exclude_ids),
+        }
 
-    for rec in records_list:
-        _check_house_access(rec, current_user)
+    count = 0
+    async for batch_ids in batches:
+        count += await _delete_ids(batch_ids, db)
 
-    ids = [r.id for r in records_list]
-    count = len(ids)
-    for rec in records_list:
-        await db.delete(rec)
     await db.commit()
     await _invalidate_serial_list_cache()
 
+    log_values["count"] = count
     await log_activity(
         db=db,
         user_id=current_user.id,
         user_name=current_user.name,
         module="scratch_card_serials",
         action="delete",
-        new_values={"count": count, "serial_ids": ids},
+        new_values=log_values,
     )
 
     return {
         "success": True,
         "message": f"{count} serials deleted",
+        "data": {"count": count},
     }
 
 

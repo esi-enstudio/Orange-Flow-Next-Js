@@ -55,6 +55,16 @@ interface SerialFilters {
   dateIsDefault: boolean;
 }
 
+/**
+ * "Select all matching" stores the filter snapshot, not hundreds of thousands
+ * of IDs. The backend resolves it with the same rules as `/select-all`, so the
+ * bulk request body stays tiny and SQL statements stay inside parameter limits.
+ */
+interface FilterSelection {
+  params: Record<string, string | number | boolean>;
+  total: number;
+}
+
 const todayDateRange = () => {
   const now = new Date();
   const y = now.getFullYear();
@@ -179,6 +189,8 @@ export default function SCSerialsPage() {
 
   // bulk permanent delete
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [filterSelection, setFilterSelection] = useState<FilterSelection | null>(null);
+  const [excludedIds, setExcludedIds] = useState<number[]>([]);
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
 
   // bulk update
@@ -382,12 +394,38 @@ export default function SCSerialsPage() {
     finally { setPermanentDeleteId(null); }
   };
 
+  const selectedCount = filterSelection
+    ? Math.max(0, filterSelection.total - excludedIds.length)
+    : selectedIds.length;
+
+  const isRowSelected = (id: number) =>
+    filterSelection ? !excludedIds.includes(id) : selectedIds.includes(id);
+
+  const selectionPayload = () =>
+    filterSelection
+      ? { filter: filterSelection.params, exclude_ids: excludedIds }
+      : { serial_ids: selectedIds };
+
+  const clearSelection = () => {
+    setSelectedIds([]);
+    setFilterSelection(null);
+    setExcludedIds([]);
+    setBulkExitOrderNo("");
+    setBulkRfNo("");
+  };
+
   const handleBulkPermanentDelete = async () => {
-    if (selectedIds.length === 0) return;
+    if (selectedCount === 0) return;
+    const requested = selectedCount;
     try {
-      await apiClient.post("/v1/scratch-card-serials/bulk-permanent-delete", selectedIds, { headers: houseHeaders });
-      toast.success(t('scratch_card_serials.toast_bulk_perm_delete_success', { count: selectedIds.length }));
-      setSelectedIds([]);
+      const res = await apiClient.post(
+        "/v1/scratch-card-serials/bulk-permanent-delete",
+        selectionPayload(),
+        { headers: houseHeaders, timeout: 300000 },
+      );
+      const count = res.data?.data?.count ?? requested;
+      toast.success(t('scratch_card_serials.toast_bulk_perm_delete_success', { count }));
+      clearSelection();
       fetchData();
       fetchSummary();
     } catch (e: any) { toast.error(e?.message || t('scratch_card_serials.toast_bulk_perm_delete_failed')); }
@@ -395,19 +433,19 @@ export default function SCSerialsPage() {
   };
 
   const handleBulkUpdate = async () => {
-    if (selectedIds.length === 0) return;
+    if (selectedCount === 0) return;
     if (!bulkExitOrderNo && !bulkRfNo) { toast.error(t('scratch_card_serials.toast_bulk_field_required')); return; }
+    const requested = selectedCount;
     setIsBulkUpdating(true);
     try {
-      await apiClient.put("/v1/scratch-card-serials/bulk/update", {
-        serial_ids: selectedIds,
+      const res = await apiClient.put("/v1/scratch-card-serials/bulk/update", {
+        ...selectionPayload(),
         exit_order_no: bulkExitOrderNo || null,
         rf_no: bulkRfNo || null,
-      }, { headers: houseHeaders });
-      toast.success(t('scratch_card_serials.toast_bulk_update_success', { count: selectedIds.length }));
-      setBulkExitOrderNo("");
-      setBulkRfNo("");
-      setSelectedIds([]);
+      }, { headers: houseHeaders, timeout: 300000 });
+      const count = res.data?.data?.count ?? requested;
+      toast.success(t('scratch_card_serials.toast_bulk_update_success', { count }));
+      clearSelection();
       fetchData();
       fetchSummary();
     } catch (e: any) { toast.error(e?.message || t('scratch_card_serials.toast_bulk_update_failed')); }
@@ -416,11 +454,17 @@ export default function SCSerialsPage() {
 
   const [showBulkDelete, setShowBulkDelete] = useState(false);
   const handleBulkDelete = async () => {
-    if (selectedIds.length === 0) return;
+    if (selectedCount === 0) return;
+    const requested = selectedCount;
     try {
-      await apiClient.post("/v1/scratch-card-serials/bulk-delete", selectedIds, { headers: houseHeaders });
-      toast.success(t('scratch_card_serials.toast_bulk_delete_success', { count: selectedIds.length }));
-      setSelectedIds([]);
+      const res = await apiClient.post(
+        "/v1/scratch-card-serials/bulk-delete",
+        selectionPayload(),
+        { headers: houseHeaders, timeout: 300000 },
+      );
+      const count = res.data?.data?.count ?? requested;
+      toast.success(t('scratch_card_serials.toast_bulk_delete_success', { count }));
+      clearSelection();
       fetchData();
       fetchSummary();
     } catch (e: any) { toast.error(e?.message || t('scratch_card_serials.toast_bulk_delete_failed')); }
@@ -428,13 +472,25 @@ export default function SCSerialsPage() {
   };
 
   const toggleSelect = (id: number) => {
+    if (filterSelection) {
+      setExcludedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+      return;
+    }
     setSelectedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   };
 
   const toggleSelectAll = async () => {
     const allIds = data.map(r => r.id);
     if (allIds.length === 0) return;
-    const allSelected = allIds.every(id => selectedIds.includes(id));
+    const allSelected = allIds.every(isRowSelected);
+    if (filterSelection) {
+      setExcludedIds(prev => {
+        if (allSelected) return Array.from(new Set([...prev, ...allIds]));
+        const pageIds = new Set(allIds);
+        return prev.filter(id => !pageIds.has(id));
+      });
+      return;
+    }
     if (!allSelected) {
       setSelectedIds(allIds);
     } else {
@@ -442,32 +498,54 @@ export default function SCSerialsPage() {
     }
   };
 
+  const buildSelectionParams = useCallback((): Record<string, string | number> => {
+    const params: Record<string, string | number> = {};
+    const searchTerm = debouncedSearch.trim();
+    const serialFrom = filters.serialFrom.trim();
+    const serialTo = filters.serialTo.trim();
+    if (searchTerm) {
+      params.search = searchTerm;
+    } else {
+      if (serialFrom) params.serial_from = serialFrom;
+      if (serialTo) params.serial_to = serialTo;
+      if (filters.mrp) params.mrp = Number(filters.mrp);
+      if (filters.status) params.status = filters.status;
+      if (!serialFrom && !serialTo) {
+        const { dateFrom, dateTo } = effectiveDateRange(filters);
+        if (dateFrom) params.date_from = dateFrom;
+        if (dateTo) params.date_to = dateTo;
+      }
+    }
+    return params;
+  }, [debouncedSearch, filters]);
+
+  // A selection belongs to the rows the user was looking at. Claiming "all
+  // matching" and then changing the house or the filters would make the
+  // visible checkboxes disagree with what the bulk action actually targets, so
+  // both cases drop the selection.
+  useEffect(() => {
+    setSelectedIds([]);
+    setFilterSelection(null);
+    setExcludedIds([]);
+  }, [selectedHouseId, buildSelectionParams]);
+
   const [selectingAll, setSelectingAll] = useState(false);
   const selectAllMatching = async () => {
     setSelectingAll(true);
     try {
-      const params: Record<string, string | number> = {};
-      const searchTerm = debouncedSearch.trim();
-      const serialFrom = filters.serialFrom.trim();
-      const serialTo = filters.serialTo.trim();
-      if (searchTerm) {
-        params.search = searchTerm;
-      } else {
-        if (serialFrom) params.serial_from = serialFrom;
-        if (serialTo) params.serial_to = serialTo;
-        if (filters.mrp) params.mrp = Number(filters.mrp);
-        if (filters.status) params.status = filters.status;
-        if (!serialFrom && !serialTo) {
-          const { dateFrom, dateTo } = effectiveDateRange(filters);
-          if (dateFrom) params.date_from = dateFrom;
-          if (dateTo) params.date_to = dateTo;
-        }
-      }
-      const res = await apiClient.post("/v1/scratch-card-serials/select-all", null, { params, headers: houseHeaders });
-      const allIds = res.data.data?.ids || [];
-      if (allIds.length === 0) { toast.error(t('scratch_card_serials.toast_no_matching')); return; }
-      setSelectedIds(allIds);
-      toast.success(t('scratch_card_serials.toast_matching_selected', { count: allIds.length }));
+      const params = buildSelectionParams();
+      // Only the count is needed: the backend resolves the filter again at
+      // action time, so the browser never downloads/stores 224k IDs.
+      const res = await apiClient.post("/v1/scratch-card-serials/select-all", null, {
+        params: { ...params, count_only: true },
+        headers: houseHeaders,
+      });
+      const total = res.data.data?.total || 0;
+      if (total === 0) { toast.error(t('scratch_card_serials.toast_no_matching')); return; }
+      setSelectedIds([]);
+      setExcludedIds([]);
+      setFilterSelection({ params, total });
+      toast.success(t('scratch_card_serials.toast_matching_selected', { count: total }));
     } catch { toast.error(t('scratch_card_serials.toast_fetch_matching_failed')); }
     finally { setSelectingAll(false); }
   };
@@ -943,10 +1021,10 @@ export default function SCSerialsPage() {
       </div>
 
       {/* Bulk Action Bar */}
-      {selectedIds.length > 0 && (
+      {selectedCount > 0 && (
         <div className="flex flex-wrap items-center gap-3 bg-orange-50 dark:bg-orange-500/10 border border-orange-200 dark:border-orange-500/20 rounded-2xl px-4 py-3">
           <span className="text-sm font-medium text-orange-700 dark:text-orange-300 whitespace-nowrap">
-            {t('scratch_card_serials.n_selected', { count: selectedIds.length })}
+            {t('scratch_card_serials.n_selected', { count: selectedCount })}
           </span>
           <input
             placeholder={t('scratch_card_serials.bulk_exit_order_placeholder')}
@@ -977,7 +1055,7 @@ export default function SCSerialsPage() {
             </button>
           )}
           <button
-            onClick={() => { setSelectedIds([]); setBulkExitOrderNo(""); setBulkRfNo(""); }}
+            onClick={clearSelection}
             className="ml-auto text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
           >
             {t('scratch_card_serials.clear_selection')}
@@ -994,7 +1072,7 @@ export default function SCSerialsPage() {
                 <th className="w-10 px-2 py-2">
                   {hasPermission("scratch_card_serials.delete") && (
                     <Checkbox
-                      checked={selectedIds.length > 0 && data.every(r => selectedIds.includes(r.id))}
+                      checked={data.length > 0 && data.every(r => isRowSelected(r.id))}
                       onCheckedChange={toggleSelectAll}
                       className="border-gray-400 data-[state=checked]:bg-orange-600 data-[state=checked]:border-orange-600"
                     />
@@ -1024,11 +1102,11 @@ export default function SCSerialsPage() {
               ) : data.length === 0 ? (
                 <tr><td colSpan={11} className="text-center py-12 text-gray-400">{t('scratch_card_serials.no_data')}</td></tr>
               ) : data.map(r => (
-                <tr key={r.id} className={`border-b border-gray-50 dark:border-slate-800/50 hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors ${selectedIds.includes(r.id) ? 'bg-orange-50 dark:bg-orange-500/5' : ''}`}>
+                <tr key={r.id} className={`border-b border-gray-50 dark:border-slate-800/50 hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors ${isRowSelected(r.id) ? 'bg-orange-50 dark:bg-orange-500/5' : ''}`}>
                   <td className="px-2 py-1">
                     {hasPermission("scratch_card_serials.delete") && (
                       <Checkbox
-                        checked={selectedIds.includes(r.id)}
+                        checked={isRowSelected(r.id)}
                         onCheckedChange={() => toggleSelect(r.id)}
                         className="border-gray-400 data-[state=checked]:bg-orange-600 data-[state=checked]:border-orange-600"
                       />
@@ -1140,7 +1218,7 @@ export default function SCSerialsPage() {
           ) : (
             <MobileRow
               data={data}
-              selectedIds={selectedIds}
+              isSelected={isRowSelected}
               toggleSelect={toggleSelect}
               hasDelete={hasPermission("scratch_card_serials.delete")}
               formatDate={formatDate}
@@ -1217,7 +1295,7 @@ export default function SCSerialsPage() {
       {showBulkDeleteConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-gray-100 dark:border-slate-800 p-6 w-full max-w-sm">
-            <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100 mb-2">{t('scratch_card_serials.bulk_perm_delete_title', { count: selectedIds.length })}</h3>
+            <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100 mb-2">{t('scratch_card_serials.bulk_perm_delete_title', { count: selectedCount })}</h3>
             <p className="text-sm text-gray-500 mb-6">{t('scratch_card_serials.bulk_perm_delete_message')}</p>
             <div className="flex items-center gap-3 justify-end">
               <button onClick={() => setShowBulkDeleteConfirm(false)}
@@ -1237,7 +1315,7 @@ export default function SCSerialsPage() {
       {showBulkDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-gray-100 dark:border-slate-800 p-6 w-full max-w-sm">
-            <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100 mb-2">{t('scratch_card_serials.bulk_delete_title', { count: selectedIds.length })}</h3>
+            <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100 mb-2">{t('scratch_card_serials.bulk_delete_title', { count: selectedCount })}</h3>
             <p className="text-sm text-gray-500 mb-6">{t('scratch_card_serials.bulk_delete_message')}</p>
             <div className="flex items-center gap-3 justify-end">
               <button onClick={() => setShowBulkDelete(false)}
@@ -1744,8 +1822,8 @@ export default function SCSerialsPage() {
   );
 }
 
-function MobileRow({ data, selectedIds, toggleSelect, hasDelete, formatDate, setPermanentDeleteId, setDeletingId }: {
-  data: SerialRecord[]; selectedIds: number[]; toggleSelect: (id: number) => void;
+function MobileRow({ data, isSelected, toggleSelect, hasDelete, formatDate, setPermanentDeleteId, setDeletingId }: {
+  data: SerialRecord[]; isSelected: (id: number) => boolean; toggleSelect: (id: number) => void;
   hasDelete: boolean; formatDate: (d: Date) => string;
   setPermanentDeleteId: (id: number) => void; setDeletingId: (id: number) => void;
 }) {
@@ -1762,7 +1840,7 @@ function MobileRow({ data, selectedIds, toggleSelect, hasDelete, formatDate, set
               <div className="flex items-center gap-2">
                 {hasDelete && (
                   <Checkbox
-                    checked={selectedIds.includes(r.id)}
+                    checked={isSelected(r.id)}
                     onCheckedChange={() => toggleSelect(r.id)}
                     className="border-gray-400 data-[state=checked]:bg-orange-600 data-[state=checked]:border-orange-600"
                   />
