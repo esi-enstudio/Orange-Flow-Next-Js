@@ -22,6 +22,7 @@ const ROUTE_TITLE_MAP: Record<string, { en: string; bn: string }> = {
   "/admin/subscriptions": { en: "Subscription Management", bn: "সাবস্ক্রিপশন ব্যবস্থাপনা" },
   "/admin/payments": { en: "Payment Review", bn: "পেমেন্ট রিভিউ" },
   "/zoom-in/create": { en: "Create Zoom-In Event", bn: "নতুন জুম-ইন ইভেন্ট" },
+  "/inventory/issues/new": { en: "New Stock Issue", bn: "নতুন স্টক ইস্যু" },
   "/zoom-in/allocation": { en: "Zoom-In Allocation", bn: "জুম-ইন বরাদ্দ" },
   "/zoom-in/eligible-bts": { en: "Eligible BTS", bn: "যোগ্য বিটিএস" },
   "/zoom-in/event-types": { en: "Zoom-In Event Types", bn: "জুম-ইন ইভেন্টের ধরন" },
