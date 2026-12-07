@@ -8,7 +8,8 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import { ConfirmationModal } from "@/components/ui/ConfirmationModal";
-import { Loader2, ClipboardList, Search, ChevronDown, ChevronUp, Plus, X, Filter, Download, FileText, Trash2, Eye, Upload, Pencil, BarChart3, Wallet, Landmark, Package, Coins, CreditCard, Smartphone, Cpu, Boxes } from "lucide-react";
+import { Loader2, ClipboardList, Search, ChevronDown, ChevronUp, Plus, X, SlidersHorizontal, Building2, Download, FileText, Trash2, Eye, Upload, Pencil, BarChart3, Wallet, Landmark, Package, Coins, CreditCard, Smartphone, Cpu, Boxes } from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { downloadFromSource, extensionForSource } from "@/lib/download";
 import { formatLiftingAmount, formatPrice } from "@/lib/price";
@@ -226,6 +227,13 @@ export default function LiftingRecordsPage() {
     const [statusFilter, setStatusFilter] = useState("");
     const [search, setSearch] = useState("");
 
+    // Filter drawer: drafts stay local until the user presses Apply. Closing the
+    // drawer through the backdrop or the X button discards them.
+    const [filtersOpen, setFiltersOpen] = useState(false);
+    const [draftHouseId, setDraftHouseId] = useState<number | "">("");
+    const [draftDateRange, setDraftDateRange] = useState<DateRangeValue>({ from: monthRange.from, to: monthRange.to });
+    const [draftStatus, setDraftStatus] = useState("");
+
     const [expandedId, setExpandedId] = useState<number | null>(null);
     const [deleteTarget, setDeleteTarget] = useState<LiftingRecord | null>(null);
     const [deleting, setDeleting] = useState(false);
@@ -301,7 +309,9 @@ export default function LiftingRecordsPage() {
 
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const searchRef = useRef("");
-    const fetchingRef = useRef(false);
+    // Monotonic request id: only the newest fetch may write the table, so a slow
+    // response from an older filter/search can never overwrite a newer one.
+    const requestIdRef = useRef(0);
 
     const fetchHouses = async () => {
         try {
@@ -317,20 +327,29 @@ export default function LiftingRecordsPage() {
         } catch { }
     };
 
-    const fetchRecords = useCallback(async (overrides?: { search?: string; silent?: boolean }) => {
-        if (fetchingRef.current) return;
-        fetchingRef.current = true;
+    const fetchRecords = useCallback(async (overrides?: {
+        search?: string;
+        silent?: boolean;
+        houseId?: number | "";
+        dateRange?: DateRangeValue;
+        status?: string;
+    }) => {
+        const requestId = ++requestIdRef.current;
         setLoading(true);
         try {
             const s = overrides?.search !== undefined ? overrides.search : search;
+            const activeHouseId = overrides?.houseId !== undefined ? overrides.houseId : houseId;
+            const activeDateRange = overrides?.dateRange ?? dateRange;
+            const activeStatus = overrides?.status !== undefined ? overrides.status : statusFilter;
+
             const params: Record<string, any> = {
                 limit: 10,
                 offset: 0,
             };
-            if (houseId) params.house_id = houseId;
-            if (dateRange.from) params.date_from = dateRange.from;
-            if (dateRange.to) params.date_to = dateRange.to;
-            if (statusFilter) params.status = statusFilter;
+            if (activeHouseId) params.house_id = activeHouseId;
+            if (activeDateRange.from) params.date_from = activeDateRange.from;
+            if (activeDateRange.to) params.date_to = activeDateRange.to;
+            if (activeStatus) params.status = activeStatus;
             if (s.trim()) params.search = s.trim();
 
             const summaryParams: Record<string, any> = { ...params };
@@ -342,17 +361,18 @@ export default function LiftingRecordsPage() {
                 apiClient.get("lifting", { params }),
                 apiClient.get("lifting/summary", { params: summaryParams }).catch(() => null),
             ]);
+            if (requestId !== requestIdRef.current) return;
             setRecords(recordsRes.data);
             setSummary(summaryRes?.data?.data ?? null);
         } catch (err: any) {
+            if (requestId !== requestIdRef.current) return;
             if (!overrides?.silent) {
                 toast.error(err?.response?.data?.detail || t("common.error"));
             }
         } finally {
-            setLoading(false);
-            fetchingRef.current = false;
+            if (requestId === requestIdRef.current) setLoading(false);
         }
-    }, [houseId, dateRange.from, dateRange.to, statusFilter, search, t]);
+    }, [houseId, dateRange, statusFilter, search, t]);
 
     const statementParams = () => {
         const params: Record<string, any> = {};
@@ -486,9 +506,48 @@ export default function LiftingRecordsPage() {
         setSearch(value);
         searchRef.current = value;
         if (debounceRef.current) clearTimeout(debounceRef.current);
+        if (!hasSearched) return;
         debounceRef.current = setTimeout(() => {
             fetchRecords({ search: value, silent: true });
         }, 400);
+    };
+
+    // Open the drawer with the currently applied values so the fields always
+    // reflect what the table is showing.
+    const openFilters = () => {
+        setDraftHouseId(houseId);
+        setDraftDateRange(dateRange);
+        setDraftStatus(statusFilter);
+        setFiltersOpen(true);
+    };
+
+    // Staged apply: nothing is fetched until this runs.
+    const handleApplyFilters = () => {
+        if (!draftHouseId) {
+            toast.error(t("liftings.filters.house_required"));
+            return;
+        }
+        if (!draftDateRange.from || !draftDateRange.to) {
+            toast.error(t("liftings.filters.date_required"));
+            return;
+        }
+        setHouseId(draftHouseId);
+        setDateRange(draftDateRange);
+        setStatusFilter(draftStatus);
+        setSearch("");
+        searchRef.current = "";
+        setExpandedId(null);
+        setHasSearched(true);
+        setFiltersOpen(false);
+        // Pass the new values explicitly: state updates are asynchronous and the
+        // table must load the values just applied, not the previous ones.
+        fetchRecords({
+            houseId: draftHouseId,
+            dateRange: draftDateRange,
+            status: draftStatus,
+            search: "",
+            silent: false,
+        });
     };
 
     const handleViewDetail = (recordId: number) => {
@@ -512,19 +571,14 @@ export default function LiftingRecordsPage() {
         return label === key ? category : label;
     };
 
-    const activeFilterCount = [houseId, dateRange.from || dateRange.to ? true : false, statusFilter, search.trim()].filter(Boolean).length;
-
-    const activeFilterChips: { label: string; onRemove: () => void }[] = [];
-    const selectedHouse = houses.find((h) => h.id === houseId);
-    if (selectedHouse) activeFilterChips.push({ label: `House: ${selectedHouse.display_name}`, onRemove: () => setHouseId("") });
-    if (dateRange.from || dateRange.to) {
-        activeFilterChips.push({
-            label: `Date: ${dateRange.from || "..."} - ${dateRange.to || "..."}`,
-            onRemove: () => setDateRange({ from: null, to: null }),
-        });
-    }
-    if (statusFilter) activeFilterChips.push({ label: `Status: ${statusFilter}`, onRemove: () => setStatusFilter("") });
-    if (search.trim()) activeFilterChips.push({ label: `Search: "${search.trim()}"`, onRemove: () => { setSearch(""); searchRef.current = ""; fetchRecords({ search: "", silent: true }); } });
+    // Count only drawer filters; the toolbar search is a separate, immediate control.
+    const activeFilterCount = [houseId, dateRange.from || dateRange.to ? true : false, statusFilter].filter(Boolean).length;
+    const appliedHouse = houses.find((h) => h.id === houseId);
+    const statusLabel = (status: string) => {
+        const key = `liftings.filters.status_values.${status.toLowerCase()}`;
+        const label = t(key);
+        return label === key ? status : label;
+    };
 
     if (authLoading) {
         return (
@@ -572,166 +626,6 @@ export default function LiftingRecordsPage() {
                         <Plus className="w-4 h-4" />
                         {t("liftings.create")}
                     </button>
-                </div>
-            </div>
-
-            {/* Filters */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm overflow-hidden">
-                <div className="px-3.5 py-3 sm:px-5 sm:py-3.5 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                        <div className={cn(
-                            "p-1.5 rounded-lg transition-colors",
-                            activeFilterCount > 0
-                                ? "bg-primary-100 dark:bg-primary-500/15 text-primary-600"
-                                : "bg-gray-100 dark:bg-slate-800 text-gray-400"
-                        )}>
-                            <Filter className="w-3.5 h-3.5" />
-                        </div>
-                        <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">Filters</span>
-                        {activeFilterCount > 0 && (
-                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-primary-100 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300">
-                                {activeFilterCount}
-                            </span>
-                        )}
-                    </div>
-                    {activeFilterCount > 0 && (
-                        <button
-                            onClick={() => {
-                                setHouseId("");
-                                setDateRange({ from: null, to: null });
-                                setStatusFilter("");
-                                setSearch("");
-                                searchRef.current = "";
-                                setExpandedId(null);
-                                setHasSearched(false);
-                                setRecords([]);
-                                setSummary(null);
-                            }}
-                            className="text-[11px] font-semibold text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors flex items-center gap-1"
-                        >
-                            <X className="w-3 h-3" />
-                            Clear all
-                        </button>
-                    )}
-                </div>
-                <div className="p-3.5 sm:p-5">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-3.5">
-                        <div>
-                            <label className="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 mb-1.5">
-                                House
-                            </label>
-                            <select
-                                value={houseId}
-                                onChange={(e) => setHouseId(e.target.value ? Number(e.target.value) : "")}
-                                className="w-full px-3 py-[9px] rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-gray-900 dark:text-gray-100 outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-400 transition-all"
-                            >
-                                <option value="">Select House</option>
-                                {houses.map((h) => (
-                                    <option key={h.id} value={h.id}>{h.display_name}</option>
-                                ))}
-                            </select>
-                        </div>
-                        <div className="sm:col-span-2">
-                            <DateRangePicker
-                                label="Date Range"
-                                value={dateRange}
-                                onChange={setDateRange}
-                                placeholder="Select date range"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 mb-1.5">
-                                Status
-                            </label>
-                            <select
-                                value={statusFilter}
-                                onChange={(e) => setStatusFilter(e.target.value)}
-                                className="w-full px-3 py-[9px] rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-gray-900 dark:text-gray-100 outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-400 transition-all"
-                            >
-                                <option value="">All Statuses</option>
-                                <option value="Draft">Draft</option>
-                                <option value="Confirmed">Confirmed</option>
-                                <option value="Approved">Approved</option>
-                                <option value="Cancelled">Cancelled</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label className="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 mb-1.5">
-                                Search
-                            </label>
-                            <div className="relative">
-                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 pointer-events-none" />
-                                <input
-                                    type="text"
-                                    value={search}
-                                    onChange={(e) => handleSearchChange(e.target.value)}
-                                    placeholder="Product, code or notes..."
-                                    className="w-full pl-9 pr-8 py-[9px] rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-gray-900 dark:text-gray-100 outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-400 transition-all placeholder:text-gray-400"
-                                />
-                                {search && (
-                                    <button
-                                        onClick={() => { setSearch(""); searchRef.current = ""; fetchRecords({ search: "", silent: true }); }}
-                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
-                                    >
-                                        <X className="w-3.5 h-3.5" />
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-                    <div className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center">
-                        <button
-                            onClick={() => {
-                                if (!houseId) {
-                                    toast.error("Please select a house");
-                                    return;
-                                }
-                                if (!dateRange.from || !dateRange.to) {
-                                    toast.error("Please select date range");
-                                    return;
-                                }
-                                setHasSearched(true);
-                                fetchRecords({ silent: false });
-                            }}
-                            className="w-full sm:w-auto justify-center px-4 py-2 bg-primary-600 text-white rounded-xl text-sm font-semibold hover:bg-primary-700 transition-all shadow-sm hover:shadow-md active:scale-[0.98] flex items-center gap-1.5"
-                        >
-                            <Search className="w-3.5 h-3.5" />
-                            Search
-                        </button>
-                        <button
-                            onClick={() => {
-                                setHouseId("");
-                                setDateRange({ from: null, to: null });
-                                setStatusFilter("");
-                                setSearch("");
-                                searchRef.current = "";
-                                setExpandedId(null);
-                                setHasSearched(false);
-                                setRecords([]);
-                                setSummary(null);
-                            }}
-                            className="w-full sm:w-auto justify-center px-4 py-2 rounded-xl border border-gray-200 dark:border-slate-700 text-sm font-semibold text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-slate-800/50 hover:text-gray-700 dark:hover:text-gray-300 transition-all active:scale-[0.98]"
-                        >
-                            Reset
-                        </button>
-                    </div>
-
-                    {/* Active filter chips */}
-                    {activeFilterChips.length > 0 && (
-                        <div className="mt-4 flex flex-wrap items-center gap-1.5 pt-4 border-t border-gray-100 dark:border-slate-800">
-                            {activeFilterChips.map((chip, i) => (
-                                <span
-                                    key={i}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 text-[11px] font-semibold border border-primary-200/50 dark:border-primary-500/20"
-                                >
-                                    {chip.label}
-                                    <button onClick={chip.onRemove} className="hover:bg-primary-200 dark:hover:bg-primary-500/20 rounded-full p-0.5 transition-colors">
-                                        <X className="w-3 h-3" />
-                                    </button>
-                                </span>
-                            ))}
-                        </div>
-                    )}
                 </div>
             </div>
 
@@ -869,9 +763,73 @@ export default function LiftingRecordsPage() {
 
             {/* Records Table / Accordion */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm overflow-hidden">
+                {/* Toolbar — search stays immediate, filters live in the drawer */}
+                <div className="px-3.5 py-3 sm:px-5 sm:py-3.5 border-b border-gray-100 dark:border-slate-800 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                        <div className="flex items-center gap-2.5">
+                            {hasSearched && summary && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300">
+                                    {t("liftings.summary.records", { count: summary.total_records })}
+                                </span>
+                            )}
+                        </div>
+                        {hasSearched && (
+                            <p className="mt-1 text-[11px] text-gray-400 dark:text-gray-500 truncate">
+                                {[
+                                    appliedHouse ? (appliedHouse.display_name || appliedHouse.name) : null,
+                                    dateRange.from && dateRange.to
+                                        ? `${formatDate(dateRange.from)} – ${formatDate(dateRange.to)}`
+                                        : null,
+                                    statusFilter ? statusLabel(statusFilter) : null,
+                                ]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                            </p>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <div className="relative flex-1 sm:flex-none">
+                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 pointer-events-none" />
+                            <input
+                                type="text"
+                                value={search}
+                                onChange={(e) => handleSearchChange(e.target.value)}
+                                disabled={!hasSearched}
+                                placeholder={t("liftings.filters.search_placeholder")}
+                                aria-label={t("liftings.filters.search_placeholder")}
+                                className="w-full sm:w-56 pl-9 pr-8 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-gray-900 dark:text-gray-100 outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-400 transition-all placeholder:text-gray-400 disabled:opacity-60 disabled:cursor-not-allowed"
+                            />
+                            {search && (
+                                <button
+                                    type="button"
+                                    onClick={() => { setSearch(""); searchRef.current = ""; fetchRecords({ search: "", silent: true }); }}
+                                    aria-label={t("common.clear")}
+                                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors cursor-pointer"
+                                >
+                                    <X className="w-3.5 h-3.5" />
+                                </button>
+                            )}
+                        </div>
+                        <button
+                            type="button"
+                            onClick={openFilters}
+                            title={t("liftings.filters.open")}
+                            aria-label={t("liftings.filters.open")}
+                            className="relative shrink-0 p-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-600 dark:text-gray-300 hover:border-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 transition-colors duration-200 cursor-pointer"
+                        >
+                            <SlidersHorizontal className="w-4 h-4" />
+                            {activeFilterCount > 0 && (
+                                <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-primary-600 text-white text-[10px] font-semibold flex items-center justify-center">
+                                    {activeFilterCount}
+                                </span>
+                            )}
+                        </button>
+                    </div>
+                </div>
+
                 {!hasSearched ? (
                     <div className="px-4 py-12 text-center">
-                        <p className="text-gray-400 dark:text-gray-500 text-sm">Please select House and Date Range, then click Search to view lifting records</p>
+                        <p className="text-gray-400 dark:text-gray-500 text-sm">{t("liftings.filters.empty_state")}</p>
                     </div>
                 ) : loading ? (
                     <div className="divide-y divide-gray-50 dark:divide-slate-800">
@@ -892,7 +850,7 @@ export default function LiftingRecordsPage() {
                     </div>
                 ) : records.length === 0 ? (
                     <div className="px-4 py-12 text-center">
-                        <p className="text-gray-400 dark:text-gray-500 text-sm">No lifting records found</p>
+                        <p className="text-gray-400 dark:text-gray-500 text-sm">{t("liftings.filters.no_results")}</p>
                     </div>
                 ) : (
                     <>
@@ -1477,6 +1435,116 @@ export default function LiftingRecordsPage() {
                 alt="Bank Deposit Slip"
                 onClose={() => setLightboxUrl(null)}
             />
+
+            {/* Filter Drawer — right-side slide-in, staged Apply */}
+            <AnimatePresence>
+                {filtersOpen && (
+                    <>
+                        <motion.div
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            onClick={() => setFiltersOpen(false)}
+                            className="fixed inset-0 z-[100] bg-black/30 backdrop-blur-sm"
+                        />
+                        <motion.aside
+                            initial={{ x: "100%" }}
+                            animate={{ x: 0 }}
+                            exit={{ x: "100%" }}
+                            transition={{ type: "spring", damping: 25, stiffness: 200 }}
+                            role="dialog"
+                            aria-modal="true"
+                            aria-label={t("liftings.filters.open")}
+                            className="fixed inset-y-0 right-0 z-[101] w-full sm:max-w-md bg-white dark:bg-slate-900 shadow-2xl flex flex-col"
+                        >
+                            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-gray-100 dark:border-slate-800">
+                                <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                                    {t("liftings.filters.open")}
+                                </h2>
+                                <button
+                                    type="button"
+                                    onClick={() => setFiltersOpen(false)}
+                                    aria-label={t("common.close")}
+                                    className="p-2 rounded-lg text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-600 dark:hover:text-gray-300 transition-colors cursor-pointer"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+
+                            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+                                {/* House */}
+                                <div className="space-y-1.5">
+                                    <label
+                                        htmlFor="lifting-filter-house"
+                                        className="flex items-center gap-1.5 text-sm font-medium text-gray-700 dark:text-gray-300"
+                                    >
+                                        <Building2 className="w-4 h-4 text-primary-500" />
+                                        {t("liftings.filters.house")}
+                                    </label>
+                                    <select
+                                        id="lifting-filter-house"
+                                        value={draftHouseId}
+                                        onChange={(e) => setDraftHouseId(e.target.value ? Number(e.target.value) : "")}
+                                        className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500/40 focus:border-primary-500 transition-colors cursor-pointer"
+                                    >
+                                        <option value="">{t("liftings.filters.house_placeholder")}</option>
+                                        {houses.map((h) => (
+                                            <option key={h.id} value={h.id}>{h.display_name || h.name}</option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                {/* Date range */}
+                                <DateRangePicker
+                                    label={t("liftings.filters.date_range")}
+                                    value={draftDateRange}
+                                    onChange={setDraftDateRange}
+                                    placeholder={t("liftings.filters.date_range_placeholder")}
+                                />
+
+                                {/* Status */}
+                                <div className="space-y-1.5">
+                                    <label
+                                        htmlFor="lifting-filter-status"
+                                        className="block text-sm font-medium text-gray-700 dark:text-gray-300"
+                                    >
+                                        {t("liftings.filters.status")}
+                                    </label>
+                                    <select
+                                        id="lifting-filter-status"
+                                        value={draftStatus}
+                                        onChange={(e) => setDraftStatus(e.target.value)}
+                                        className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500/40 focus:border-primary-500 transition-colors cursor-pointer"
+                                    >
+                                        <option value="">{t("liftings.filters.all_statuses")}</option>
+                                        <option value="Draft">{t("liftings.filters.status_values.draft")}</option>
+                                        <option value="Confirmed">{t("liftings.filters.status_values.confirmed")}</option>
+                                        <option value="Approved">{t("liftings.filters.status_values.approved")}</option>
+                                        <option value="Cancelled">{t("liftings.filters.status_values.cancelled")}</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div className="px-5 py-4 border-t border-gray-100 dark:border-slate-800">
+                                <button
+                                    type="button"
+                                    onClick={handleApplyFilters}
+                                    disabled={!draftHouseId || loading}
+                                    className={cn(
+                                        "w-full inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium transition-all disabled:cursor-not-allowed",
+                                        draftHouseId
+                                            ? "bg-primary-600 text-white hover:bg-primary-700 shadow-sm shadow-primary-600/25 active:scale-[0.98] cursor-pointer"
+                                            : "bg-gray-200 dark:bg-slate-700 text-gray-500 dark:text-gray-400"
+                                    )}
+                                >
+                                    <Search className="w-4 h-4" />
+                                    {loading ? t("liftings.filters.applying") : t("liftings.filters.apply")}
+                                </button>
+                            </div>
+                        </motion.aside>
+                    </>
+                )}
+            </AnimatePresence>
         </div>
     );
 }
