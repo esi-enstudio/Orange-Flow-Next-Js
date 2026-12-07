@@ -542,11 +542,13 @@ async def test_multi_product_issue_creates_one_line_per_product(api, db, data):
     )
     headers = {"X-House-ID": str(data["house"].id)}
 
+    data["product"].dd_lifting_price = 15.5
     scratch = Product(
         product_code="SC-API-ISSUE",
         category="Scratch Card",
         product_name="API Scratch Issue",
         status="Active",
+        dd_lifting_price=2.25,
     )
     db.add(scratch)
     await db.flush()
@@ -584,6 +586,8 @@ async def test_multi_product_issue_creates_one_line_per_product(api, db, data):
     assert "serials_count" not in doc
     assert [line["product_id"] for line in doc["lines"]] == [data["product"].id, scratch.id]
     assert [line["quantity"] for line in doc["lines"]] == [2, 1]
+    assert [line["dd_lifting_price"] for line in doc["lines"]] == [15.5, 2.25]
+    assert doc["itop_number"] == data["employee"].itop_number
 
     detail = await client.get(f"/api/v1/inventory/issues/{doc['id']}", headers=headers)
     assert detail.status_code == 200, detail.text
@@ -591,6 +595,8 @@ async def test_multi_product_issue_creates_one_line_per_product(api, db, data):
     assert payload["total_quantity"] == 3
     assert "serials_count" not in payload
     assert all("serials" not in line for line in payload["lines"])
+    assert [line["dd_lifting_price"] for line in payload["lines"]] == [15.5, 2.25]
+    assert payload["itop_number"] == data["employee"].itop_number
 
     summary = await client.get(
         "/api/v1/inventory/summary",

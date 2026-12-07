@@ -437,7 +437,7 @@ export default function SIMStatusCheckPage() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto space-y-8 pb-12 animate-in fade-in duration-500">
+    <div className="w-full min-w-0 space-y-8 pb-12 animate-in fade-in duration-500">
 
       {/* Title Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 rounded-3xl p-6 md:p-8 shadow-sm">

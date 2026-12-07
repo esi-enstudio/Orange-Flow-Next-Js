@@ -20,6 +20,27 @@ Avoid:
 - Inconsistent styles
 - Duplicate components
 
+## Page Width — Dashboard Width (Project-wide Standard)
+
+Every page — new or existing — must render at the **same width as the dashboard page**. The dashboard is the width reference: `frontend/src/app/page.tsx` renders its root as `<div className="space-y-8 animate-in fade-in duration-500">` with no width constraint, so the page spans the full content area of `DashboardLayout`'s `<main>` (which owns the padding: `p-2 md:p-8 pb-24 md:pb-8`).
+
+Rules:
+
+1. **No centered page wrapper** — do not wrap a page root in `max-w-* mx-auto` (e.g. `max-w-7xl mx-auto`, `max-w-[1400px] mx-auto`). That narrows and centers the page, so it no longer lines up with the header/logo and the dashboard.
+2. **No page-level padding** — the layout already owns the outer spacing (`DashboardLayout`'s `<main>` applies `p-2 md:p-8 pb-24 md:pb-8`). Do not add `p-*`, `px-*`, `py-*`, `sm:p-*`, `md:p-*`, `lg:p-*` or any other outer padding on the page root; the content must sit flush against the layout gutter. Padding goes on the cards/sections inside the page (`p-4 sm:p-5` on a card), never on the root.
+3. **Root class** — the page root only adds vertical rhythm and animation, e.g. `w-full min-w-0 space-y-6 pb-12`. Width and outer spacing come from the layout, never from the page.
+4. **Local constraints are fine** — `max-w-*` is allowed for content *inside* a section (subtitle text `max-w-xl`, modal `max-w-md`, chat/comment blocks, code blocks), never on the page root.
+5. **Grids stretch** — summary/stat grids, tables and cards fill the available width; use responsive column classes (`sm:`, `md:`, `lg:`) instead of shrinking the page.
+6. **Existing pages** — when a page is modified for any reason and its root still has a centering width constraint or extra outer padding, remove it in the same task. A bulk retrofit of untouched pages requires a separate task.
+
+Checklist:
+
+- [ ] Page root has no `max-w-* mx-auto` (spans the same width as the dashboard)
+- [ ] Page root has no outer padding (`p-*` / `sm:p-*` / `md:p-*`) — layout owns the gutter
+- [ ] Root uses `w-full min-w-0` + vertical spacing only
+- [ ] Grids/tables/cards stretch responsively instead of narrowing the page
+- [ ] 375px / 768px / 1280px+ verified with no horizontal scroll
+
 ## Standard Page Header
 
 Every page header, on both new and existing routes, follows the same structure:

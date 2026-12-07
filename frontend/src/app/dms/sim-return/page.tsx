@@ -514,7 +514,7 @@ export default function SIMReturnPage() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto space-y-8 pb-12">
+    <div className="w-full min-w-0 space-y-8 pb-12">
       <motion.div
         variants={containerVariants}
         initial="hidden"

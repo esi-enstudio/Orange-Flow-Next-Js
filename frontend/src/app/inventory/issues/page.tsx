@@ -24,6 +24,7 @@ import PageGuideModal from "@/components/PageGuideModal";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
+import { DateRangePicker } from "@/components/date-picker";
 
 const PER_PAGE = 20;
 
@@ -54,12 +55,17 @@ function employeeTypeLabel(employee: EmployeeOption): string | undefined {
   return type.charAt(0).toUpperCase() + type.slice(1);
 }
 
+function formatAmount(value: number): string {
+  return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+}
+
 interface IssueLine {
   id: number;
   product_id: number;
   product_name?: string | null;
   product_code?: string | null;
   category?: string | null;
+  dd_lifting_price?: number | null;
   quantity: number;
 }
 
@@ -72,6 +78,7 @@ interface IssueRow {
   product_count?: number;
   employee_name?: string | null;
   dms_code?: string | null;
+  itop_number?: string | null;
   total_quantity: number;
   created_at?: string | null;
 }
@@ -99,11 +106,15 @@ export default function StockIssuePage() {
   const [rows, setRows] = useState<IssueRow[]>([]);
   const [pagination, setPagination] = useState<PaginationMeta | null>(null);
   const [page, setPage] = useState(1);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [employeeFilter, setEmployeeFilter] = useState("");
   const [draftEmployeeFilter, setDraftEmployeeFilter] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [draftDateFrom, setDraftDateFrom] = useState("");
+  const [draftDateTo, setDraftDateTo] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [expandedId, setExpandedId] = useState<number | null>(null);
 
   // List filter employees (always scoped to the globally selected house).
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
@@ -121,10 +132,13 @@ export default function StockIssuePage() {
     [employees]
   );
 
-  const activeFilterCount = employeeFilter ? 1 : 0;
+  const activeFilterCount =
+    Number(Boolean(employeeFilter)) + Number(Boolean(dateFrom || dateTo));
 
   const applyFilters = () => {
     setEmployeeFilter(draftEmployeeFilter);
+    setDateFrom(draftDateFrom);
+    setDateTo(draftDateTo);
     setPage(1);
     setFiltersOpen(false);
   };
@@ -134,6 +148,15 @@ export default function StockIssuePage() {
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const canIssue = hasPermission("inventory.issue");
+  const detailLines = detail?.lines || [];
+  const detailTotalQuantity = detailLines.reduce(
+    (sum, line) => sum + line.quantity,
+    0
+  );
+  const detailTotalAmount = detailLines.reduce(
+    (sum, line) => sum + line.quantity * Number(line.dd_lifting_price ?? 0),
+    0
+  );
 
   const fetchIssues = useCallback(async () => {
     if (!houseId) {
@@ -145,6 +168,8 @@ export default function StockIssuePage() {
       const params: Record<string, string | number> = { page, per_page: PER_PAGE };
       if (search) params.search = search;
       if (employeeFilter) params.employee_id = Number(employeeFilter);
+      if (dateFrom) params.date_from = dateFrom;
+      if (dateTo) params.date_to = dateTo;
       const res = await axios.get("/v1/inventory/issues", {
         params,
         headers: houseHeaders(houseId),
@@ -156,7 +181,7 @@ export default function StockIssuePage() {
     } finally {
       setLoading(false);
     }
-  }, [houseId, page, search, employeeFilter, t]);
+  }, [houseId, page, search, employeeFilter, dateFrom, dateTo, t]);
 
   useEffect(() => {
     fetchIssues();
@@ -195,6 +220,10 @@ export default function StockIssuePage() {
     if (!houseId) {
       setEmployeeFilter("");
       setDraftEmployeeFilter("");
+      setDateFrom("");
+      setDateTo("");
+      setDraftDateFrom("");
+      setDraftDateTo("");
       setFiltersOpen(false);
     }
   }, [houseId]);
@@ -202,7 +231,7 @@ export default function StockIssuePage() {
   if (!hasPermission("inventory.view")) return <AccessDenied />;
 
   return (
-    <div className="sm:p-4 md:p-6 space-y-3 sm:space-y-4">
+    <div className="w-full min-w-0 space-y-3 sm:space-y-4">
       <div className="space-y-3 pb-3 border-b border-gray-100 dark:border-slate-800">
         <nav aria-label={t("inventory.common.breadcrumb_label")} className="text-xs text-gray-500 dark:text-gray-400">
           <ol className="flex flex-wrap items-center gap-1.5">
@@ -280,6 +309,8 @@ export default function StockIssuePage() {
               type="button"
               onClick={() => {
                 setDraftEmployeeFilter(employeeFilter);
+                setDraftDateFrom(dateFrom);
+                setDraftDateTo(dateTo);
                 setFiltersOpen(true);
               }}
               title={t("inventory.issues.filters_open")}
@@ -297,17 +328,52 @@ export default function StockIssuePage() {
 
           <div className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             {loading ? (
-              <div className="divide-y divide-gray-50 dark:divide-slate-800">
-                {Array.from({ length: 5 }).map((_, index) => (
-                  <div key={index} className="flex items-center gap-3 px-3 sm:px-4 py-3 sm:py-4 animate-pulse">
-                    <div className="space-y-2 flex-1 min-w-0">
-                      <div className="h-3 w-28 sm:w-32 bg-gray-200 dark:bg-slate-700 rounded-md" />
-                      <div className="h-2.5 w-20 sm:w-24 bg-gray-100 dark:bg-slate-800 rounded-md" />
+              <>
+                <div className="hidden lg:block overflow-x-auto">
+                  <table className="w-full min-w-[760px] border-collapse text-sm">
+                    <thead>
+                      <tr className="bg-gray-50 dark:bg-slate-800/60">
+                        {Array.from({ length: 7 }).map((_, index) => (
+                          <th
+                            key={index}
+                            className="border border-gray-200 dark:border-slate-700 px-2 py-2.5"
+                          >
+                            <div className="h-2.5 w-16 max-w-full bg-gray-200 dark:bg-slate-700 rounded-md" />
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="animate-pulse">
+                      {Array.from({ length: 5 }).map((_, rowIndex) => (
+                        <tr key={rowIndex}>
+                          {Array.from({ length: 7 }).map((_, colIndex) => (
+                            <td
+                              key={colIndex}
+                              className="border border-gray-200 dark:border-slate-700 px-2 py-1"
+                            >
+                              <div className="h-3 w-full max-w-[8rem] bg-gray-100 dark:bg-slate-800 rounded-md" />
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="lg:hidden divide-y divide-gray-100 dark:divide-slate-800">
+                  {Array.from({ length: 5 }).map((_, index) => (
+                    <div
+                      key={index}
+                      className="flex items-center gap-3 px-4 py-3 animate-pulse"
+                    >
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <div className="h-3 w-32 bg-gray-200 dark:bg-slate-700 rounded" />
+                        <div className="h-2.5 w-48 max-w-full bg-gray-100 dark:bg-slate-800 rounded" />
+                      </div>
+                      <div className="h-5 w-16 bg-gray-100 dark:bg-slate-800 rounded-full" />
                     </div>
-                    <div className="h-5 w-14 bg-gray-100 dark:bg-slate-800 rounded-full shrink-0" />
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              </>
             ) : rows.length === 0 ? (
               <div className="p-8 sm:p-10 text-center">
                 <PackageMinus className="w-10 h-10 mx-auto text-gray-300 dark:text-slate-600" />
@@ -320,120 +386,209 @@ export default function StockIssuePage() {
               </div>
             ) : (
               <>
-                <div className="hidden lg:block overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead className="bg-gray-50 dark:bg-slate-800/50 text-left text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                      <tr>
-                        <th className="px-2 py-2">{t("inventory.common.document_no")}</th>
-                        <th className="px-2 py-2">{t("inventory.common.employee")}</th>
-                        <th className="px-2 py-2">{t("inventory.common.product")}</th>
-                        <th className="px-2 py-2 text-right">{t("inventory.common.quantity")}</th>
-                        <th className="px-2 py-2">{t("inventory.common.status")}</th>
-                        <th className="px-2 py-2 text-right">{t("inventory.common.details")}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-50 dark:divide-slate-800">
-                      {rows.map((row) => (
-                        <tr key={row.id} className="hover:bg-gray-50/60 dark:hover:bg-slate-800/40">
-                          <td className="px-2 py-1">
-                            <p className="font-semibold">{row.document_no}</p>
+              <div className="hidden lg:block overflow-x-auto">
+                <table className="w-full min-w-[760px] border-collapse text-sm">
+                  <thead>
+                    <tr className="bg-gray-50 dark:bg-slate-800/60">
+                      <th
+                        scope="col"
+                        className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-left font-semibold text-gray-600 dark:text-gray-300"
+                      >
+                        {t("inventory.common.document_no")}
+                      </th>
+                      <th
+                        scope="col"
+                        className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-left font-semibold text-gray-600 dark:text-gray-300"
+                      >
+                        {t("inventory.common.date")}
+                      </th>
+                      <th
+                        scope="col"
+                        className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-left font-semibold text-gray-600 dark:text-gray-300"
+                      >
+                        {t("inventory.common.employee")}
+                      </th>
+                      <th
+                        scope="col"
+                        className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-left font-semibold text-gray-600 dark:text-gray-300"
+                      >
+                        {t("inventory.common.product")}
+                      </th>
+                      <th
+                        scope="col"
+                        className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-right font-semibold text-gray-600 dark:text-gray-300"
+                      >
+                        {t("inventory.common.quantity")}
+                      </th>
+                      <th
+                        scope="col"
+                        className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-left font-semibold text-gray-600 dark:text-gray-300"
+                      >
+                        {t("inventory.common.status")}
+                      </th>
+                      <th
+                        scope="col"
+                        className="border border-gray-200 dark:border-slate-700 px-2 py-2"
+                      >
+                        <span className="sr-only">
+                          {t("inventory.common.details")}
+                        </span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((row) => (
+                      <tr
+                        key={row.id}
+                        className="hover:bg-gray-50/60 dark:hover:bg-slate-800/40"
+                      >
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 font-semibold text-gray-900 dark:text-gray-100">
+                          {row.document_no || "—"}
+                        </td>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-gray-600 dark:text-gray-300">
+                          {formatDate(row.business_date)}
+                        </td>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1">
+                          <p className="font-medium text-gray-900 dark:text-gray-100">
+                            {row.employee_name || "—"}
+                          </p>
+                          {row.dms_code || row.itop_number ? (
                             <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                              {formatDate(row.business_date)}
+                              {row.dms_code || ""}
+                              {row.dms_code && row.itop_number ? " • " : ""}
+                              {row.itop_number || ""}
                             </p>
-                          </td>
-                          <td className="px-2 py-1">
-                            <p className="font-medium">{row.employee_name}</p>
-                            <p className="text-[11px] text-gray-500 dark:text-gray-400">{row.dms_code}</p>
-                          </td>
-                          <td className="px-2 py-1">
-                            <p className="font-medium">{row.product_name}</p>
-                            {row.product_count && row.product_count > 1 ? (
-                              <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                                +{row.product_count - 1} {t("inventory.receiving.more_products")}
-                              </p>
-                            ) : null}
-                          </td>
-                          <td className="px-2 py-1 text-right font-semibold">{row.total_quantity}</td>
-                          <td className="px-2 py-1">
-                            <InventoryStatusBadge status={row.status} />
-                          </td>
-                          <td className="px-2 py-1 text-right">
-                            <button
-                              onClick={() => openDetail(row.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              {t("inventory.common.view")}
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="lg:hidden divide-y divide-gray-100 dark:divide-slate-800">
-                  {rows.map((row) => {
-                    const open = expandedId === row.id;
-                    return (
-                      <div key={row.id}>
-                        <button
-                          onClick={() => setExpandedId(open ? null : row.id)}
-                          className="w-full flex items-center gap-2 px-3 py-2.5 text-left cursor-pointer"
-                        >
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <p className="font-semibold text-sm truncate">{row.document_no}</p>
-                              <InventoryStatusBadge status={row.status} />
-                            </div>
-                            <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate mt-0.5">
-                              {row.employee_name} • {row.product_name}
-                              {row.product_count && row.product_count > 1
-                                ? ` • +${row.product_count - 1} ${t("inventory.receiving.more_products")}`
-                                : ""}
+                          ) : null}
+                        </td>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1">
+                          <p className="font-medium text-gray-900 dark:text-gray-100">
+                            {row.product_name || "—"}
+                          </p>
+                          {row.product_count && row.product_count > 1 ? (
+                            <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                              +{row.product_count - 1}{" "}
+                              {t("inventory.receiving.more_products")}
                             </p>
-                          </div>
-                          <span className="text-sm font-bold shrink-0">{row.total_quantity}</span>
-                          {open ? (
-                            <ChevronUp className="w-4 h-4 shrink-0 text-gray-400" />
-                          ) : (
-                            <ChevronDown className="w-4 h-4 shrink-0 text-gray-400" />
-                          )}
-                        </button>
-                        {open ? (
-                          <div className="px-3 pb-3 space-y-2 text-sm">
-                            <div className="flex justify-between gap-3">
-                              <span className="text-[11px] text-gray-500 dark:text-gray-400">{t("inventory.common.date")}</span>
-                              <span className="text-sm font-medium">{formatDate(row.business_date)}</span>
+                          ) : null}
+                        </td>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-right font-semibold tabular-nums text-gray-900 dark:text-gray-100">
+                          {row.total_quantity}
+                        </td>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1">
+                          <InventoryStatusBadge status={row.status} />
+                        </td>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-right">
+                          <button
+                            onClick={() => openDetail(row.id)}
+                            className="inline-flex min-h-11 items-center gap-1 px-2.5 rounded-lg border border-gray-200 dark:border-slate-700 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            {t("inventory.common.view")}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="lg:hidden divide-y divide-gray-100 dark:divide-slate-800">
+                {rows.map((row) => {
+                  const isExpanded = expandedId === row.id;
+                  return (
+                    <div key={row.id}>
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        aria-controls={`issue-row-${row.id}-details`}
+                        onClick={() =>
+                          setExpandedId(isExpanded ? null : row.id)
+                        }
+                        className="flex w-full min-h-11 items-center gap-3 px-3 py-3 text-left cursor-pointer"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+                            {row.document_no || "—"}
+                          </p>
+                          <p className="truncate text-[11px] text-gray-500 dark:text-gray-400">
+                            {row.employee_name || "—"}
+                            {row.itop_number ? ` • ${row.itop_number}` : ""}
+                            {" • "}
+                            {formatDate(row.business_date)}
+                          </p>
+                        </div>
+                        <InventoryStatusBadge status={row.status} />
+                        {isExpanded ? (
+                          <ChevronUp className="h-4 w-4 shrink-0" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 shrink-0" />
+                        )}
+                      </button>
+                      <div
+                        id={`issue-row-${row.id}-details`}
+                        className={
+                          isExpanded ? "space-y-3 px-4 pb-4" : "hidden"
+                        }
+                      >
+                          <dl className="space-y-2 text-sm">
+                            <div>
+                              <dt className="text-xs text-gray-500 dark:text-gray-400">
+                                {t("inventory.common.employee")}
+                              </dt>
+                              <dd className="font-medium text-gray-900 dark:text-gray-100">
+                                {row.employee_name || "—"}
+                                {row.dms_code ? ` • ${row.dms_code}` : ""}
+                                {row.itop_number ? ` • ${row.itop_number}` : ""}
+                              </dd>
                             </div>
-                            <div className="flex justify-between gap-3">
-                              <span className="text-[11px] text-gray-500 dark:text-gray-400">{t("inventory.common.employee")}</span>
-                              <span className="text-sm font-medium text-right truncate">
-                                {row.employee_name}
-                                {row.dms_code ? ` (${row.dms_code})` : ""}
-                              </span>
+                            <div>
+                              <dt className="text-xs text-gray-500 dark:text-gray-400">
+                                {t("inventory.common.date")}
+                              </dt>
+                              <dd className="text-gray-700 dark:text-gray-200">
+                                {formatDate(row.business_date)}
+                              </dd>
                             </div>
-                            <div className="flex justify-between gap-3">
-                              <span className="text-[11px] text-gray-500 dark:text-gray-400">{t("inventory.common.product")}</span>
-                              <span className="text-sm font-medium text-right">
-                                {row.product_name}
+                            <div>
+                              <dt className="text-xs text-gray-500 dark:text-gray-400">
+                                {t("inventory.common.product")}
+                              </dt>
+                              <dd className="text-gray-700 dark:text-gray-200">
+                                {row.product_name || "—"}
                                 {row.product_count && row.product_count > 1
-                                  ? ` +${row.product_count - 1}`
+                                  ? ` • +${row.product_count - 1} ${t("inventory.receiving.more_products")}`
                                   : ""}
-                              </span>
+                              </dd>
                             </div>
-                            <button
-                              onClick={() => openDetail(row.id)}
-                              className="min-h-11 w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 dark:border-slate-700 text-xs font-semibold cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-800"
-                            >
-                              <Eye className="w-3.5 h-3.5" /> {t("inventory.common.view")}
-                            </button>
-                          </div>
-                        ) : null}
+                            <div>
+                              <dt className="text-xs text-gray-500 dark:text-gray-400">
+                                {t("inventory.common.quantity")}
+                              </dt>
+                              <dd className="font-semibold tabular-nums text-gray-900 dark:text-gray-100">
+                                {row.total_quantity}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-xs text-gray-500 dark:text-gray-400">
+                                {t("inventory.common.status")}
+                              </dt>
+                              <dd>
+                                <InventoryStatusBadge status={row.status} />
+                              </dd>
+                            </div>
+                          </dl>
+                          <button
+                            type="button"
+                            onClick={() => openDetail(row.id)}
+                            className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-gray-200 px-3 text-sm font-semibold text-gray-700 hover:bg-gray-50 dark:border-slate-700 dark:text-gray-200 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Eye className="h-4 w-4" />
+                            {t("inventory.common.view")}
+                          </button>
                       </div>
-                    );
-                  })}
-                </div>
+                    </div>
+                  );
+                })}
+              </div>
               </>
             )}
           </div>
@@ -515,6 +670,14 @@ export default function StockIssuePage() {
                   closeOnSelect
                   showSelectAll={false}
                 />
+                <DateRangePicker
+                  label={t("common.date_range.label")}
+                  value={{ from: draftDateFrom || null, to: draftDateTo || null }}
+                  onChange={(range) => {
+                    setDraftDateFrom(range.from ?? "");
+                    setDraftDateTo(range.to ?? "");
+                  }}
+                />
               </div>
 
               <div className="px-4 sm:px-5 py-4 border-t border-gray-100 dark:border-slate-800">
@@ -549,52 +712,182 @@ export default function StockIssuePage() {
             ) : (
               <>
                 <div className="flex items-start justify-between gap-3 mb-3">
-                  <div>
-                    <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
-                      {detail.document_no}
-                    </h2>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
-                      {detail.employee_name} • {formatDate(detail.business_date)}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <InventoryStatusBadge status={detail.status} />
-                    <button
-                      onClick={() => setDetail(null)}
-                      className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800 cursor-pointer"
-                      aria-label={t("inventory.common.close")}
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
+                  <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
+                    {t("inventory.issues.details_title")}
+                  </h2>
+                  <button
+                    onClick={() => setDetail(null)}
+                    className="min-h-11 min-w-11 inline-flex items-center justify-center rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800 cursor-pointer"
+                    aria-label={t("inventory.common.close")}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="mb-3 overflow-x-auto rounded-xl border border-gray-100 dark:border-slate-800">
+                  <table className="w-full border-collapse text-sm">
+                    <tbody>
+                      <tr>
+                        <th
+                          scope="row"
+                          className="w-1/3 border border-gray-200 dark:border-slate-700 px-2 py-1 text-left font-semibold text-gray-600 dark:text-gray-300"
+                        >
+                          {t("inventory.common.document_no")}
+                        </th>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 font-medium text-gray-900 dark:text-gray-100">
+                          {detail.document_no || "—"}
+                        </td>
+                      </tr>
+                      <tr>
+                        <th
+                          scope="row"
+                          className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-left font-semibold text-gray-600 dark:text-gray-300"
+                        >
+                          {t("inventory.common.business_date")}
+                        </th>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-gray-700 dark:text-gray-200">
+                          {formatDate(detail.business_date)}
+                        </td>
+                      </tr>
+                      <tr>
+                        <th
+                          scope="row"
+                          className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-left font-semibold text-gray-600 dark:text-gray-300"
+                        >
+                          {t("inventory.common.employee")}
+                        </th>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-gray-700 dark:text-gray-200">
+                          {detail.employee_name || "—"}
+                          {detail.itop_number ? (
+                            <span className="ml-1 text-[11px] text-gray-500 dark:text-gray-400">
+                              • {detail.itop_number}
+                            </span>
+                          ) : null}
+                        </td>
+                      </tr>
+                      <tr>
+                        <th
+                          scope="row"
+                          className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-left font-semibold text-gray-600 dark:text-gray-300"
+                        >
+                          {t("inventory.common.status")}
+                        </th>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1">
+                          <InventoryStatusBadge status={detail.status} />
+                        </td>
+                      </tr>
+                      <tr>
+                        <th
+                          scope="row"
+                          className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-left font-semibold text-gray-600 dark:text-gray-300"
+                        >
+                          {t("inventory.issues.total_quantity")}
+                        </th>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 font-semibold tabular-nums text-gray-900 dark:text-gray-100">
+                          {detail.total_quantity}
+                        </td>
+                      </tr>
+                      <tr>
+                        <th
+                          scope="row"
+                          className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-left font-semibold text-gray-600 dark:text-gray-300"
+                        >
+                          {t("inventory.common.notes")}
+                        </th>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 whitespace-pre-wrap text-gray-700 dark:text-gray-200">
+                          {detail.notes || "—"}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
 
                 <div className="mb-3">
                   <p className="text-[11px] font-bold uppercase text-gray-500 dark:text-gray-400 mb-1.5">
                     {t("inventory.issues.products_label")} ({detail.lines?.length || 0})
                   </p>
-                  <div className="rounded-xl border border-gray-100 dark:border-slate-800 divide-y divide-gray-50 dark:divide-slate-800">
-                    {(detail.lines || []).map((line) => (
-                      <div key={line.id} className="flex items-center justify-between gap-3 px-3 py-2">
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
-                            {line.product_name}
-                          </p>
-                          <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                            {line.product_code} • {line.category}
-                          </p>
-                        </div>
-                        <span className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                          {line.quantity}
-                        </span>
-                      </div>
-                    ))}
+                  <div className="overflow-x-auto rounded-xl border border-gray-100 dark:border-slate-800">
+                    <table className="w-full border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-gray-50 dark:bg-slate-800/60">
+                          <th
+                            scope="col"
+                            className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-left font-semibold text-gray-600 dark:text-gray-300"
+                          >
+                            {t("inventory.common.product")}
+                          </th>
+                          <th
+                            scope="col"
+                            className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-left font-semibold text-gray-600 dark:text-gray-300"
+                          >
+                            {t("inventory.common.category")}
+                          </th>
+                          <th
+                            scope="col"
+                            className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-right font-semibold text-gray-600 dark:text-gray-300"
+                          >
+                            {t("inventory.common.quantity")}
+                          </th>
+                          <th
+                            scope="col"
+                            className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-right font-semibold text-gray-600 dark:text-gray-300"
+                          >
+                            {t("inventory.issues.amount")}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {detailLines.map((line) => (
+                          <tr key={line.id}>
+                            <td className="border border-gray-200 dark:border-slate-700 px-2 py-1">
+                              <p className="font-medium text-gray-900 dark:text-gray-100">
+                                {line.product_name}
+                              </p>
+                              {line.product_code ? (
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                                  {line.product_code}
+                                </p>
+                              ) : null}
+                            </td>
+                            <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-gray-600 dark:text-gray-300">
+                              {line.category || "—"}
+                            </td>
+                            <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-right font-semibold tabular-nums text-gray-900 dark:text-gray-100">
+                              {line.quantity}
+                            </td>
+                            <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-right tabular-nums text-gray-900 dark:text-gray-100">
+                              {Number(line.dd_lifting_price ?? 0) > 0
+                                ? formatAmount(
+                                    line.quantity *
+                                      Number(line.dd_lifting_price)
+                                  )
+                                : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="bg-gray-50 dark:bg-slate-800/60">
+                          <td
+                            colSpan={2}
+                            className="border border-gray-200 dark:border-slate-700 px-2 py-1 font-bold text-gray-900 dark:text-gray-100"
+                          >
+                            {t("inventory.issues.total_row")}
+                          </td>
+                          <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-right font-bold tabular-nums text-gray-900 dark:text-gray-100">
+                            {detailTotalQuantity.toLocaleString()}
+                          </td>
+                          <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-right font-bold tabular-nums text-primary-700 dark:text-primary-300">
+                            {formatAmount(detailTotalAmount)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
                   </div>
                 </div>
-
-                {detail.notes ? (
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-3">{detail.notes}</p>
-                ) : null}
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  {t("inventory.issues.amount_note")}
+                </p>
               </>
             )}
           </div>

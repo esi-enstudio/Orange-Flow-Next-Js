@@ -251,6 +251,7 @@ def _doc_out(doc: StockDocument) -> dict:
         "employee_id": doc.employee_id,
         "employee_name": getattr(employee, "employee_name", None),
         "dms_code": getattr(employee, "dms_code", None),
+        "itop_number": getattr(employee, "itop_number", None),
         "employee_type": getattr(employee, "employee_type", None),
         "supplier": doc.supplier,
         "purchase_reference": doc.purchase_reference,
@@ -272,6 +273,7 @@ def _doc_out(doc: StockDocument) -> dict:
                 "product_name": getattr(doc_line.product, "product_name", None),
                 "product_code": getattr(doc_line.product, "product_code", None),
                 "category": getattr(doc_line.product, "category", None),
+                "dd_lifting_price": getattr(doc_line.product, "dd_lifting_price", None),
                 "quantity": doc_line.quantity,
             }
             for doc_line in doc.lines

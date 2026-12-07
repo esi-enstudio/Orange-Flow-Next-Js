@@ -30,7 +30,7 @@ This file holds only what applies to **every** task: precedence, language, skill
 | Forms, input types, validation, error handling | [forms-validation.md](docs/agents/forms-validation.md) |
 | Tables, models, migrations, soft delete | [database.md](docs/agents/database.md) |
 | Mutations, activity log | [audit-log.md](docs/agents/audit-log.md) |
-| Any UI: page headers, selects, filters, tables, titles, skeletons | [ui-ux.md](docs/agents/ui-ux.md) |
+| Any UI: page width, page headers, selects, filters, tables, titles, skeletons | [ui-ux.md](docs/agents/ui-ux.md) |
 | Mobile / tablet / desktop behaviour | [responsive.md](docs/agents/responsive.md) |
 | Page Guide, time-based status, table accordion | [ui-components.md](docs/agents/ui-components.md) |
 | Any user-visible text (bn/en) | [i18n.md](docs/agents/i18n.md) |
@@ -43,7 +43,7 @@ This file holds only what applies to **every** task: precedence, language, skill
 
 ## Non-Negotiables
 
-These six apply to almost every change. Details are in the linked docs.
+These seven apply to almost every change. Details are in the linked docs.
 
 1. **Permissions** - every endpoint, button, menu item and route is permission controlled. Never trust frontend data. ([permissions.md](docs/agents/permissions.md))
 2. **House isolation** - every data model carries `house_id`; every query is house-scoped. ([multi-tenancy.md](docs/agents/multi-tenancy.md))
@@ -51,6 +51,7 @@ These six apply to almost every change. Details are in the linked docs.
 4. **Audit** - every mutation writes an activity log entry. ([audit-log.md](docs/agents/audit-log.md))
 5. **Page headers** - every page follows the shared breadcrumb, icon/title, and subtitle pattern. ([ui-ux.md](docs/agents/ui-ux.md))
 6. **Server-side bulk actions** - the browser sends a filter or a capped ID list, never an unbounded dataset. Selection resolution, house/permission checks and the mutation happen on the backend with chunked, set-based SQL. ([bulk-operations.md](docs/agents/bulk-operations.md))
+7. **Dashboard page width** - every page, new or existing, spans the same width as the dashboard page. No `max-w-* mx-auto` and no outer padding on a page root; width and spacing come from the layout. ([ui-ux.md](docs/agents/ui-ux.md#page-width--dashboard-width-project-wide-standard))
 
 
 ---
@@ -246,6 +247,7 @@ Before marking any feature complete:
 - [ ] Activity log entry created for mutations
 
 **UX** (details: [ui-ux.md](docs/agents/ui-ux.md))
+- [ ] Page width matches the dashboard (root has no `max-w-* mx-auto` and no outer `p-*`/`sm:p-*`/`md:p-*` padding, full layout width)
 - [ ] Content-aware skeleton added for loading states
 - [ ] Filters follow the right-side filter drawer standard (no inline filter section, `DateRangePicker` for dates)
 
