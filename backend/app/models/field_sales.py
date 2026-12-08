@@ -48,6 +48,8 @@ class Sale(Base):
     total_quantity = Column(Integer, nullable=False, default=0)
     total_amount = Column(Numeric(14, 2), nullable=False, default=0)
     paid_amount = Column(Numeric(14, 2), nullable=False, default=0)
+    itopup_sold = Column(Numeric(14, 2), nullable=False, default=0, server_default="0")
+    itopup_returned = Column(Numeric(14, 2), nullable=False, default=0, server_default="0")
     notes = Column(Text, nullable=True)
     reject_reason = Column(String(500), nullable=True)
     idempotency_key = Column(String(120), nullable=True)

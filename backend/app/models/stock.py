@@ -14,6 +14,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -87,6 +88,7 @@ class StockDocument(Base):
     business_date = Column(Date, nullable=False)
     expected_quantity = Column(Integer, nullable=False, default=0)
     total_quantity = Column(Integer, nullable=False, default=0)
+    itopup_amount = Column(Numeric(14, 2), nullable=False, default=0, server_default="0")
     notes = Column(Text, nullable=True)
     reason = Column(String(255), nullable=True)
     idempotency_key = Column(String(120), nullable=True)
