@@ -720,3 +720,154 @@ async def test_cycle_is_house_scoped(api, db, data):
         headers={"X-House-ID": str(data["other"].id)},
     )
     assert response.status_code == 403
+
+
+async def _settlement_row(db, house_id):
+    return (
+        await db.execute(
+            select(ITopUpDailySettlement).where(
+                ITopUpDailySettlement.house_id == house_id
+            )
+        )
+    ).scalar_one()
+
+
+async def test_recover_partial_then_full(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    await _approve_settled_sale(api, data, sold=600, returned=350)
+    settlement = await _settlement_row(db, data["house"].id)
+    headers = {"X-House-ID": str(data["house"].id)}
+
+    first = await client.post(
+        f"/api/v1/finance/itopup/shortages/{settlement.id}/recover",
+        headers=headers,
+        json={"amount": 20, "note": "Cash from RSO"},
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["data"]["status"] == "shortage"
+    assert first.json()["data"]["remaining"] == 30.0
+
+    second = await client.post(
+        f"/api/v1/finance/itopup/shortages/{settlement.id}/recover",
+        headers=headers,
+        json={"amount": 30},
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["data"]["status"] == "recovered"
+    assert second.json()["data"]["remaining"] == 0.0
+
+
+async def test_recover_above_remaining_is_rejected(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    await _approve_settled_sale(api, data, sold=600, returned=350)
+    settlement = await _settlement_row(db, data["house"].id)
+
+    response = await client.post(
+        f"/api/v1/finance/itopup/shortages/{settlement.id}/recover",
+        headers={"X-House-ID": str(data["house"].id)},
+        json={"amount": 500},
+    )
+    assert response.status_code == 422, response.text
+    assert (await db.execute(select(func.count(ITopUpShortageRecovery.id)))).scalar_one() == 0
+
+
+async def test_void_reverses_money_and_allows_resettle(api, db, data):
+    app, client = api
+    house_id = data["house"].id
+    employee_id = data["employee"].id
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    sale = await _approve_settled_sale(api, data, sold=600, returned=350)
+    settlement = await _settlement_row(db, house_id)
+    headers = {"X-House-ID": str(house_id)}
+
+    voided = await client.post(
+        f"/api/v1/finance/itopup/settlements/{settlement.id}/void",
+        headers=headers,
+        json={"reason": "Returned amount typed wrongly"},
+    )
+    assert voided.status_code == 200, voided.text
+    assert voided.json()["data"]["status"] == "voided"
+    assert await _holder_balance(db, house_id, employee_id) == Decimal("1000.00")
+    assert await _mother_balance(db, house_id) == Decimal("9000.00")
+
+    resettled = await client.post(
+        "/api/v1/finance/itopup/settlements",
+        headers=headers,
+        json={"sale_id": sale["id"], "itopup_sold": 600, "itopup_returned": 400},
+    )
+    assert resettled.status_code == 201, resettled.text
+    assert resettled.json()["data"]["shortage"] == 0.0
+    assert await _holder_balance(db, house_id, employee_id) == Decimal("0.00")
+    assert await _mother_balance(db, house_id) == Decimal("9400.00")
+
+
+async def test_void_allows_sale_with_exact_balance_sold(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    await _approve_settled_sale(api, data, sold=1000, returned=0)
+    settlement = await _settlement_row(db, data["house"].id)
+
+    response = await client.post(
+        f"/api/v1/finance/itopup/settlements/{settlement.id}/void",
+        headers={"X-House-ID": str(data["house"].id)},
+        json={"reason": "Correcting recorded sale"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["status"] == "voided"
+
+
+async def test_void_is_blocked_after_later_activity(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    await _approve_settled_sale(api, data, sold=600, returned=350)
+    settlement = await _settlement_row(db, data["house"].id)
+    await _issue(api, data, 100)
+
+    response = await client.post(
+        f"/api/v1/finance/itopup/settlements/{settlement.id}/void",
+        headers={"X-House-ID": str(data["house"].id)},
+        json={"reason": "Too late"},
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "SETTLEMENT_LOCKED"
+
+
+async def test_resettle_requires_a_voided_settlement(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    sale = await _approve_settled_sale(api, data, sold=600, returned=350)
+
+    response = await client.post(
+        "/api/v1/finance/itopup/settlements",
+        headers={"X-House-ID": str(data["house"].id)},
+        json={"sale_id": sale["id"], "itopup_sold": 600, "itopup_returned": 400},
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "ALREADY_SETTLED"
+
+
+async def test_recover_requires_verify_permission(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    await _approve_settled_sale(api, data, sold=600, returned=350)
+    settlement = await _settlement_row(db, data["house"].id)
+
+    app.dependency_overrides[get_current_user] = lambda: _user(
+        data["house"],
+        permissions=("itopup_balance.view", "itopup_balance.create"),
+    )
+    response = await client.post(
+        f"/api/v1/finance/itopup/shortages/{settlement.id}/recover",
+        headers={"X-House-ID": str(data["house"].id)},
+        json={"amount": 10},
+    )
+    assert response.status_code == 403

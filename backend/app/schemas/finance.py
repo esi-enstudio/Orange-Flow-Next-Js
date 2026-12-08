@@ -2,7 +2,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 ExpenseSource = Literal["route", "house"]
 PaymentMethod = Literal["cash", "bank", "mobile", "other"]
@@ -85,3 +85,25 @@ class TopupTransferCreate(BaseModel):
     amount: Decimal = Field(..., gt=0)
     movement: Literal["morning", "evening", "other"] = "other"
     notes: Optional[str] = Field(None, max_length=255)
+
+
+class TopupSettlementCreate(BaseModel):
+    sale_id: int
+    itopup_sold: Decimal = Field(default=Decimal("0"), ge=0)
+    itopup_returned: Decimal = Field(default=Decimal("0"), ge=0)
+    notes: Optional[str] = Field(None, max_length=2000)
+
+    @model_validator(mode="after")
+    def _require_itopup_amount(self):
+        if self.itopup_sold > 0 or self.itopup_returned > 0:
+            return self
+        raise ValueError("An iTopUp sold or returned amount is required")
+
+
+class TopupSettlementVoid(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+class TopupShortageRecover(BaseModel):
+    amount: Decimal = Field(..., gt=0)
+    note: Optional[str] = Field(None, max_length=255)

@@ -10,8 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.employee import Employee
+from app.models.field_sales import Sale
 from app.models.finance import CashAccount, CashTransaction, DailyClosing, Expense, Receipt, TopupEntry
-from app.models.itopup_balance import ITopUpBalance, ITopUpTransfer
+from app.models.itopup_balance import (
+    ITopUpBalance,
+    ITopUpDailySettlement,
+    ITopUpTransfer,
+)
 from app.models.user import User
 from app.routers.deps import get_db, has_permission, require_house_context
 from app.schemas.finance import (
@@ -24,6 +29,9 @@ from app.schemas.finance import (
     ExpenseReject,
     ReceiptCreate,
     TopupEntryCreate,
+    TopupSettlementCreate,
+    TopupSettlementVoid,
+    TopupShortageRecover,
     TopupTransferCreate,
     TopupVerify,
 )
@@ -900,6 +908,188 @@ async def itopup_shortages(
         db, house_id=house_id, status=status_filter
     )
     return {"success": True, "data": data}
+
+
+@router.post("/itopup/shortages/{settlement_id}/recover")
+async def recover_itopup_shortage(
+    settlement_id: int,
+    payload: TopupShortageRecover,
+    request: Request,
+    house_id: int = Depends(require_house_context),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(TOPUP_VERIFY),
+):
+    data = await svc.recover_itopup_shortage(
+        db,
+        house_id=house_id,
+        settlement_id=settlement_id,
+        amount=payload.amount,
+        note=payload.note,
+        user_id=current_user.id,
+    )
+    await db.commit()
+    await log_activity(
+        db,
+        user_id=current_user.id,
+        user_name=current_user.name,
+        module="finance",
+        action="edit",
+        record_id=settlement_id,
+        record_identifier="iTopUp shortage recovery",
+        new_values={
+            "amount": float(payload.amount),
+            "remaining": data["remaining"],
+            "status": data["status"],
+        },
+        request=request,
+        status_code=200,
+    )
+    return {"success": True, "data": data}
+
+
+@router.post("/itopup/settlements/{settlement_id}/void")
+async def void_itopup_settlement(
+    settlement_id: int,
+    payload: TopupSettlementVoid,
+    request: Request,
+    house_id: int = Depends(require_house_context),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(TOPUP_VERIFY),
+):
+    settlement = await svc.void_itopup_settlement(
+        db,
+        house_id=house_id,
+        settlement_id=settlement_id,
+        reason=payload.reason,
+        user_id=current_user.id,
+    )
+    await db.commit()
+    await log_activity(
+        db,
+        user_id=current_user.id,
+        user_name=current_user.name,
+        module="finance",
+        action="edit",
+        record_id=settlement.id,
+        record_identifier="iTopUp settlement void",
+        new_values={"status": "voided", "reason": payload.reason},
+        request=request,
+        status_code=200,
+    )
+    return {
+        "success": True,
+        "data": {
+            "id": settlement.id,
+            "sale_id": settlement.sale_id,
+            "status": settlement.status,
+        },
+    }
+
+
+@router.post("/itopup/settlements", status_code=status.HTTP_201_CREATED)
+async def resettle_itopup_sale(
+    payload: TopupSettlementCreate,
+    request: Request,
+    house_id: int = Depends(require_house_context),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(TOPUP_VERIFY),
+):
+    sale = (
+        await db.execute(
+            select(Sale).where(
+                Sale.id == payload.sale_id,
+                Sale.house_id == house_id,
+                Sale.is_deleted.is_(False),
+            )
+        )
+    ).scalar_one_or_none()
+    if sale is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "NOT_FOUND", "message": "Sale not found"},
+        )
+    if sale.status != "approved":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "SALE_NOT_APPROVED",
+                "message": "Only an approved sale can be re-settled",
+            },
+        )
+
+    active_settlement = (
+        await db.execute(
+            select(ITopUpDailySettlement.id).where(
+                ITopUpDailySettlement.house_id == house_id,
+                ITopUpDailySettlement.sale_id == sale.id,
+                ITopUpDailySettlement.status != "voided",
+            )
+        )
+    ).scalar_one_or_none()
+    if active_settlement is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "ALREADY_SETTLED",
+                "message": "This sale is already settled",
+            },
+        )
+    voided_settlement = (
+        await db.execute(
+            select(ITopUpDailySettlement.id).where(
+                ITopUpDailySettlement.house_id == house_id,
+                ITopUpDailySettlement.sale_id == sale.id,
+                ITopUpDailySettlement.status == "voided",
+            )
+        )
+    ).scalar_one_or_none()
+    if voided_settlement is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "NOT_PREVIOUSLY_SETTLED",
+                "message": "Only a voided sale settlement can be re-settled",
+            },
+        )
+
+    settlement = await svc.settle_sale_itopup(
+        db,
+        house_id=house_id,
+        sale=sale,
+        user_id=current_user.id,
+        sold=payload.itopup_sold,
+        returned=payload.itopup_returned,
+        notes=payload.notes,
+    )
+    await db.commit()
+    await log_activity(
+        db,
+        user_id=current_user.id,
+        user_name=current_user.name,
+        module="finance",
+        action="create",
+        record_id=settlement.id,
+        record_identifier=sale.sale_no,
+        new_values={
+            "sale_id": sale.id,
+            "sold": float(settlement.sold_amount),
+            "returned": float(settlement.returned_amount),
+            "shortage": float(settlement.shortage_amount),
+        },
+        request=request,
+        status_code=201,
+    )
+    return {
+        "success": True,
+        "data": {
+            "id": settlement.id,
+            "sale_id": sale.id,
+            "sold": float(settlement.sold_amount),
+            "returned": float(settlement.returned_amount),
+            "shortage": float(settlement.shortage_amount),
+            "status": settlement.status,
+        },
+    }
 
 
 @router.post("/itopup/entries", status_code=status.HTTP_201_CREATED)

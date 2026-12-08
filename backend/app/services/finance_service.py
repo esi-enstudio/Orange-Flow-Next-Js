@@ -10,7 +10,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -1294,6 +1294,199 @@ async def list_itopup_shortages(
             for key in ("shortage", "recovered", "remaining")
         },
     }
+
+
+async def recover_itopup_shortage(
+    db: AsyncSession,
+    *,
+    house_id: int,
+    settlement_id: int,
+    amount: Decimal,
+    note: Optional[str],
+    user_id: Optional[int],
+) -> dict:
+    settlement = (
+        await db.execute(
+            select(ITopUpDailySettlement)
+            .where(
+                ITopUpDailySettlement.id == settlement_id,
+                ITopUpDailySettlement.house_id == house_id,
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if settlement is None:
+        _error(404, "NOT_FOUND", "iTopUp settlement not found")
+    if settlement.status == "voided" or money(settlement.shortage_amount) <= 0:
+        _error(409, "NO_SHORTAGE", "This settlement has no recoverable shortage")
+
+    recovery_amount = money(amount)
+    if recovery_amount <= 0:
+        _error(
+            422,
+            "VALIDATION_ERROR",
+            "Recovery amount must be at least 0.01",
+            {"amount": "Enter an amount of at least 0.01"},
+        )
+    recovered = money(
+        (
+            await db.execute(
+                select(func.coalesce(func.sum(ITopUpShortageRecovery.amount), 0))
+                .where(
+                    ITopUpShortageRecovery.house_id == house_id,
+                    ITopUpShortageRecovery.settlement_id == settlement_id,
+                )
+            )
+        ).scalar()
+    )
+    remaining = money(money(settlement.shortage_amount) - recovered)
+    if recovery_amount > remaining:
+        _error(
+            422,
+            "RECOVERY_EXCEEDS_SHORTAGE",
+            "Recovery amount exceeds the remaining shortage",
+            {"amount": f"At most {remaining}"},
+        )
+
+    recovery = ITopUpShortageRecovery(
+        house_id=house_id,
+        settlement_id=settlement_id,
+        amount=recovery_amount,
+        note=note,
+        created_by=user_id,
+    )
+    db.add(recovery)
+    new_recovered = money(recovered + recovery_amount)
+    if new_recovered >= money(settlement.shortage_amount):
+        settlement.status = "recovered"
+    await db.flush()
+    return {
+        "id": settlement.id,
+        "status": settlement.status,
+        "shortage": float(money(settlement.shortage_amount)),
+        "recovered": float(new_recovered),
+        "remaining": float(
+            money(money(settlement.shortage_amount) - new_recovered)
+        ),
+    }
+
+
+async def void_itopup_settlement(
+    db: AsyncSession,
+    *,
+    house_id: int,
+    settlement_id: int,
+    reason: str,
+    user_id: Optional[int],
+) -> ITopUpDailySettlement:
+    settlement = (
+        await db.execute(
+            select(ITopUpDailySettlement)
+            .where(
+                ITopUpDailySettlement.id == settlement_id,
+                ITopUpDailySettlement.house_id == house_id,
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if settlement is None:
+        _error(404, "NOT_FOUND", "iTopUp settlement not found")
+    if settlement.status == "voided":
+        _error(409, "ALREADY_VOIDED", "This settlement is already voided")
+    if settlement.status not in {"settled", "shortage", "recovered"}:
+        _error(409, "INVALID_SETTLEMENT_STATUS", "This settlement cannot be voided")
+
+    await get_itopup_balance(
+        db, house_id, settlement.employee_id, for_update=True
+    )
+    settlement_anchor = (
+        await db.execute(
+            select(func.max(ITopUpBalanceLedger.id)).where(
+                ITopUpBalanceLedger.house_id == house_id,
+                ITopUpBalanceLedger.employee_id == settlement.employee_id,
+                or_(
+                    and_(
+                        ITopUpBalanceLedger.reference_type == "itopup_settlement",
+                        ITopUpBalanceLedger.reference_id == settlement.id,
+                    ),
+                    and_(
+                        ITopUpBalanceLedger.reference_type == "field_sale",
+                        ITopUpBalanceLedger.reference_id == settlement.sale_id,
+                    ),
+                ),
+            )
+        )
+    ).scalar()
+    latest_ledger = (
+        await db.execute(
+            select(func.max(ITopUpBalanceLedger.id)).where(
+                ITopUpBalanceLedger.house_id == house_id,
+                ITopUpBalanceLedger.employee_id == settlement.employee_id,
+            )
+        )
+    ).scalar()
+    if settlement_anchor is None or latest_ledger != settlement_anchor:
+        _error(
+            409,
+            "SETTLEMENT_LOCKED",
+            "Cannot void a settlement after later iTopUp activity",
+        )
+
+    reference_type = "itopup_settlement_void"
+    if settlement.sold_amount:
+        await apply_itopup_change(
+            db,
+            house_id=house_id,
+            employee_id=settlement.employee_id,
+            amount=money(settlement.sold_amount),
+            movement_type="sale",
+            reference_type=reference_type,
+            reference_id=settlement.id,
+            reason=f"Void sale {settlement.sale_id}: {reason}",
+            user_id=user_id,
+        )
+    if settlement.returned_amount:
+        await apply_itopup_change(
+            db,
+            house_id=house_id,
+            employee_id=None,
+            amount=-money(settlement.returned_amount),
+            movement_type="transfer_out",
+            reference_type=reference_type,
+            reference_id=settlement.id,
+            reason=f"Reverse returned iTopUp: {reason}",
+            user_id=user_id,
+        )
+        await apply_itopup_change(
+            db,
+            house_id=house_id,
+            employee_id=settlement.employee_id,
+            amount=money(settlement.returned_amount),
+            movement_type="transfer_in",
+            reference_type=reference_type,
+            reference_id=settlement.id,
+            reason=f"Reverse returned iTopUp: {reason}",
+            user_id=user_id,
+        )
+    if settlement.shortage_amount:
+        await apply_itopup_change(
+            db,
+            house_id=house_id,
+            employee_id=settlement.employee_id,
+            amount=money(settlement.shortage_amount),
+            movement_type="adjustment",
+            reference_type=reference_type,
+            reference_id=settlement.id,
+            reason=f"Reverse iTopUp shortage: {reason}",
+            user_id=user_id,
+        )
+
+    settlement.status = "voided"
+    settlement.voided_by = user_id
+    settlement.voided_at = now_naive()
+    settlement.void_reason = reason
+    await db.flush()
+    return settlement
 
 
 def expense_filters(
