@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -25,6 +25,7 @@ import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
+import { money } from "@/components/finance/ui";
 
 const PER_PAGE = 20;
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -78,6 +79,8 @@ interface SaleRow {
   total_quantity: number;
   total_amount: number;
   paid_amount: number;
+  itopup_sold: number;
+  itopup_returned: number;
   notes?: string | null;
   reject_reason?: string | null;
   created_at?: string | null;
@@ -104,6 +107,8 @@ const emptyForm = {
   paid_amount: "",
   payment_status: "cash",
   notes: "",
+  itopup_sold: "",
+  itopup_returned: "",
 };
 
 export default function DailySalesPage() {
@@ -127,6 +132,8 @@ export default function DailySalesPage() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState({ ...emptyForm });
   const [quantity, setQuantity] = useState("");
+  const [holderITopUp, setHolderITopUp] = useState<number | null>(null);
+  const [returnedTouched, setReturnedTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -150,11 +157,24 @@ export default function DailySalesPage() {
   const canEdit = hasPermission("field_sales.edit");
   const canSubmit = hasPermission("field_sales.submit");
   const canApprove = hasPermission("field_sales.approve");
+  const canCreateITopUp = hasPermission("itopup_balance.create");
+  const canViewITopUp = hasPermission("itopup_balance.view");
   const canReject = hasPermission("field_sales.reject");
 
   const quantityValue = Number(quantity || 0);
   const unitPrice = Number(form.unit_price || 0);
   const subtotal = unitPrice * (Number.isInteger(quantityValue) ? quantityValue : 0);
+  const soldValue = Number(form.itopup_sold || 0);
+  const returnedValue = Number(form.itopup_returned || 0);
+  const itopupRemaining =
+    holderITopUp === null ? null : Math.max(holderITopUp - soldValue, 0);
+  const itopupShortage =
+    itopupRemaining === null ? null : Math.max(itopupRemaining - returnedValue, 0);
+
+  const canApproveSale = (sale: SaleRow) =>
+    canApprove &&
+    (canCreateITopUp ||
+      (!(sale.itopup_sold > 0) && !(sale.itopup_returned > 0)));
 
   const fetchSales = useCallback(async () => {
     if (!houseId) {
@@ -209,14 +229,73 @@ export default function DailySalesPage() {
     }, 300);
   }, [retailerQuery, showForm, houseId]);
 
+  useEffect(() => {
+    if (!showForm || !houseId || !canViewITopUp || !form.employee_id) {
+      setHolderITopUp(null);
+      return;
+    }
+    let cancelled = false;
+    setHolderITopUp(null);
+    axios
+      .get("/v1/finance/itopup/balances", { headers: houseHeaders(houseId) })
+      .then((res) => {
+        if (cancelled) return;
+        const rows: { employee_id: number | null; balance: number }[] =
+          res.data?.data || [];
+        const holder = rows.find(
+          (row) => row.employee_id === Number(form.employee_id)
+        );
+        const balance = holder ? Number(holder.balance) : 0;
+        setHolderITopUp(balance);
+        setForm((current) => ({
+          ...current,
+          itopup_returned: returnedTouched
+            ? current.itopup_returned
+            : String(Math.max(balance - Number(current.itopup_sold || 0), 0)),
+        }));
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setHolderITopUp(null);
+          toast.error(
+            apiError(err, t("field_sales.common.error_generic")).message
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showForm, houseId, canViewITopUp, form.employee_id, returnedTouched, t]);
+
   const resetForm = () => {
     setForm({ ...emptyForm });
     setQuantity("");
+    setHolderITopUp(null);
+    setReturnedTouched(false);
     setRetailerQuery("");
     setSelectedRetailer(null);
     setEditingId(null);
     setFormError(null);
     setFieldErrors({});
+  };
+
+  const onSoldChange = (value: string) => {
+    const nextSold = Number(value || 0);
+    const remaining =
+      holderITopUp === null ? null : Math.max(holderITopUp - nextSold, 0);
+    setForm((current) => ({
+      ...current,
+      itopup_sold: value,
+      itopup_returned:
+        returnedTouched || remaining === null
+          ? current.itopup_returned
+          : String(remaining),
+    }));
+    setFieldErrors((current) => ({
+      ...current,
+      itopup_sold: "",
+      itopup_returned: "",
+    }));
   };
 
   const openCreate = () => {
@@ -237,7 +316,10 @@ export default function DailySalesPage() {
       paid_amount: String(sale.paid_amount ?? ""),
       payment_status: sale.payment_status || "cash",
       notes: sale.notes || "",
+      itopup_sold: String(sale.itopup_sold || ""),
+      itopup_returned: String(sale.itopup_returned || ""),
     });
+    setReturnedTouched(true);
     setQuantity(line ? String(line.quantity) : "");
     setSelectedRetailer(
       sale.retailer_id && sale.retailer_name
@@ -259,9 +341,37 @@ export default function DailySalesPage() {
     setFormError(null);
     const errors: Record<string, string> = {};
     if (!form.employee_id) errors.employee_id = t("field_sales.common.required_field");
-    if (!form.product_id) errors.product_id = t("field_sales.common.required_field");
-    if (!quantity.trim() || !Number.isInteger(quantityValue) || quantityValue <= 0) {
+    const sold = Number(form.itopup_sold || 0);
+    const returned = Number(form.itopup_returned || 0);
+    if (!form.product_id && sold <= 0 && returned <= 0) {
+      errors.product_id = t("field_sales.common.itopup_item_required");
+    }
+    if (form.product_id && (!quantity.trim() || !Number.isInteger(quantityValue) || quantityValue <= 0)) {
       errors.quantity = t("inventory.common.invalid_quantity");
+    }
+    if (
+      !Number.isFinite(sold) ||
+      !Number.isFinite(returned) ||
+      sold < 0 ||
+      returned < 0
+    ) {
+      errors.itopup_sold = t("field_sales.common.itopup_invalid");
+    } else if (
+      canViewITopUp &&
+      holderITopUp !== null &&
+      sold > holderITopUp
+    ) {
+      errors.itopup_sold = t("field_sales.common.itopup_exceeds", {
+        available: money(holderITopUp),
+      });
+    } else if (
+      canViewITopUp &&
+      itopupRemaining !== null &&
+      returned > itopupRemaining
+    ) {
+      errors.itopup_returned = t("field_sales.common.itopup_exceeds", {
+        available: money(itopupRemaining),
+      });
     }
     if (Object.keys(errors).length) {
       setFieldErrors(errors);
@@ -278,14 +388,16 @@ export default function DailySalesPage() {
         payment_status: form.payment_status,
         paid_amount: form.paid_amount === "" ? null : Number(form.paid_amount),
         notes: form.notes || null,
+        itopup_sold: sold,
+        itopup_returned: returned,
         submit,
-        items: [
-          {
+        items: form.product_id
+          ? [{
             product_id: Number(form.product_id),
             quantity: quantityValue,
             unit_price: unitPrice,
-          },
-        ],
+          }]
+          : [],
       };
 
       if (editingId) {
@@ -525,7 +637,7 @@ export default function DailySalesPage() {
                                   <Pencil className="w-3.5 h-3.5" />
                                 </button>
                               ) : null}
-                              {row.status === "submitted" && canApprove ? (
+                              {row.status === "submitted" && canApproveSale(row) ? (
                                 <button
                                   onClick={() => setApproveTarget(row)}
                                   className="p-1.5 rounded-lg bg-green-600 hover:bg-green-700 text-white cursor-pointer"
@@ -598,7 +710,7 @@ export default function DailySalesPage() {
                               >
                                 <Eye className="w-3.5 h-3.5" /> {t("field_sales.common.view")}
                               </button>
-                              {row.status === "submitted" && canApprove ? (
+                              {row.status === "submitted" && canApproveSale(row) ? (
                                 <button
                                   onClick={() => setApproveTarget(row)}
                                   className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-green-600 text-white text-xs font-semibold cursor-pointer"
@@ -680,7 +792,20 @@ export default function DailySalesPage() {
               <Field label={t("field_sales.common.employee")} required error={fieldErrors.employee_id}>
                 <select
                   value={form.employee_id}
-                  onChange={(event) => setForm({ ...form, employee_id: event.target.value })}
+                  onChange={(event) => {
+                    setReturnedTouched(false);
+                    setForm({
+                      ...form,
+                      employee_id: event.target.value,
+                      itopup_sold: "",
+                      itopup_returned: "",
+                    });
+                    setFieldErrors((current) => ({
+                      ...current,
+                      itopup_sold: "",
+                      itopup_returned: "",
+                    }));
+                  }}
                   className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
                 >
                   <option value="">{t("field_sales.common.select_employee")}</option>
@@ -779,7 +904,7 @@ export default function DailySalesPage() {
                 />
               </Field>
 
-              <Field label={t("field_sales.common.product")} required error={fieldErrors.product_id}>
+              <Field label={t("field_sales.common.product")} error={fieldErrors.product_id}>
                 <select
                   value={form.product_id}
                   onChange={(event) => setForm({ ...form, product_id: event.target.value })}
@@ -861,6 +986,89 @@ export default function DailySalesPage() {
                 </Field>
               </div>
             </div>
+
+            {canCreateITopUp ? (
+              <section className="mt-4 rounded-2xl border border-gray-100 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/30 p-4">
+                <div className="mb-3">
+                  <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                    {t("field_sales.common.itopup_title")}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                    {t("field_sales.common.itopup_desc")}
+                  </p>
+                </div>
+
+                {canViewITopUp ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3">
+                    <div className="rounded-xl bg-white dark:bg-slate-900 px-3 py-2">
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                        {t("field_sales.common.itopup_balance")}
+                      </p>
+                      <p className="text-sm font-semibold">{money(holderITopUp)}</p>
+                    </div>
+                    <div className="rounded-xl bg-white dark:bg-slate-900 px-3 py-2">
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                        {t("field_sales.common.itopup_remaining")}
+                      </p>
+                      <p className="text-sm font-semibold">
+                        {itopupRemaining === null ? "—" : money(itopupRemaining)}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-white dark:bg-slate-900 px-3 py-2">
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                        {t("field_sales.common.itopup_shortage")}
+                      </p>
+                      <p className="text-sm font-semibold">
+                        {itopupShortage === null ? "—" : money(itopupShortage)}
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Field
+                    label={t("field_sales.common.itopup_sold")}
+                    error={fieldErrors.itopup_sold}
+                  >
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      step="0.01"
+                      value={form.itopup_sold}
+                      onChange={(event) => onSoldChange(event.target.value)}
+                      disabled={saving}
+                      className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
+                    />
+                  </Field>
+                  <Field
+                    label={t("field_sales.common.itopup_returned")}
+                    error={fieldErrors.itopup_returned}
+                  >
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      step="0.01"
+                      value={form.itopup_returned}
+                      onChange={(event) => {
+                        setReturnedTouched(true);
+                        setForm((current) => ({
+                          ...current,
+                          itopup_returned: event.target.value,
+                        }));
+                        setFieldErrors((current) => ({
+                          ...current,
+                          itopup_returned: "",
+                        }));
+                      }}
+                      disabled={saving}
+                      className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
+                    />
+                  </Field>
+                </div>
+              </section>
+            ) : null}
 
             <div className="mt-3 rounded-xl bg-gray-50 dark:bg-slate-800/50 px-3 py-2 flex items-center justify-between text-sm">
               <span className="text-gray-500 dark:text-gray-400">
@@ -944,6 +1152,22 @@ export default function DailySalesPage() {
               <InfoRow label={t("field_sales.common.paid_amount")} value={detail.paid_amount.toFixed(2)} />
             </div>
 
+            {detail.itopup_sold > 0 || detail.itopup_returned > 0 ? (
+              <div className="mt-3 rounded-xl border border-violet-100 dark:border-violet-500/20 bg-violet-50/50 dark:bg-violet-500/5 p-3 space-y-1.5">
+                <p className="text-xs font-bold text-gray-800 dark:text-gray-100">
+                  {t("field_sales.common.itopup_title")}
+                </p>
+                <InfoRow
+                  label={t("field_sales.common.itopup_sold")}
+                  value={money(detail.itopup_sold)}
+                />
+                <InfoRow
+                  label={t("field_sales.common.itopup_returned")}
+                  value={money(detail.itopup_returned)}
+                />
+              </div>
+            ) : null}
+
             {detail.reject_reason ? (
               <p className="mt-2 text-xs text-red-500">{detail.reject_reason}</p>
             ) : null}
@@ -968,7 +1192,7 @@ export default function DailySalesPage() {
 
             {detail.status === "submitted" ? (
               <div className="flex gap-2 mt-4">
-                {canApprove ? (
+                {canApproveSale(detail) ? (
                   <button
                     onClick={() => {
                       setDetail(null);
@@ -1012,6 +1236,24 @@ export default function DailySalesPage() {
                 {t("field_sales.common.confirm_approve_desc")}
               </p>
               <p className="text-xs text-gray-400 mb-4">{approveTarget.sale_no}</p>
+              {approveTarget.itopup_sold > 0 || approveTarget.itopup_returned > 0 ? (
+                <div className="mb-4 rounded-xl border border-violet-100 dark:border-violet-500/20 bg-violet-50/50 dark:bg-violet-500/5 p-3 text-left space-y-1.5">
+                  <p className="text-xs font-bold text-gray-800 dark:text-gray-100">
+                    {t("field_sales.common.itopup_title")}
+                  </p>
+                  <InfoRow
+                    label={t("field_sales.common.itopup_sold")}
+                    value={money(approveTarget.itopup_sold)}
+                  />
+                  <InfoRow
+                    label={t("field_sales.common.itopup_returned")}
+                    value={money(approveTarget.itopup_returned)}
+                  />
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 pt-1">
+                    {t("field_sales.common.itopup_desc")}
+                  </p>
+                </div>
+              ) : null}
               <div className="flex gap-3 justify-center">
                 <button
                   onClick={() => setApproveTarget(null)}
