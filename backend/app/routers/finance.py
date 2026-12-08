@@ -875,6 +875,33 @@ async def topup_reconciliation(
     return {"success": True, "data": data}
 
 
+@router.get("/itopup/cycle")
+async def itopup_cycle(
+    business_date: Optional[date] = Query(None, alias="date"),
+    house_id: int = Depends(require_house_context),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(TOPUP_VIEW),
+):
+    target = business_date or now_naive().date()
+    data = await svc.itopup_cycle(
+        db, house_id=house_id, business_date=target
+    )
+    return {"success": True, "data": data}
+
+
+@router.get("/itopup/shortages")
+async def itopup_shortages(
+    status_filter: str = Query("open", alias="status"),
+    house_id: int = Depends(require_house_context),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(TOPUP_VIEW),
+):
+    data = await svc.list_itopup_shortages(
+        db, house_id=house_id, status=status_filter
+    )
+    return {"success": True, "data": data}
+
+
 @router.post("/itopup/entries", status_code=status.HTTP_201_CREATED)
 async def create_topup_entry(
     payload: TopupEntryCreate,

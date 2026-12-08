@@ -578,3 +578,145 @@ async def test_sale_approval_audits_iTopup_settlement(api, db, data):
         "itopup_returned": 350.0,
         "itopup_shortage": 50.0,
     }
+
+
+async def _approve_settled_sale(api, data, *, sold, returned, business_date=TODAY):
+    app, client = api
+    sale = await _sale(
+        api,
+        data,
+        sold=sold,
+        returned=returned,
+        business_date=business_date,
+    )
+    response = await client.post(
+        f"/api/v1/sales/{sale['id']}/approve",
+        headers={"X-House-ID": str(data["house"].id)},
+    )
+    assert response.status_code == 200, response.text
+    return sale
+
+
+async def test_cycle_lists_issued_sold_and_shortage(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    await _approve_settled_sale(api, data, sold=600, returned=350)
+
+    response = await client.get(
+        "/api/v1/finance/itopup/cycle",
+        headers={"X-House-ID": str(data["house"].id)},
+        params={"date": TODAY.isoformat()},
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()["data"]
+    assert payload["summary"]["issued"] == 1000.0
+    assert payload["summary"]["sold"] == 600.0
+    assert payload["summary"]["returned"] == 350.0
+    assert payload["summary"]["shortage"] == 50.0
+    holder = payload["holders"][0]
+    assert holder["employee_id"] == data["employee"].id
+    assert holder["settlements"] == 1
+    assert payload["settlements"][0]["status"] == "shortage"
+    assert payload["settlements"][0]["can_void"] is True
+
+
+async def test_cycle_past_date_hides_live_balance(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000, business_date=YESTERDAY)
+    await _approve_settled_sale(
+        api, data, sold=600, returned=400, business_date=YESTERDAY
+    )
+    await _issue(api, data, 700)
+
+    response = await client.get(
+        "/api/v1/finance/itopup/cycle",
+        headers={"X-House-ID": str(data["house"].id)},
+        params={"date": YESTERDAY.isoformat()},
+    )
+    holder = response.json()["data"]["holders"][0]
+    assert holder["balance"] is None
+    assert response.json()["data"]["mother_sim_balance"] is None
+    settlement = response.json()["data"]["settlements"][0]
+    assert settlement["balance_before_return"] == 400.0
+
+
+async def test_cycle_shows_carrying_balance_holder_without_activity_today(api, db, data):
+    app, client = api
+    house_id = data["house"].id
+    employee_id = data["employee"].id
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    db.add(
+        ITopUpBalance(
+            house_id=house_id,
+            employee_id=employee_id,
+            balance=Decimal("275.00"),
+        )
+    )
+    await db.commit()
+
+    response = await client.get(
+        "/api/v1/finance/itopup/cycle",
+        headers={"X-House-ID": str(house_id)},
+        params={"date": TODAY.isoformat()},
+    )
+    assert response.status_code == 200, response.text
+    holders = response.json()["data"]["holders"]
+    assert [holder["employee_id"] for holder in holders] == [employee_id]
+    assert holders[0]["balance"] == 275.0
+
+
+async def test_cycle_can_void_exact_balance_sale(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    await _approve_settled_sale(api, data, sold=1000, returned=0)
+
+    response = await client.get(
+        "/api/v1/finance/itopup/cycle",
+        headers={"X-House-ID": str(data["house"].id)},
+        params={"date": TODAY.isoformat()},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["settlements"][0]["can_void"] is True
+
+
+async def test_shortages_list_and_totals(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    await _approve_settled_sale(api, data, sold=600, returned=350)
+
+    response = await client.get(
+        "/api/v1/finance/itopup/shortages",
+        headers={"X-House-ID": str(data["house"].id)},
+        params={"status": "open"},
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()["data"]
+    assert payload["totals"]["shortage"] == 50.0
+    assert payload["totals"]["remaining"] == 50.0
+    assert payload["items"][0]["employee_name"] == "Cycle RSO"
+
+
+async def test_cycle_requires_view_permission(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(
+        data["house"], permissions=("field_sales.view",)
+    )
+    response = await client.get(
+        "/api/v1/finance/itopup/cycle",
+        headers={"X-House-ID": str(data["house"].id)},
+    )
+    assert response.status_code == 403
+
+
+async def test_cycle_is_house_scoped(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    response = await client.get(
+        "/api/v1/finance/itopup/cycle",
+        headers={"X-House-ID": str(data["other"].id)},
+    )
+    assert response.status_code == 403

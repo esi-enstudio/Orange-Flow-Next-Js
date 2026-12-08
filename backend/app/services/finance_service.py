@@ -10,7 +10,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -28,11 +28,12 @@ from app.models.finance import (
 )
 from app.models.itopup_balance import (
     ITopUpBalance,
+    ITopUpBalanceLedger,
     ITopUpDailySettlement,
     ITopUpShortageRecovery,
     ITopUpTransfer,
 )
-from app.models.stock import StockBalance
+from app.models.stock import StockBalance, StockDocument
 from app.services.inventory_service import resolve_business_date
 from app.services.itopup_service import apply_itopup_change, get_itopup_balance
 from app.utils.timezone import now_naive
@@ -978,6 +979,320 @@ async def topup_reconciliation(db: AsyncSession, *, house_id: int, business_date
             }
             for entry in entries
         ],
+    }
+
+
+async def itopup_cycle(
+    db: AsyncSession, *, house_id: int, business_date: date
+) -> dict:
+    is_today = business_date == now_naive().date()
+    issued_rows = (
+        await db.execute(
+            select(
+                StockDocument.employee_id,
+                func.coalesce(func.sum(StockDocument.itopup_amount), 0),
+            )
+            .where(
+                StockDocument.house_id == house_id,
+                StockDocument.document_type == "issue",
+                StockDocument.business_date == business_date,
+                StockDocument.is_deleted.is_(False),
+                StockDocument.employee_id.is_not(None),
+            )
+            .group_by(StockDocument.employee_id)
+        )
+    ).all()
+    issued = {employee_id: money(total) for employee_id, total in issued_rows}
+
+    settlements = (
+        await db.execute(
+            select(ITopUpDailySettlement)
+            .options(
+                selectinload(ITopUpDailySettlement.sale),
+                selectinload(ITopUpDailySettlement.employee),
+            )
+            .where(
+                ITopUpDailySettlement.house_id == house_id,
+                ITopUpDailySettlement.business_date == business_date,
+                ITopUpDailySettlement.status != "voided",
+            )
+            .order_by(ITopUpDailySettlement.id)
+        )
+    ).scalars().all()
+
+    recovered_map = {
+        settlement_id: money(total)
+        for settlement_id, total in (
+            await db.execute(
+                select(
+                    ITopUpShortageRecovery.settlement_id,
+                    func.coalesce(func.sum(ITopUpShortageRecovery.amount), 0),
+                )
+                .where(ITopUpShortageRecovery.house_id == house_id)
+                .group_by(ITopUpShortageRecovery.settlement_id)
+            )
+        ).all()
+    }
+    balances = {
+        employee_id: money(balance)
+        for employee_id, balance in (
+            await db.execute(
+                select(ITopUpBalance.employee_id, ITopUpBalance.balance).where(
+                    ITopUpBalance.house_id == house_id
+                )
+            )
+        ).all()
+    }
+    last_ledger = {
+        employee_id: last_id
+        for employee_id, last_id in (
+            await db.execute(
+                select(
+                    ITopUpBalanceLedger.employee_id,
+                    func.max(ITopUpBalanceLedger.id),
+                )
+                .where(
+                    ITopUpBalanceLedger.house_id == house_id,
+                    ITopUpBalanceLedger.employee_id.is_not(None),
+                )
+                .group_by(ITopUpBalanceLedger.employee_id)
+            )
+        ).all()
+    }
+    settlement_anchors = {
+        (reference_type, reference_id, employee_id): last_id
+        for reference_type, reference_id, employee_id, last_id in (
+            await db.execute(
+                select(
+                    ITopUpBalanceLedger.reference_type,
+                    ITopUpBalanceLedger.reference_id,
+                    ITopUpBalanceLedger.employee_id,
+                    func.max(ITopUpBalanceLedger.id),
+                )
+                .where(
+                    ITopUpBalanceLedger.house_id == house_id,
+                    or_(
+                        ITopUpBalanceLedger.reference_type == "itopup_settlement",
+                        ITopUpBalanceLedger.reference_type == "field_sale",
+                    ),
+                )
+                .group_by(
+                    ITopUpBalanceLedger.reference_type,
+                    ITopUpBalanceLedger.reference_id,
+                    ITopUpBalanceLedger.employee_id,
+                )
+            )
+        ).all()
+    }
+
+    employee_ids = set(issued) | {settlement.employee_id for settlement in settlements}
+    if is_today:
+        employee_ids |= {
+            employee_id
+            for employee_id, balance in balances.items()
+            if employee_id is not None and balance != 0
+        }
+    employees = {}
+    if employee_ids:
+        employees = {
+            employee.id: employee
+            for employee in (
+                await db.execute(
+                    select(Employee).where(
+                        Employee.house_id == house_id,
+                        Employee.id.in_(employee_ids),
+                    )
+                )
+            ).scalars().all()
+        }
+
+    holders: dict[int, dict] = {}
+    for employee_id in employee_ids:
+        employee = employees.get(employee_id)
+        holders[employee_id] = {
+            "employee_id": employee_id,
+            "employee_name": getattr(employee, "employee_name", None),
+            "employee_type": getattr(employee, "employee_type", None),
+            "issued": 0.0,
+            "sold": 0.0,
+            "returned": 0.0,
+            "shortage": 0.0,
+            "settlements": 0,
+            "balance": float(balances.get(employee_id, 0)) if is_today else None,
+            "last_settlement_at": None,
+        }
+    for employee_id, total in issued.items():
+        holders[employee_id]["issued"] = float(total)
+    for settlement in settlements:
+        row = holders[settlement.employee_id]
+        row["sold"] += float(settlement.sold_amount or 0)
+        row["returned"] += float(settlement.returned_amount or 0)
+        row["shortage"] += float(settlement.shortage_amount or 0)
+        row["settlements"] += 1
+        settled_at = (
+            settlement.settled_at.isoformat() if settlement.settled_at else None
+        )
+        if settled_at and (
+            row["last_settlement_at"] is None
+            or settled_at > row["last_settlement_at"]
+        ):
+            row["last_settlement_at"] = settled_at
+
+    def can_void(settlement: ITopUpDailySettlement) -> bool:
+        anchors = (
+            settlement_anchors.get(
+                (
+                    "itopup_settlement",
+                    settlement.id,
+                    settlement.employee_id,
+                )
+            ),
+            settlement_anchors.get(
+                ("field_sale", settlement.sale_id, settlement.employee_id)
+            ),
+        )
+        anchor = max((value for value in anchors if value is not None), default=None)
+        return (
+            anchor is not None
+            and last_ledger.get(settlement.employee_id) == anchor
+        )
+
+    settlement_rows = [
+        {
+            "id": settlement.id,
+            "sale_id": settlement.sale_id,
+            "sale_no": getattr(settlement.sale, "sale_no", None),
+            "employee_id": settlement.employee_id,
+            "employee_name": getattr(settlement.employee, "employee_name", None),
+            "business_date": settlement.business_date.isoformat(),
+            "sold": float(settlement.sold_amount or 0),
+            "returned": float(settlement.returned_amount or 0),
+            "balance_before_return": float(
+                settlement.balance_before_return or 0
+            ),
+            "shortage": float(settlement.shortage_amount or 0),
+            "recovered": float(recovered_map.get(settlement.id, 0)),
+            "remaining": float(
+                money(
+                    money(settlement.shortage_amount)
+                    - recovered_map.get(settlement.id, 0)
+                )
+            ),
+            "status": settlement.status,
+            "settled_at": (
+                settlement.settled_at.isoformat()
+                if settlement.settled_at
+                else None
+            ),
+            "settled_by": settlement.settled_by,
+            "can_void": can_void(settlement),
+        }
+        for settlement in settlements
+    ]
+
+    return {
+        "business_date": business_date.isoformat(),
+        "is_today": is_today,
+        "mother_sim_balance": (
+            float(balances.get(None, 0)) if is_today else None
+        ),
+        "summary": {
+            "issued": float(sum(issued.values(), Decimal("0.00"))),
+            "sold": float(
+                sum(
+                    (money(settlement.sold_amount) for settlement in settlements),
+                    Decimal("0.00"),
+                )
+            ),
+            "returned": float(
+                sum(
+                    (money(settlement.returned_amount) for settlement in settlements),
+                    Decimal("0.00"),
+                )
+            ),
+            "shortage": float(
+                sum(
+                    (money(settlement.shortage_amount) for settlement in settlements),
+                    Decimal("0.00"),
+                )
+            ),
+        },
+        "holders": [holders[key] for key in sorted(holders)],
+        "settlements": settlement_rows,
+    }
+
+
+async def list_itopup_shortages(
+    db: AsyncSession, *, house_id: int, status: str = "open"
+) -> dict:
+    stmt = (
+        select(ITopUpDailySettlement)
+        .options(selectinload(ITopUpDailySettlement.employee))
+        .where(
+            ITopUpDailySettlement.house_id == house_id,
+            ITopUpDailySettlement.shortage_amount > 0,
+            ITopUpDailySettlement.status != "voided",
+        )
+        .order_by(
+            ITopUpDailySettlement.business_date.desc(),
+            ITopUpDailySettlement.id.desc(),
+        )
+    )
+    if status == "open":
+        stmt = stmt.where(ITopUpDailySettlement.status == "shortage")
+    elif status == "recovered":
+        stmt = stmt.where(ITopUpDailySettlement.status == "recovered")
+    elif status != "all":
+        _error(
+            422,
+            "VALIDATION_ERROR",
+            "Unknown shortage status",
+            {"status": "Use open, recovered or all"},
+        )
+
+    settlements = (await db.execute(stmt)).scalars().all()
+    recovered_map = {
+        settlement_id: money(total)
+        for settlement_id, total in (
+            await db.execute(
+                select(
+                    ITopUpShortageRecovery.settlement_id,
+                    func.coalesce(func.sum(ITopUpShortageRecovery.amount), 0),
+                )
+                .where(ITopUpShortageRecovery.house_id == house_id)
+                .group_by(ITopUpShortageRecovery.settlement_id)
+            )
+        ).all()
+    }
+    items = [
+        {
+            "id": settlement.id,
+            "business_date": settlement.business_date.isoformat(),
+            "employee_id": settlement.employee_id,
+            "employee_name": getattr(settlement.employee, "employee_name", None),
+            "shortage": float(settlement.shortage_amount or 0),
+            "recovered": float(recovered_map.get(settlement.id, 0)),
+            "remaining": float(
+                money(
+                    money(settlement.shortage_amount)
+                    - recovered_map.get(settlement.id, 0)
+                )
+            ),
+            "status": settlement.status,
+            "settled_at": (
+                settlement.settled_at.isoformat()
+                if settlement.settled_at
+                else None
+            ),
+        }
+        for settlement in settlements
+    ]
+    return {
+        "items": items,
+        "totals": {
+            key: float(sum((money(item[key]) for item in items), Decimal("0.00")))
+            for key in ("shortage", "recovered", "remaining")
+        },
     }
 
 
