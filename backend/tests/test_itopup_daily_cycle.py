@@ -871,3 +871,28 @@ async def test_recover_requires_verify_permission(api, db, data):
         json={"amount": 10},
     )
     assert response.status_code == 403
+
+
+async def test_cycle_includes_voided_settlements_for_resettlement(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    await _approve_settled_sale(api, data, sold=600, returned=350)
+    settlement = await _settlement_row(db, data["house"].id)
+    headers = {"X-House-ID": str(data["house"].id)}
+
+    voided = await client.post(
+        f"/api/v1/finance/itopup/settlements/{settlement.id}/void",
+        headers=headers,
+        json={"reason": "Correcting the sale amounts"},
+    )
+    assert voided.status_code == 200, voided.text
+
+    response = await client.get(
+        "/api/v1/finance/itopup/cycle",
+        params={"date": TODAY.isoformat()},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    rows = response.json()["data"]["settlements"]
+    assert any(row["id"] == settlement.id and row["status"] == "voided" for row in rows)

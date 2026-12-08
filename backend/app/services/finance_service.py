@@ -1019,6 +1019,21 @@ async def itopup_cycle(
             .order_by(ITopUpDailySettlement.id)
         )
     ).scalars().all()
+    voided_settlements = (
+        await db.execute(
+            select(ITopUpDailySettlement)
+            .options(
+                selectinload(ITopUpDailySettlement.sale),
+                selectinload(ITopUpDailySettlement.employee),
+            )
+            .where(
+                ITopUpDailySettlement.house_id == house_id,
+                ITopUpDailySettlement.business_date == business_date,
+                ITopUpDailySettlement.status == "voided",
+            )
+            .order_by(ITopUpDailySettlement.id)
+        )
+    ).scalars().all()
 
     recovered_map = {
         settlement_id: money(total)
@@ -1085,7 +1100,10 @@ async def itopup_cycle(
         ).all()
     }
 
-    employee_ids = set(issued) | {settlement.employee_id for settlement in settlements}
+    employee_ids = set(issued) | {
+        settlement.employee_id
+        for settlement in [*settlements, *voided_settlements]
+    }
     if is_today:
         employee_ids |= {
             employee_id
@@ -1189,6 +1207,39 @@ async def itopup_cycle(
         }
         for settlement in settlements
     ]
+    settlement_rows.extend(
+        {
+            "id": settlement.id,
+            "sale_id": settlement.sale_id,
+            "sale_no": getattr(settlement.sale, "sale_no", None),
+            "employee_id": settlement.employee_id,
+            "employee_name": getattr(settlement.employee, "employee_name", None),
+            "business_date": settlement.business_date.isoformat(),
+            "sold": float(settlement.sold_amount or 0),
+            "returned": float(settlement.returned_amount or 0),
+            "balance_before_return": float(
+                settlement.balance_before_return or 0
+            ),
+            "shortage": float(settlement.shortage_amount or 0),
+            "recovered": float(recovered_map.get(settlement.id, 0)),
+            "remaining": float(
+                money(
+                    money(settlement.shortage_amount)
+                    - recovered_map.get(settlement.id, 0)
+                )
+            ),
+            "status": settlement.status,
+            "settled_at": (
+                settlement.settled_at.isoformat()
+                if settlement.settled_at
+                else None
+            ),
+            "settled_by": settlement.settled_by,
+            "can_void": False,
+        }
+        for settlement in voided_settlements
+    )
+    settlement_rows.sort(key=lambda row: row["id"])
 
     return {
         "business_date": business_date.isoformat(),

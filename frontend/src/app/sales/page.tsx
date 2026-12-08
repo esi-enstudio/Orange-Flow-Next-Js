@@ -475,7 +475,7 @@ export default function DailySalesPage() {
   if (!hasPermission("field_sales.view")) return <AccessDenied />;
 
   return (
-    <div className="p-4 sm:p-6 space-y-5">
+    <div className="w-full min-w-0 space-y-5 pb-12">
       <div className="flex items-center gap-3 flex-wrap">
         <div className="p-2.5 bg-emerald-100 dark:bg-emerald-500/20 rounded-xl">
           <ClipboardList className="w-5 h-5 text-emerald-600" />
