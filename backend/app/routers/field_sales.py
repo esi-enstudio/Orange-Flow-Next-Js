@@ -13,12 +13,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.field_sales import Sale
+from app.models.itopup_balance import ITopUpDailySettlement
 from app.models.product import Product
 from app.models.user import User
 from app.routers.deps import get_db, has_permission, require_house_context
 from app.schemas.field_sales import SaleCreate, SaleReject, SaleUpdate
 from app.services import field_sales_service as svc
-from app.utils.access_control import is_admin_user
+from app.utils.access_control import is_admin_user, user_has_permission
 from app.utils.activity_logger import log_activity
 
 router = APIRouter(prefix="/api/v1/sales", tags=["field-sales"])
@@ -320,8 +321,32 @@ async def approve_sale(
             status_code=403,
             detail="You cannot approve your own sale submission",
         )
+    has_itopup = (sale.itopup_sold or 0) > 0 or (sale.itopup_returned or 0) > 0
+    if has_itopup and not user_has_permission(current_user, "itopup_balance.create"):
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to settle iTopUp balance.",
+        )
     sale = await svc.approve_sale(db, house_id=house_id, sale_id=sale_id, user_id=current_user.id)
+    settlement = None
+    if has_itopup:
+        settlement = (
+            await db.execute(
+                select(ITopUpDailySettlement).where(
+                    ITopUpDailySettlement.house_id == house_id,
+                    ITopUpDailySettlement.sale_id == sale.id,
+                    ITopUpDailySettlement.status != "voided",
+                )
+            )
+        ).scalar_one_or_none()
     await db.commit()
+    sale_audit_values = {
+        "status": "approved",
+        "quantity": sale.total_quantity,
+        "itopup_sold": float(sale.itopup_sold or 0),
+        "itopup_returned": float(sale.itopup_returned or 0),
+        "itopup_shortage": float(settlement.shortage_amount or 0) if settlement else 0.0,
+    }
     await log_activity(
         db,
         user_id=current_user.id,
@@ -330,9 +355,25 @@ async def approve_sale(
         action="approve",
         record_id=sale.id,
         record_identifier=sale.sale_no,
-        new_values={"status": "approved", "quantity": sale.total_quantity},
+        new_values=sale_audit_values,
         request=request,
     )
+    if settlement:
+        await log_activity(
+            db,
+            user_id=current_user.id,
+            user_name=current_user.name,
+            module="finance",
+            action="create",
+            record_id=settlement.id,
+            record_identifier=sale.sale_no,
+            new_values={
+                "itopup_sold": float(settlement.sold_amount or 0),
+                "itopup_returned": float(settlement.returned_amount or 0),
+                "itopup_shortage": float(settlement.shortage_amount or 0),
+            },
+            request=request,
+        )
     return {"success": True, "data": _sale_out(sale)}
 
 

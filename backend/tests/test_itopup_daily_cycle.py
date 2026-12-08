@@ -10,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from app.models.activity_log import ActivityLog
 from app.models.employee import Employee
 from app.models.finance import DailyClosing
 from app.models.field_sales import Sale
@@ -366,3 +367,214 @@ async def test_sale_rejects_negative_itopup_amounts(api, db, data):
         },
     )
     assert response.status_code == 422
+
+
+async def _issue(api, data, amount, business_date=TODAY):
+    app, client = api
+    response = await client.post(
+        "/api/v1/inventory/issues",
+        headers={"X-House-ID": str(data["house"].id)},
+        json={
+            "employee_id": data["employee"].id,
+            "business_date": business_date.isoformat(),
+            "itopup_amount": amount,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["data"]
+
+
+async def _sale(api, data, *, sold, returned, submit=True, business_date=TODAY):
+    app, client = api
+    response = await client.post(
+        "/api/v1/sales",
+        headers={"X-House-ID": str(data["house"].id)},
+        json={
+            "employee_id": data["employee"].id,
+            "business_date": business_date.isoformat(),
+            "submit": submit,
+            "itopup_sold": sold,
+            "itopup_returned": returned,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["data"]
+
+
+async def test_approve_settles_itopup_and_returns_to_mother(api, db, data):
+    app, client = api
+    house_id = data["house"].id
+    employee_id = data["employee"].id
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    sale = await _sale(api, data, sold=600, returned=400)
+
+    approved = await client.post(
+        f"/api/v1/sales/{sale['id']}/approve",
+        headers={"X-House-ID": str(house_id)},
+    )
+    assert approved.status_code == 200, approved.text
+    assert await _holder_balance(db, house_id, employee_id) == Decimal("0.00")
+    assert await _mother_balance(db, house_id) == Decimal("9400.00")
+
+    settlement = (await db.execute(select(ITopUpDailySettlement))).scalar_one()
+    assert settlement.sale_id == sale["id"]
+    assert settlement.sold_amount == Decimal("600.00")
+    assert settlement.returned_amount == Decimal("400.00")
+    assert settlement.balance_before_return == Decimal("400.00")
+    assert settlement.shortage_amount == Decimal("0.00")
+    assert settlement.status == "settled"
+
+
+async def test_approve_records_shortage_and_zeroes_holder(api, db, data):
+    app, client = api
+    house_id = data["house"].id
+    employee_id = data["employee"].id
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    sale = await _sale(api, data, sold=600, returned=350)
+
+    approved = await client.post(
+        f"/api/v1/sales/{sale['id']}/approve",
+        headers={"X-House-ID": str(house_id)},
+    )
+    assert approved.status_code == 200, approved.text
+    settlement = (await db.execute(select(ITopUpDailySettlement))).scalar_one()
+    assert settlement.shortage_amount == Decimal("50.00")
+    assert settlement.status == "shortage"
+    assert await _holder_balance(db, house_id, employee_id) == Decimal("0.00")
+    assert await _mother_balance(db, house_id) == Decimal("9350.00")
+
+
+async def test_draft_sale_does_not_move_itopup(api, db, data):
+    app, _ = api
+    house_id = data["house"].id
+    employee_id = data["employee"].id
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    await _sale(api, data, sold=600, returned=400, submit=False)
+    assert await _holder_balance(db, house_id, employee_id) == Decimal("1000.00")
+    assert (await db.execute(select(func.count(ITopUpDailySettlement.id)))).scalar_one() == 0
+
+
+async def test_returned_above_remaining_is_rejected(api, db, data):
+    app, client = api
+    house_id = data["house"].id
+    employee_id = data["employee"].id
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    sale = await _sale(api, data, sold=600, returned=900)
+    response = await client.post(
+        f"/api/v1/sales/{sale['id']}/approve",
+        headers={"X-House-ID": str(house_id)},
+    )
+    assert response.status_code == 422, response.text
+    await db.rollback()
+    assert await _holder_balance(db, house_id, employee_id) == Decimal("1000.00")
+    assert (await db.execute(select(func.count(ITopUpDailySettlement.id)))).scalar_one() == 0
+
+
+async def test_sold_above_balance_is_rejected(api, db, data):
+    app, client = api
+    house_id = data["house"].id
+    employee_id = data["employee"].id
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 100)
+    sale = await _sale(api, data, sold=300, returned=0)
+    response = await client.post(
+        f"/api/v1/sales/{sale['id']}/approve",
+        headers={"X-House-ID": str(house_id)},
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"]["code"] == "INSUFFICIENT_ITOPUP"
+    await db.rollback()
+    assert await _holder_balance(db, house_id, employee_id) == Decimal("100.00")
+
+
+async def test_approve_requires_itopup_create_permission(api, db, data):
+    app, client = api
+    house_id = data["house"].id
+    employee_id = data["employee"].id
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 500)
+    sale = await _sale(api, data, sold=100, returned=400)
+
+    app.dependency_overrides[get_current_user] = lambda: _user(
+        data["house"],
+        permissions=("field_sales.view", "field_sales.approve", "itopup_balance.view"),
+    )
+    response = await client.post(
+        f"/api/v1/sales/{sale['id']}/approve",
+        headers={"X-House-ID": str(house_id)},
+    )
+    assert response.status_code == 403
+    await db.rollback()
+    assert await _holder_balance(db, house_id, employee_id) == Decimal("500.00")
+
+
+async def test_closed_date_blocks_itopup_settlement(api, db, data):
+    app, client = api
+    house_id = data["house"].id
+    employee_id = data["employee"].id
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 500)
+    sale = await _sale(api, data, sold=100, returned=400)
+    db.add(
+        DailyClosing(
+            house_id=house_id,
+            business_date=TODAY,
+            status="approved",
+            counted_cash=Decimal("0"),
+        )
+    )
+    await db.commit()
+
+    response = await client.post(
+        f"/api/v1/sales/{sale['id']}/approve",
+        headers={"X-House-ID": str(house_id)},
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "DATE_CLOSED"
+    await db.rollback()
+    assert await _holder_balance(db, house_id, employee_id) == Decimal("500.00")
+
+
+async def test_sale_approval_audits_iTopup_settlement(api, db, data):
+    app, client = api
+    house_id = data["house"].id
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 1000)
+    sale = await _sale(api, data, sold=600, returned=350)
+    response = await client.post(
+        f"/api/v1/sales/{sale['id']}/approve",
+        headers={"X-House-ID": str(house_id)},
+    )
+    assert response.status_code == 200, response.text
+
+    sale_log = (
+        await db.execute(
+            select(ActivityLog).where(
+                ActivityLog.module == "field_sales",
+                ActivityLog.action == "approve",
+                ActivityLog.record_id == sale["id"],
+            )
+        )
+    ).scalar_one()
+    assert sale_log.new_values["itopup_sold"] == 600.0
+    assert sale_log.new_values["itopup_returned"] == 350.0
+    assert sale_log.new_values["itopup_shortage"] == 50.0
+
+    settlement_log = (
+        await db.execute(
+            select(ActivityLog).where(
+                ActivityLog.module == "finance",
+                ActivityLog.action == "create",
+                ActivityLog.record_identifier == sale["sale_no"],
+            )
+        )
+    ).scalar_one()
+    assert settlement_log.new_values == {
+        "itopup_sold": 600.0,
+        "itopup_returned": 350.0,
+        "itopup_shortage": 50.0,
+    }

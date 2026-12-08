@@ -26,10 +26,15 @@ from app.models.finance import (
     Receipt,
     TopupEntry,
 )
-from app.models.itopup_balance import ITopUpBalance, ITopUpTransfer
+from app.models.itopup_balance import (
+    ITopUpBalance,
+    ITopUpDailySettlement,
+    ITopUpShortageRecovery,
+    ITopUpTransfer,
+)
 from app.models.stock import StockBalance
 from app.services.inventory_service import resolve_business_date
-from app.services.itopup_service import apply_itopup_change
+from app.services.itopup_service import apply_itopup_change, get_itopup_balance
 from app.utils.timezone import now_naive
 
 TWO = Decimal("0.01")
@@ -397,6 +402,143 @@ async def record_sale_cash(db: AsyncSession, *, house_id: int, sale) -> None:
         description="Sale collection",
         user_id=getattr(sale, "approved_by", None),
     )
+
+
+async def settle_sale_itopup(
+    db: AsyncSession,
+    *,
+    house_id: int,
+    sale,
+    user_id: Optional[int],
+    sold: Optional[Decimal] = None,
+    returned: Optional[Decimal] = None,
+    notes: Optional[str] = None,
+) -> Optional[ITopUpDailySettlement]:
+    sold_dec = money(sale.itopup_sold if sold is None else sold)
+    returned_dec = money(sale.itopup_returned if returned is None else returned)
+    if sold_dec <= 0 and returned_dec <= 0:
+        return None
+
+    await assert_date_open(db, house_id, sale.business_date)
+    existing = (
+        await db.execute(
+            select(ITopUpDailySettlement).where(
+                ITopUpDailySettlement.house_id == house_id,
+                ITopUpDailySettlement.sale_id == sale.id,
+                ITopUpDailySettlement.status != "voided",
+            )
+        )
+    ).scalar_one_or_none()
+    if existing:
+        _error(
+            409,
+            "ALREADY_SETTLED",
+            "This sale is already settled",
+            {"sale_id": "This sale is already settled"},
+        )
+
+    holder = await get_itopup_balance(
+        db, house_id, sale.employee_id, for_update=True
+    )
+    balance_before = money(holder.balance if holder else 0)
+    if sold_dec > balance_before:
+        _error(
+            400,
+            "INSUFFICIENT_ITOPUP",
+            "Insufficient iTopUp balance",
+            {"itopup_sold": f"Available {balance_before}"},
+        )
+    remaining = money(balance_before - sold_dec)
+    if returned_dec > remaining:
+        _error(
+            422,
+            "VALIDATION_ERROR",
+            "Returned amount cannot exceed the remaining balance",
+            {"itopup_returned": f"At most {remaining}"},
+        )
+
+    shortage = money(remaining - returned_dec)
+    settlement = ITopUpDailySettlement(
+        house_id=house_id,
+        employee_id=sale.employee_id,
+        sale_id=sale.id,
+        business_date=sale.business_date,
+        sold_amount=sold_dec,
+        returned_amount=returned_dec,
+        balance_before_return=remaining,
+        shortage_amount=shortage,
+        status="shortage" if shortage > 0 else "settled",
+        notes=notes,
+        settled_by=user_id,
+        settled_at=now_naive(),
+    )
+    db.add(settlement)
+    await db.flush()
+
+    if sold_dec > 0:
+        await apply_itopup_change(
+            db,
+            house_id=house_id,
+            employee_id=sale.employee_id,
+            amount=-sold_dec,
+            movement_type="sale",
+            reference_type="field_sale",
+            reference_id=sale.id,
+            reason=f"iTopUp sold on {sale.sale_no}",
+            user_id=user_id,
+        )
+    if returned_dec > 0:
+        await apply_itopup_change(
+            db,
+            house_id=house_id,
+            employee_id=sale.employee_id,
+            amount=-returned_dec,
+            movement_type="transfer_out",
+            reference_type="itopup_settlement",
+            reference_id=settlement.id,
+            reason="Day-end iTopUp return",
+            user_id=user_id,
+        )
+        await apply_itopup_change(
+            db,
+            house_id=house_id,
+            employee_id=None,
+            amount=returned_dec,
+            movement_type="transfer_in",
+            reference_type="itopup_settlement",
+            reference_id=settlement.id,
+            reason="Day-end iTopUp return",
+            user_id=user_id,
+        )
+        db.add(
+            ITopUpTransfer(
+                house_id=house_id,
+                from_employee_id=sale.employee_id,
+                to_employee_id=None,
+                amount=returned_dec,
+                movement="evening",
+                business_date=sale.business_date,
+                reference_type="field_sale",
+                reference_id=sale.id,
+                notes=notes,
+                created_by=user_id,
+            )
+        )
+    if shortage > 0:
+        await apply_itopup_change(
+            db,
+            house_id=house_id,
+            employee_id=sale.employee_id,
+            amount=-shortage,
+            movement_type="adjustment",
+            reference_type="itopup_settlement",
+            reference_id=settlement.id,
+            reason="iTopUp shortage carried as debt",
+            user_id=user_id,
+        )
+
+    await db.flush()
+    return settlement
 
 
 async def cashbook(db: AsyncSession, *, house_id: int, business_date: date) -> dict:

@@ -413,8 +413,18 @@ async def approve_sale(
     sale = await get_sale(db, house_id, sale_id, for_update=True)
     if sale.status != "submitted":
         _error(400, "INVALID_STATUS", "Only a submitted sale can be approved")
-    if not sale.lines:
+    if not sale.lines and not (sale.itopup_sold or 0) and not (sale.itopup_returned or 0):
         _error(400, "VALIDATION_ERROR", "This sale has no products")
+
+    if (sale.itopup_sold or 0) > 0:
+        from app.services.itopup_service import assert_itopup_balance_available
+
+        await assert_itopup_balance_available(
+            db,
+            house_id=house_id,
+            employee_id=sale.employee_id,
+            amount=sale.itopup_sold,
+        )
 
     employee_key = f"employee:{sale.employee_id}"
     now = now_naive()
@@ -456,6 +466,9 @@ async def approve_sale(
     from app.services.finance_service import record_sale_cash
 
     await record_sale_cash(db, house_id=house_id, sale=sale)
+    from app.services.finance_service import settle_sale_itopup
+
+    await settle_sale_itopup(db, house_id=house_id, sale=sale, user_id=user_id)
     await db.flush()
     return await get_sale(db, house_id, sale.id)
 
