@@ -24,6 +24,7 @@ import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
 import { apiError, houseHeaders } from "@/components/inventory/helpers";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
+import { FieldError, inputClass, money } from "@/components/finance/ui";
 
 const TODAY = new Date().toISOString().slice(0, 10);
 
@@ -59,6 +60,11 @@ interface ProductOption {
 interface DraftLine {
   product: ProductOption;
   quantity: string;
+}
+
+interface ITopUpBalanceRow {
+  employee_id: number | null;
+  balance: number;
 }
 
 type FieldErrors = Record<string, string>;
@@ -108,6 +114,8 @@ export default function NewStockIssuePage() {
   } = useAuth();
 
   const canIssue = hasPermission("inventory.issue");
+  const canITopUp = hasPermission("itopup_balance.create");
+  const canViewITopUp = hasPermission("itopup_balance.view");
 
   const [houses, setHouses] = useState<HouseOption[]>([]);
   const [loading, setLoading] = useState(true);
@@ -121,6 +129,9 @@ export default function NewStockIssuePage() {
   const [businessDate, setBusinessDate] = useState(TODAY);
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([]);
+  const [itopupAmount, setItopupAmount] = useState("");
+  const [motherBalance, setMotherBalance] = useState<number | null>(null);
+  const [holderBalance, setHolderBalance] = useState<number | null>(null);
 
   // Staged product entry: the product and quantity live here until the user
   // presses Add, which appends a row to the product table below.
@@ -193,6 +204,7 @@ export default function NewStockIssuePage() {
     setDraftQuantity("");
     setEditingProductId(null);
     setEditQuantity("");
+    setItopupAmount("");
     setFieldErrors({});
     setFormError(null);
   }, [houseId]);
@@ -232,6 +244,44 @@ export default function NewStockIssuePage() {
       cancelled = true;
     };
   }, [authLoading, canIssue, houseId, t]);
+
+  useEffect(() => {
+    if (!houseId || !canViewITopUp) {
+      setMotherBalance(null);
+      setHolderBalance(null);
+      return;
+    }
+
+    let cancelled = false;
+    setMotherBalance(null);
+    setHolderBalance(null);
+    axios
+      .get("/v1/finance/itopup/balances", {
+        headers: houseHeaders(Number(houseId)),
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const rows: ITopUpBalanceRow[] = res.data?.data || [];
+        const mother = rows.find((row) => row.employee_id === null);
+        const holder = employeeId
+          ? rows.find((row) => row.employee_id === Number(employeeId))
+          : undefined;
+        setMotherBalance(mother ? Number(mother.balance) : 0);
+        setHolderBalance(holder ? Number(holder.balance) : 0);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setMotherBalance(null);
+        setHolderBalance(null);
+        toast.error(
+          apiError(err, t("inventory.common.error_generic")).message
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [houseId, employeeId, canViewITopUp, t]);
 
   const houseItems = useMemo(
     () =>
@@ -428,7 +478,19 @@ export default function NewStockIssuePage() {
     } else if (businessDate > TODAY) {
       errors.business_date = t("inventory.issues.future_date");
     }
-    if (lines.length === 0) {
+    const itopupValue = itopupAmount.trim() === "" ? 0 : Number(itopupAmount);
+    if (!Number.isFinite(itopupValue) || itopupValue < 0) {
+      errors.itopup_amount = t("inventory.issues.itopup_invalid");
+    } else if (
+      canViewITopUp &&
+      motherBalance !== null &&
+      itopupValue > motherBalance
+    ) {
+      errors.itopup_amount = t("inventory.issues.itopup_exceeds", {
+        available: money(motherBalance),
+      });
+    }
+    if (lines.length === 0 && itopupValue <= 0) {
       errors.lines = t("inventory.common.required_product");
     }
 
@@ -465,6 +527,8 @@ export default function NewStockIssuePage() {
           employee_id: Number(employeeId),
           business_date: businessDate || null,
           notes: notes.trim() || null,
+          itopup_amount:
+            itopupAmount.trim() === "" ? 0 : Number(itopupAmount),
           lines: lines.map((line) => ({
             product_id: line.product.id,
             quantity: Number(line.quantity),
@@ -487,6 +551,7 @@ export default function NewStockIssuePage() {
         }
       }
       setIdempotencyKey(createIdempotencyKey());
+      setItopupAmount("");
       router.push("/inventory/issues");
     } catch (err) {
       const { message, fields } = apiError(
@@ -499,6 +564,7 @@ export default function NewStockIssuePage() {
       if (fields?.business_date) mapped.business_date = fields.business_date;
       if (fields?.product_id) mapped.lines = fields.product_id;
       if (fields?.lines) mapped.lines = fields.lines;
+      if (fields?.itopup_amount) mapped.itopup_amount = fields.itopup_amount;
       if (Object.keys(mapped).length > 0) setFieldErrors(mapped);
     } finally {
       setSaving(false);
@@ -1028,6 +1094,67 @@ export default function NewStockIssuePage() {
             )}
           </div>
         </section>
+
+        {canITopUp ? (
+          <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+            <div className="mb-3">
+              <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                {t("inventory.issues.itopup_title")}
+              </h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                {t("inventory.issues.itopup_desc")}
+              </p>
+            </div>
+
+            {canViewITopUp ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                <div className="rounded-xl bg-gray-50 dark:bg-slate-800/50 px-3 py-2.5">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    {t("inventory.issues.itopup_mother_available")}
+                  </p>
+                  <p className="mt-0.5 text-sm font-bold text-gray-900 dark:text-gray-100">
+                    {money(motherBalance)}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-gray-50 dark:bg-slate-800/50 px-3 py-2.5">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    {t("inventory.issues.itopup_holder_balance")}
+                  </p>
+                  <p className="mt-0.5 text-sm font-bold text-gray-900 dark:text-gray-100">
+                    {money(holderBalance)}
+                  </p>
+                </div>
+              </div>
+            ) : null}
+
+            <div>
+              <label
+                htmlFor="issue-itopup-amount"
+                className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5"
+              >
+                {t("inventory.issues.itopup_amount")}
+              </label>
+              <input
+                id="issue-itopup-amount"
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step="0.01"
+                value={itopupAmount}
+                onChange={(event) => {
+                  setItopupAmount(event.target.value);
+                  setFieldErrors((current) => ({
+                    ...current,
+                    itopup_amount: "",
+                  }));
+                }}
+                disabled={saving}
+                className={`${inputClass} h-11 cursor-text disabled:opacity-50`}
+              />
+              <FieldError error={fieldErrors.itopup_amount} />
+            </div>
+          </section>
+        ) : null}
 
         <div className="flex flex-col gap-3">
           <p className="text-[11px] text-gray-500 dark:text-gray-400">
