@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 from typing import List, Optional
 
 from pydantic import BaseModel, Field, model_validator
@@ -52,7 +53,8 @@ class IssueCreate(BaseModel):
     product_id: Optional[int] = None
     quantity: Optional[int] = Field(None, gt=0)
     business_date: Optional[date] = None
-    lines: Optional[List[IssueLineCreate]] = Field(None, min_length=1, max_length=100)
+    lines: Optional[List[IssueLineCreate]] = Field(None, max_length=100)
+    itopup_amount: Decimal = Field(default=Decimal("0"), ge=0)
     notes: Optional[str] = Field(None, max_length=2000)
     idempotency_key: Optional[str] = Field(None, max_length=120)
 
@@ -62,7 +64,9 @@ class IssueCreate(BaseModel):
             return self
         if self.product_id and self.quantity is not None:
             return self
-        raise ValueError("Send either `lines` or `product_id` with `quantity`")
+        if self.itopup_amount and self.itopup_amount > 0:
+            return self
+        raise ValueError("Send either `lines`, `product_id` with `quantity`, or `itopup_amount`")
 
 
 class ReturnCreate(BaseModel):

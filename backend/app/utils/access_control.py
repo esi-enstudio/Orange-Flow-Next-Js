@@ -23,6 +23,18 @@ def is_super_admin_role(role_names: list[str]) -> bool:
 def is_super_admin_user(user: User) -> bool:
     return is_super_admin_role([r.name.lower() for r in user.roles])
 
+def user_has_permission(user, permission: str) -> bool:
+    """Synchronous single-permission check for conditional route logic."""
+    role_names = [str(getattr(role, "name", "")).lower() for role in getattr(user, "roles", []) or []]
+    if is_admin_role(role_names):
+        return True
+    return any(
+        getattr(perm, "name", None) == permission
+        for role in getattr(user, "roles", []) or []
+        for perm in getattr(role, "permissions", []) or []
+    )
+
+
 class AccessControl:
     def __init__(self, user: User, session: Session):
         self.user = user

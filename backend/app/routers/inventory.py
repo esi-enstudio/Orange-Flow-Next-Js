@@ -35,7 +35,7 @@ from app.schemas.stock import (
 )
 from app.services import inventory_service as svc
 from app.services.db_service import async_session
-from app.utils.access_control import is_admin_user
+from app.utils.access_control import is_admin_user, user_has_permission
 from app.utils.activity_logger import log_activity
 
 logger = logging.getLogger(__name__)
@@ -259,6 +259,7 @@ def _doc_out(doc: StockDocument) -> dict:
         "batch_number": doc.batch_number,
         "expected_quantity": doc.expected_quantity,
         "total_quantity": doc.total_quantity,
+        "itopup_amount": float(doc.itopup_amount or 0),
         "discrepancy": doc.discrepancy,
         "notes": doc.notes,
         "reason": doc.reason,
@@ -802,6 +803,14 @@ async def create_issue(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(ISSUE),
 ):
+    if (payload.itopup_amount or 0) > 0 and not user_has_permission(
+        current_user, "itopup_balance.create"
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to issue iTopUp balance.",
+        )
+
     doc = await svc.issue_stock(db, house_id=house_id, user_id=current_user.id, data=payload)
     await db.commit()
     await log_activity(
@@ -816,6 +825,7 @@ async def create_issue(
             "document_type": "issue",
             "employee_id": doc.employee_id,
             "quantity": doc.total_quantity,
+            "itopup_amount": float(doc.itopup_amount or 0),
         },
         request=request,
         status_code=201,

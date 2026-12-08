@@ -19,6 +19,7 @@ from app.models.itopup_balance import (
     ITopUpBalanceLedger,  # noqa: F401  (used by later tasks)
     ITopUpDailySettlement,
     ITopUpShortageRecovery,  # noqa: F401  (used by later tasks)
+    ITopUpTransfer,
 )
 from app.models.product import Product
 from app.models.stock import StockDocument
@@ -193,3 +194,124 @@ async def test_stock_document_itopup_amount_column(db, data):
     await db.commit()
     await db.refresh(doc)
     assert doc.itopup_amount == Decimal("500.00")
+
+
+async def _mother_balance(db, house_id):
+    return (
+        await db.execute(
+            select(ITopUpBalance.balance).where(
+                ITopUpBalance.house_id == house_id, ITopUpBalance.employee_id.is_(None)
+            )
+        )
+    ).scalar_one()
+
+
+async def _holder_balance(db, house_id, employee_id):
+    value = (
+        await db.execute(
+            select(ITopUpBalance.balance).where(
+                ITopUpBalance.house_id == house_id, ITopUpBalance.employee_id == employee_id
+            )
+        )
+    ).scalar_one_or_none()
+    return value or Decimal("0.00")
+
+
+async def test_issue_itopup_moves_mother_to_holder(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    response = await client.post(
+        "/api/v1/inventory/issues",
+        headers={"X-House-ID": str(data["house"].id)},
+        json={
+            "employee_id": data["employee"].id,
+            "lines": [{"product_id": data["product"].id, "quantity": 1}],
+            "itopup_amount": 500,
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["data"]["itopup_amount"] == 500.0
+    assert await _mother_balance(db, data["house"].id) == Decimal("9500.00")
+    assert await _holder_balance(db, data["house"].id, data["employee"].id) == Decimal("500.00")
+
+    transfer = (
+        await db.execute(
+            select(ITopUpTransfer).where(ITopUpTransfer.house_id == data["house"].id)
+        )
+    ).scalar_one()
+    assert transfer.movement == "morning"
+    assert transfer.business_date == TODAY
+    assert transfer.reference_type == "stock_issue"
+    assert transfer.reference_id == response.json()["data"]["id"]
+
+
+async def test_issue_itopup_only_voucher_is_allowed(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    response = await client.post(
+        "/api/v1/inventory/issues",
+        headers={"X-House-ID": str(data["house"].id)},
+        json={"employee_id": data["employee"].id, "itopup_amount": 250},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["data"]["total_quantity"] == 0
+    assert await _holder_balance(db, data["house"].id, data["employee"].id) == Decimal("250.00")
+
+
+async def test_issue_itopup_above_mother_balance_writes_nothing(api, db, data):
+    app, client = api
+    house_id = data["house"].id
+    employee_id = data["employee"].id
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    response = await client.post(
+        "/api/v1/inventory/issues",
+        headers={"X-House-ID": str(house_id)},
+        json={"employee_id": employee_id, "itopup_amount": 999999},
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"]["code"] == "INSUFFICIENT_ITOPUP"
+    await db.rollback()
+    assert (
+        await db.execute(
+            select(func.count(StockDocument.id)).where(
+                StockDocument.document_type == "issue"
+            )
+        )
+    ).scalar_one() == 0
+    assert await _holder_balance(db, house_id, employee_id) == Decimal("0.00")
+
+
+async def test_issue_itopup_twice_same_day_is_allowed(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    for amount in (300, 200):
+        response = await client.post(
+            "/api/v1/inventory/issues",
+            headers={"X-House-ID": str(data["house"].id)},
+            json={"employee_id": data["employee"].id, "itopup_amount": amount},
+        )
+        assert response.status_code == 201, response.text
+    assert await _holder_balance(db, data["house"].id, data["employee"].id) == Decimal("500.00")
+
+
+async def test_issue_itopup_requires_itopup_create_permission(api, db, data):
+    app, client = api
+    house_id = data["house"].id
+    employee_id = data["employee"].id
+    app.dependency_overrides[get_current_user] = lambda: _user(
+        data["house"], permissions=INVENTORY_PERMS
+    )
+    response = await client.post(
+        "/api/v1/inventory/issues",
+        headers={"X-House-ID": str(house_id)},
+        json={"employee_id": employee_id, "itopup_amount": 100},
+    )
+    assert response.status_code == 403
+    await db.rollback()
+    assert (
+        await db.execute(
+            select(func.count(StockDocument.id)).where(
+                StockDocument.document_type == "issue"
+            )
+        )
+    ).scalar_one() == 0

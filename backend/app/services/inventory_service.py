@@ -10,6 +10,7 @@ Rules enforced here (never only in the UI):
 """
 
 from datetime import date
+from decimal import Decimal
 from typing import List, Optional, Tuple
 
 from fastapi import HTTPException
@@ -26,6 +27,10 @@ from app.models.stock import (
     StockBalance,
     StockDocument,
     StockDocumentLine,
+)
+from app.services.itopup_service import (
+    assert_itopup_balance_available,
+    issue_itopup_to_employee,
 )
 from app.utils.timezone import now_naive
 
@@ -448,12 +453,9 @@ def _issue_input_lines(data) -> List[dict]:
     ]
     if normalized:
         return normalized
-    return [
-        {
-            "product_id": data.product_id,
-            "quantity": int(getattr(data, "quantity", 0) or 0),
-        }
-    ]
+    if data.product_id and data.quantity is not None:
+        return [{"product_id": data.product_id, "quantity": int(data.quantity or 0)}]
+    return []
 
 
 async def issue_stock(db: AsyncSession, *, house_id: int, user_id: Optional[int], data) -> StockDocument:
@@ -462,6 +464,11 @@ async def issue_stock(db: AsyncSession, *, house_id: int, user_id: Optional[int]
         return existing
 
     employee = await get_active_employee(db, house_id, data.employee_id)
+    itopup_amount = Decimal(str(getattr(data, "itopup_amount", 0) or 0)).quantize(Decimal("0.01"))
+    # The money comes out of the house mother SIM (employee_id None).
+    await assert_itopup_balance_available(
+        db, house_id=house_id, employee_id=None, amount=itopup_amount
+    )
     raw_lines = _issue_input_lines(data)
 
     product_order: list[int] = []
@@ -522,6 +529,7 @@ async def issue_stock(db: AsyncSession, *, house_id: int, user_id: Optional[int]
         employee_id=employee.id,
         business_date=business_date,
         total_quantity=total_quantity,
+        itopup_amount=itopup_amount,
         notes=data.notes,
         idempotency_key=data.idempotency_key,
         created_by=user_id,
@@ -583,6 +591,19 @@ async def issue_stock(db: AsyncSession, *, house_id: int, user_id: Optional[int]
         )
 
     await db.flush()
+
+    await issue_itopup_to_employee(
+        db,
+        house_id=house_id,
+        employee_id=employee.id,
+        amount=itopup_amount,
+        business_date=business_date,
+        reference_type="stock_issue",
+        reference_id=doc.id,
+        user_id=user_id,
+        notes=doc.notes,
+    )
+
     return await _get_document(db, house_id, doc.id)
 
 
