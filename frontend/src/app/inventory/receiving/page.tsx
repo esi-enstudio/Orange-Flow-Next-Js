@@ -28,6 +28,7 @@ import { DateRangePicker } from "@/components/date-picker/DateRangePicker";
 import PageGuideModal from "@/components/PageGuideModal";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
+import { formatLiftingAmount, formatPrice } from "@/lib/price";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 
 const PER_PAGE = 10;
@@ -61,6 +62,7 @@ interface ReceiptLine {
   product_name?: string | null;
   product_code?: string | null;
   category?: string | null;
+  dd_lifting_price?: number | null;
   quantity: number;
 }
 
@@ -723,6 +725,17 @@ export default function StockReceivingPage() {
   };
 
   if (!hasPermission("inventory.view")) return <AccessDenied />;
+
+  const detailLines = detail?.lines ?? [];
+  const detailTotals = detailLines.reduce(
+    (acc, line) => {
+      const quantity = Number(line.quantity ?? 0);
+      acc.quantity += quantity;
+      acc.amount += Number(line.dd_lifting_price ?? 0) * quantity;
+      return acc;
+    },
+    { quantity: 0, amount: 0 }
+  );
 
   const header = (
     <div className="flex items-center gap-3 flex-wrap">
@@ -1612,29 +1625,77 @@ export default function StockReceivingPage() {
                   <Row label={t("inventory.common.accepted_quantity")} value={detail.total_quantity} />
                   <Row label={t("inventory.common.discrepancy")} value={detail.discrepancy} />
                   <Row label={t("inventory.common.invoice_number")} value={detail.invoice_number || "-"} />
+                  <Row label={t("inventory.common.purchase_reference")} value={detail.purchase_reference || "-"} />
                   <Row label={t("inventory.common.supplier")} value={detail.supplier || "-"} />
                 </div>
 
                 <div className="mt-4">
                   <p className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase mb-1.5">
-                    {t("inventory.receiving.products_label")} ({detail.lines?.length || 0})
+                    {t("inventory.receiving.products_label")} ({detailLines.length})
                   </p>
-                  <div className="rounded-xl border border-gray-100 dark:border-slate-800 divide-y divide-gray-50 dark:divide-slate-800">
-                    {(detail.lines || []).map((line) => (
-                      <div key={line.id} className="flex items-center justify-between gap-3 px-3 py-2">
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
-                            {line.product_name}
-                          </p>
-                          <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                            {line.product_code} • {line.category}
-                          </p>
-                        </div>
-                        <span className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                          {line.quantity}
+                  <div className="overflow-hidden rounded-xl border border-gray-100 dark:border-slate-800">
+                    <div className="hidden sm:grid grid-cols-[minmax(0,1fr)_120px_70px_120px] items-center gap-2 border-b border-gray-100 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/50 px-3 py-2 text-[11px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                      <span>{t("inventory.common.product")}</span>
+                      <span className="text-right">{t("inventory.receiving.lifting_price")}</span>
+                      <span className="text-right">{t("inventory.common.quantity")}</span>
+                      <span className="text-right">{t("inventory.receiving.amount")}</span>
+                    </div>
+
+                    <div className="divide-y divide-gray-50 dark:divide-slate-800">
+                      {detailLines.map((line) => {
+                        const price = Number(line.dd_lifting_price ?? 0);
+                        const amount = price * Number(line.quantity ?? 0);
+                        return (
+                          <div
+                            key={line.id}
+                            className="px-3 py-2 sm:grid sm:grid-cols-[minmax(0,1fr)_120px_70px_120px] sm:items-center sm:gap-2"
+                          >
+                            <div className="flex min-w-0 items-start justify-between gap-3 sm:block">
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
+                                  {line.product_name}
+                                </p>
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                                  {line.product_code} • {line.category}
+                                </p>
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400 sm:hidden">
+                                  {formatPrice(price, line.category)} × {line.quantity}
+                                </p>
+                              </div>
+                              <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 sm:hidden">
+                                {formatLiftingAmount(amount)}
+                              </span>
+                            </div>
+                            <span className="hidden sm:block text-sm text-right text-gray-700 dark:text-gray-300">
+                              {formatPrice(price, line.category)}
+                            </span>
+                            <span className="hidden sm:block text-sm text-right text-gray-700 dark:text-gray-300">
+                              {line.quantity}
+                            </span>
+                            <span className="hidden sm:block text-sm font-semibold text-right text-gray-900 dark:text-gray-100">
+                              {formatLiftingAmount(amount)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 border-t border-gray-100 dark:border-slate-800 bg-gray-50 dark:bg-slate-800/60 px-3 py-2.5 sm:grid sm:grid-cols-[minmax(0,1fr)_120px_70px_120px] sm:gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wide text-gray-600 dark:text-gray-300">
+                        {t("inventory.common.total")}
+                        <span className="sm:hidden font-medium normal-case tracking-normal text-gray-500 dark:text-gray-400">
+                          {" · "}
+                          {t("inventory.common.quantity")}: {detailTotals.quantity}
                         </span>
-                      </div>
-                    ))}
+                      </span>
+                      <span className="hidden sm:block" aria-hidden="true" />
+                      <span className="hidden sm:block text-sm font-semibold text-right text-gray-700 dark:text-gray-300">
+                        {detailTotals.quantity}
+                      </span>
+                      <span className="text-sm font-bold text-right text-gray-900 dark:text-gray-100">
+                        {formatLiftingAmount(detailTotals.amount)}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
