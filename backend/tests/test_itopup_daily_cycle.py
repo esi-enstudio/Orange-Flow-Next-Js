@@ -315,3 +315,54 @@ async def test_issue_itopup_requires_itopup_create_permission(api, db, data):
             )
         )
     ).scalar_one() == 0
+
+
+async def test_itopup_only_sale_is_created_and_submitted(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    response = await client.post(
+        "/api/v1/sales",
+        headers={"X-House-ID": str(data["house"].id)},
+        json={
+            "employee_id": data["employee"].id,
+            "business_date": TODAY.isoformat(),
+            "submit": True,
+            "itopup_sold": 120,
+            "itopup_returned": 30,
+        },
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()["data"]
+    assert body["status"] == "submitted"
+    assert body["itopup_sold"] == 120.0
+    assert body["itopup_returned"] == 30.0
+    assert body["total_amount"] == 0.0
+    assert body["lines"] == []
+    assert await _holder_balance(db, data["house"].id, data["employee"].id) == Decimal("0.00")
+
+
+async def test_sale_without_items_or_itopup_is_rejected(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    response = await client.post(
+        "/api/v1/sales",
+        headers={"X-House-ID": str(data["house"].id)},
+        json={"employee_id": data["employee"].id, "business_date": TODAY.isoformat()},
+    )
+    assert response.status_code == 422
+
+
+async def test_sale_rejects_negative_itopup_amounts(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    response = await client.post(
+        "/api/v1/sales",
+        headers={"X-House-ID": str(data["house"].id)},
+        json={
+            "employee_id": data["employee"].id,
+            "business_date": TODAY.isoformat(),
+            "itopup_sold": -1,
+            "itopup_returned": 0,
+        },
+    )
+    assert response.status_code == 422

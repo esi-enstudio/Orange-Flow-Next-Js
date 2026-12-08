@@ -73,6 +73,8 @@ def _sale_out(sale: Sale) -> dict:
         "total_quantity": sale.total_quantity,
         "total_amount": float(sale.total_amount or 0),
         "paid_amount": float(sale.paid_amount or 0),
+        "itopup_sold": float(sale.itopup_sold or 0),
+        "itopup_returned": float(sale.itopup_returned or 0),
         "notes": sale.notes,
         "reject_reason": sale.reject_reason,
         "created_at": sale.created_at.isoformat() if sale.created_at else None,

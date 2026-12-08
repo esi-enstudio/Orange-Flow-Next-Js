@@ -2,7 +2,7 @@ from datetime import date
 from decimal import Decimal
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 PaymentStatus = Literal["cash", "due", "partial", "other"]
 
@@ -21,10 +21,20 @@ class SaleCreate(BaseModel):
     business_date: Optional[date] = None
     payment_status: PaymentStatus = "cash"
     paid_amount: Optional[Decimal] = Field(None, ge=0)
-    items: List[SaleItem] = Field(..., min_length=1, max_length=50)
+    items: Optional[List[SaleItem]] = Field(None, max_length=50)
+    itopup_sold: Decimal = Field(default=Decimal("0"), ge=0)
+    itopup_returned: Decimal = Field(default=Decimal("0"), ge=0)
     notes: Optional[str] = Field(None, max_length=2000)
     idempotency_key: Optional[str] = Field(None, max_length=120)
     submit: bool = False
+
+    @model_validator(mode="after")
+    def _require_items_or_itopup(self):
+        if self.items or self.itopup_sold > 0 or self.itopup_returned > 0:
+            return self
+        raise ValueError(
+            "Add at least one product, an iTopUp sold amount, or an iTopUp returned amount"
+        )
 
 
 class SaleUpdate(BaseModel):
@@ -35,6 +45,8 @@ class SaleUpdate(BaseModel):
     payment_status: Optional[PaymentStatus] = None
     paid_amount: Optional[Decimal] = Field(None, ge=0)
     items: Optional[List[SaleItem]] = Field(None, min_length=1, max_length=50)
+    itopup_sold: Optional[Decimal] = Field(None, ge=0)
+    itopup_returned: Optional[Decimal] = Field(None, ge=0)
     notes: Optional[str] = Field(None, max_length=2000)
     submit: bool = False
 

@@ -142,7 +142,7 @@ async def validate_sale_items(
             )
         requested[item.product_id] = requested.get(item.product_id, 0) + quantity
     if not requested:
-        _error(400, "VALIDATION_ERROR", "Add at least one product before submitting")
+        return {}
 
     pending_query = (
         select(SaleLine.product_id, func.sum(SaleLine.quantity))
@@ -247,15 +247,16 @@ async def create_sale(
 
     employee = await _resolve_employee(db, house_id, data.employee_id, scope_employee_id)
     retailer = await _resolve_retailer(db, house_id, data.retailer_id)
-    for item in data.items:
+    items = data.items or []
+    for item in items:
         await get_active_product(db, item.product_id)
 
     business_date = resolve_business_date(data.business_date)
     await validate_sale_items(
-        db, house_id=house_id, employee_id=employee.id, items=data.items
+        db, house_id=house_id, employee_id=employee.id, items=items
     )
 
-    quantity, amount = _totals(data.items)
+    quantity, amount = _totals(items)
     sale = Sale(
         house_id=house_id,
         status="draft",
@@ -265,6 +266,8 @@ async def create_sale(
         business_date=business_date,
         total_quantity=quantity,
         total_amount=amount,
+        itopup_sold=_money(data.itopup_sold),
+        itopup_returned=_money(data.itopup_returned),
         notes=data.notes,
         idempotency_key=data.idempotency_key,
         created_by=user_id,
@@ -277,7 +280,7 @@ async def create_sale(
         _error(409, "DUPLICATE_DOCUMENT", "This sale already exists")
 
     await _finalize_sale_no(db, sale)
-    await _write_lines(db, sale, data.items)
+    await _write_lines(db, sale, items)
     await _apply_payment(sale, data.payment_status, data.paid_amount)
 
     if data.submit:
@@ -323,6 +326,11 @@ async def update_sale(
             data.payment_status or sale.payment_status,
             data.paid_amount if data.paid_amount is not None else sale.paid_amount,
         )
+
+    if data.itopup_sold is not None:
+        sale.itopup_sold = _money(data.itopup_sold)
+    if data.itopup_returned is not None:
+        sale.itopup_returned = _money(data.itopup_returned)
 
     if data.items is not None:
         for line in list(sale.lines):
@@ -374,7 +382,10 @@ async def submit_sale(
         _error(400, "INVALID_STATUS", "Only a draft or rejected sale can be submitted")
     if scope_employee_id and sale.employee_id != scope_employee_id:
         _error(403, "FORBIDDEN", "You can only submit your own sales")
-    if not sale.lines or not any(int(line.quantity or 0) > 0 for line in sale.lines):
+    has_items = bool(sale.lines) and any(
+        int(line.quantity or 0) > 0 for line in sale.lines
+    )
+    if not has_items and not (sale.itopup_sold or 0) and not (sale.itopup_returned or 0):
         _error(400, "VALIDATION_ERROR", "Add at least one product before submitting")
 
     raw_items = _items_from_sale(sale)
