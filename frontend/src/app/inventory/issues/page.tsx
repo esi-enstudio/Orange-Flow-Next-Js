@@ -80,6 +80,7 @@ interface IssueRow {
   dms_code?: string | null;
   itop_number?: string | null;
   total_quantity: number;
+  itopup_amount?: number | null;
   created_at?: string | null;
 }
 
@@ -333,7 +334,7 @@ export default function StockIssuePage() {
                   <table className="w-full min-w-[760px] border-collapse text-sm">
                     <thead>
                       <tr className="bg-gray-50 dark:bg-slate-800/60">
-                        {Array.from({ length: 7 }).map((_, index) => (
+                        {Array.from({ length: 8 }).map((_, index) => (
                           <th
                             key={index}
                             className="border border-gray-200 dark:border-slate-700 px-2 py-2.5"
@@ -346,7 +347,7 @@ export default function StockIssuePage() {
                     <tbody className="animate-pulse">
                       {Array.from({ length: 5 }).map((_, rowIndex) => (
                         <tr key={rowIndex}>
-                          {Array.from({ length: 7 }).map((_, colIndex) => (
+                          {Array.from({ length: 8 }).map((_, colIndex) => (
                             <td
                               key={colIndex}
                               className="border border-gray-200 dark:border-slate-700 px-2 py-1"
@@ -422,6 +423,12 @@ export default function StockIssuePage() {
                       </th>
                       <th
                         scope="col"
+                        className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-right font-semibold text-gray-600 dark:text-gray-300"
+                      >
+                        {t("inventory.issues.itopup_amount")}
+                      </th>
+                      <th
+                        scope="col"
                         className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-left font-semibold text-gray-600 dark:text-gray-300"
                       >
                         {t("inventory.common.status")}
@@ -473,6 +480,11 @@ export default function StockIssuePage() {
                         </td>
                         <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-right font-semibold tabular-nums text-gray-900 dark:text-gray-100">
                           {row.total_quantity}
+                        </td>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-right tabular-nums text-gray-900 dark:text-gray-100">
+                          {Number(row.itopup_amount ?? 0) > 0
+                            ? formatAmount(Number(row.itopup_amount ?? 0))
+                            : "—"}
                         </td>
                         <td className="border border-gray-200 dark:border-slate-700 px-2 py-1">
                           <InventoryStatusBadge status={row.status} />
@@ -565,6 +577,16 @@ export default function StockIssuePage() {
                               </dt>
                               <dd className="font-semibold tabular-nums text-gray-900 dark:text-gray-100">
                                 {row.total_quantity}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-xs text-gray-500 dark:text-gray-400">
+                                {t("inventory.issues.itopup_amount")}
+                              </dt>
+                              <dd className="font-semibold tabular-nums text-gray-900 dark:text-gray-100">
+                                {Number(row.itopup_amount ?? 0) > 0
+                                  ? formatAmount(Number(row.itopup_amount ?? 0))
+                                  : "—"}
                               </dd>
                             </div>
                             <div>
@@ -785,6 +807,19 @@ export default function StockIssuePage() {
                         </th>
                         <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 font-semibold tabular-nums text-gray-900 dark:text-gray-100">
                           {detail.total_quantity}
+                        </td>
+                      </tr>
+                      <tr>
+                        <th
+                          scope="row"
+                          className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-left font-semibold text-gray-600 dark:text-gray-300"
+                        >
+                          {t("inventory.issues.itopup_amount")}
+                        </th>
+                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 font-semibold tabular-nums text-gray-900 dark:text-gray-100">
+                          {Number(detail.itopup_amount ?? 0) > 0
+                            ? formatAmount(Number(detail.itopup_amount ?? 0))
+                            : "—"}
                         </td>
                       </tr>
                       <tr>

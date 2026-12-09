@@ -16,7 +16,7 @@ import sqlalchemy as sa
 
 
 revision: str = "2026_12_01_qty_only_stock_sales"
-down_revision: Union[str, None] = "e9f1a2b3c4d5"
+down_revision: Union[str, None] = "b6c7d8e9f0a1"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

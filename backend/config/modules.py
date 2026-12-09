@@ -54,7 +54,6 @@ PATH_TO_MODULE: List[Tuple[str, Optional[str]]] = [
     ("/api/v1/database-backups", "administration"),
     ("/api/v1/restore-points", "administration"),
     ("/api/v1/deploy", "administration"),
-    ("/api/v1/documents", "documents"),
     ("/api/v1/report-builder", "report_builder"),
     ("/api/v1/live-c2c-automation/gmail", "connections"),
     ("/api/v1/live-c2c-automation", "reports"),
@@ -229,15 +228,6 @@ MODULE_LEAF_ROUTES: dict = {
     "performance": ("/dashboard/manager", "/dashboard/supervisor", "/dashboard/rso"),
     "targets": ("/targets/house", "/targets/supervisor", "/targets/rso", "/targets/bp"),
     "roles_permissions": ("/roles", "/permissions"),
-    "documents": (
-        "/documents",
-        "/documents/create",
-        "/documents/generate",
-        "/documents/templates",
-        "/documents/types",
-        "/documents/letterheads",
-        "/documents/signatories",
-    ),
     "zoom_in": (
         "/zoom-in",
         "/zoom-in/event-types",
@@ -370,28 +360,6 @@ LEAF_TO_API_PREFIXES: dict = {
     "/roles": ("/api/roles",),
     "/permissions": ("/api/permissions",),
 
-    # ---- documents ----
-    "/documents": (
-        "/api/v1/documents/records",
-    ),
-    "/documents/templates": (
-        "/api/v1/documents/templates",
-        "/api/v1/documents/types",
-        "/api/v1/documents/variables",
-    ),
-    "/documents/types": ("/api/v1/documents/types",),
-    "/documents/letterheads": ("/api/v1/documents/letterheads",),
-    "/documents/signatories": ("/api/v1/documents/signatories",),
-    "/documents/create": (
-        "/api/v1/documents",
-        "/api/v1/documents/",
-        "/api/v1/documents/employees",
-    ),
-    "/documents/generate": (
-        "/api/v1/documents/studio",
-        "/api/v1/documents/employees",
-    ),
-
     # ---- zoom_in ----
     "/zoom-in": ("/api/zoom-in/events", "/api/zoom-in/dashboard/summary"),
     "/zoom-in/event-types": ("/api/zoom-in/event-types",),
@@ -432,10 +400,7 @@ MODULE_SHARED_API_PREFIXES: dict = {
     ),
     "sim_management": ("/api/v1/ev-kit", "/api/v1/sim-products"),
     "reports": ("/api/itopup-details", "/api/itopup-balance"),
-    "zoom_in": ("/api/zoom-in/filter-options",),    "documents": (
-        "/api/v1/documents/render/preview",
-        "/api/v1/documents/studio",
-    ),
+    "zoom_in": ("/api/zoom-in/filter-options",),
 }
 
 

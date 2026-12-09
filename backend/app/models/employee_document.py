@@ -1,6 +1,5 @@
 from sqlalchemy import (
     Boolean,
-    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
@@ -31,30 +30,22 @@ EMPLOYEE_DOCUMENT_TYPES = (
 
 
 class EmployeeDocument(Base):
-    """A private file owned by an employee, a document draft, or both.
+    """A private file owned by an employee.
 
     Employee-owned rows are the historical attachments (NID, certificate, ...)
-    surfaced by the employee UI. Document-owned rows are generation inputs;
-    ``input_key`` identifies the registry field the file supplies. The initial
-    generation flow sets both owners; a future employee-less flow sets only
-    ``generated_document_id``. A row with no owner at all is invalid.
-    Files are stored inside a private directory and are only reachable through
-    permission-guarded download endpoints - never through the public /uploads
-    mount.
+    surfaced by the employee UI. Files are stored inside a private directory and
+    are only reachable through permission-guarded download endpoints - never
+    through the public /uploads mount.
     """
 
     __tablename__ = "employee_documents"
 
     id = Column(Integer, primary_key=True)
-    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=True, index=True)
-    generated_document_id = Column(
-        Integer, ForeignKey("generated_documents.id"), nullable=True, index=True
-    )
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
     house_id = Column(Integer, ForeignKey("houses.id"), nullable=False, index=True)
 
     doc_type = Column(String(40), nullable=False, default="other",
                       comment="nid, education_certificate, ...")
-    input_key = Column(String(100), nullable=True, comment="Registry field key for generation inputs")
     title = Column(String(200), nullable=True)
     file_name = Column(String(255), nullable=False, comment="Original file name, for display/download")
     storage_path = Column(String(500), nullable=False, comment="Relative path inside the private storage root")
@@ -71,11 +62,6 @@ class EmployeeDocument(Base):
 
     __table_args__ = (
         Index("ix_employee_documents_employee_active", "employee_id", "is_deleted"),
-        Index("ix_employee_documents_generated_input", "generated_document_id", "input_key"),
-        CheckConstraint(
-            "employee_id IS NOT NULL OR generated_document_id IS NOT NULL",
-            name="ck_employee_document_owner",
-        ),
     )
 
     employee = relationship("Employee", back_populates="documents")

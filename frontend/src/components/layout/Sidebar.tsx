@@ -57,7 +57,6 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const { t } = useLanguage();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [openNested, setOpenNested] = useState<string | null>(null);
-  const [isResignationLetterheadActive, setIsResignationLetterheadActive] = useState(false);
   const { count: unreadNotifications } = useNotifications();
 
   // Filter items based on permissions - use memo to prevent mutation of constant
@@ -108,19 +107,9 @@ function filterChildren(children: any[], parentModuleKey: string): any[] {
   }, [hasPermission, hasModule, hasPage]);
 
   const activeHref = React.useMemo(
-    () =>
-      isResignationLetterheadActive
-        ? "/employees/resignation-documents"
-        : activeNavHref(filteredNavItems, pathname),
-    [filteredNavItems, pathname, isResignationLetterheadActive]
+    () => activeNavHref(filteredNavItems, pathname),
+    [filteredNavItems, pathname]
   );
-
-  useEffect(() => {
-    const employeeId = Number(new URLSearchParams(window.location.search).get("emp_id"));
-    setIsResignationLetterheadActive(
-      pathname === "/houses/letterhead" && Number.isSafeInteger(employeeId) && employeeId > 0
-    );
-  }, [pathname]);
 
   // Opening the sidebar should land on the panel that owns the page the user is
   // on, not the root menu list. `filteredNavItems` is rebuilt whenever the auth

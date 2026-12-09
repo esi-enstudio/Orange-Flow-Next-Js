@@ -1,5 +1,4 @@
-from sqlalchemy import Column, ForeignKey, Integer, String, DateTime, Boolean
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Column, Integer, String, DateTime, Boolean
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.models.base import Base
@@ -64,15 +63,8 @@ class House(Base):
     telegram_chat_id = Column(String(64), nullable=True)
     telegram_chat_name = Column(String(200), nullable=True)
 
-    # Resignation letterhead (per house). The image is the full-page design;
-    # `letterhead_layout` stores the editable body block (percentages) printed
-    # on top of it. Files live under private_uploads/letterheads/{house_id}/.
-    letterhead_image_path = Column(String(500), nullable=True)
-    # Proprietor signature printed on the letterhead (auto-placed when uploaded).
+    # Proprietor signature printed on generated house documents (auto-placed).
     proprietor_signature_path = Column(String(500), nullable=True)
-    letterhead_layout = Column(JSONB, nullable=True)
-    letterhead_updated_by = Column(Integer, ForeignKey("users.id"), nullable=True)
-    letterhead_updated_at = Column(DateTime, nullable=True)
 
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, onupdate=func.now())

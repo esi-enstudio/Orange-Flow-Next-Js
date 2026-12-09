@@ -26,6 +26,7 @@ from app.models.finance import (
     Receipt,
     TopupEntry,
 )
+from app.models.house import House
 from app.models.itopup_balance import (
     ITopUpBalance,
     ITopUpBalanceLedger,
@@ -33,6 +34,7 @@ from app.models.itopup_balance import (
     ITopUpShortageRecovery,
     ITopUpTransfer,
 )
+from app.models.lifting import LiftingRecord, LiftingStatus
 from app.models.stock import StockBalance, StockDocument
 from app.services.inventory_service import resolve_business_date
 from app.services.itopup_service import apply_itopup_change, get_itopup_balance
@@ -1800,3 +1802,194 @@ async def list_topup_transfers(
         for row in rows
     ]
     return data, total
+
+
+# --------------------------------------------------------------------------- #
+# iTopUp funding from lifting
+# --------------------------------------------------------------------------- #
+async def _credited_lifting_amounts(
+    db: AsyncSession, *, house_id: int, lifting_ids: list[int]
+) -> dict[int, Decimal]:
+    """Sum the mother SIM ledger entries already booked for each lifting record."""
+    if not lifting_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(
+                ITopUpBalanceLedger.reference_id,
+                func.coalesce(func.sum(ITopUpBalanceLedger.amount), 0),
+            )
+            .where(
+                ITopUpBalanceLedger.house_id == house_id,
+                ITopUpBalanceLedger.employee_id.is_(None),
+                ITopUpBalanceLedger.reference_type == "lifting",
+                ITopUpBalanceLedger.reference_id.in_(lifting_ids),
+            )
+            .group_by(ITopUpBalanceLedger.reference_id)
+        )
+    ).all()
+    return {
+        reference_id: money(total)
+        for reference_id, total in rows
+        if reference_id is not None
+    }
+
+
+def _lifting_status_value(status) -> str:
+    return status.value if isinstance(status, LiftingStatus) else str(status)
+
+
+async def list_itopup_lifting(
+    db: AsyncSession, *, house_id: int, page: int, per_page: int
+) -> Tuple[List[dict], int]:
+    """List active lifting records with their credited and pending iTopUp amounts."""
+    base = select(LiftingRecord).where(
+        LiftingRecord.house_id == house_id,
+        LiftingRecord.is_deleted.is_(False),
+        LiftingRecord.status != LiftingStatus.CANCELLED,
+    )
+    total = (
+        await db.execute(select(func.count()).select_from(base.subquery()))
+    ).scalar() or 0
+    rows = list(
+        (
+            await db.execute(
+                base.order_by(
+                    LiftingRecord.lifting_date.desc(), LiftingRecord.id.desc()
+                )
+                .offset((page - 1) * per_page)
+                .limit(per_page)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    credited = await _credited_lifting_amounts(
+        db, house_id=house_id, lifting_ids=[row.id for row in rows]
+    )
+    data = []
+    for row in rows:
+        amount = money(row.itopup_amount)
+        already = credited.get(row.id, Decimal("0.00"))
+        data.append(
+            {
+                "id": row.id,
+                "lifting_date": row.lifting_date.isoformat()
+                if row.lifting_date
+                else None,
+                "status": _lifting_status_value(row.status),
+                "total_bank_deposit": float(row.total_bank_deposit or 0),
+                "total_lifting_amount": float(row.total_lifting_amount or 0),
+                "itopup_amount": float(amount),
+                "credited_amount": float(already),
+                "pending_amount": float(max(amount - already, Decimal("0.00"))),
+            }
+        )
+    return data, total
+
+
+async def credit_itopup_from_lifting(
+    db: AsyncSession,
+    *,
+    house_id: int,
+    user_id: Optional[int],
+    lifting_ids: List[int],
+) -> dict:
+    """Credit only the pending iTopUp amount of each lifting record to the mother SIM.
+
+    Idempotent: the credited sum is recomputed after the mother-SIM balance row is
+    locked, so a repeated or concurrent call cannot credit the same money twice.
+    """
+    ids = sorted({int(value) for value in lifting_ids})
+    if not ids:
+        _error(
+            400,
+            "VALIDATION_ERROR",
+            "Select at least one lifting record",
+            {"lifting_ids": "Select at least one lifting record"},
+        )
+    if len(ids) > 100:
+        _error(
+            400,
+            "VALIDATION_ERROR",
+            "Select at most 100 lifting records",
+            {"lifting_ids": "At most 100 lifting records per request"},
+        )
+
+    # Lock the house row first so two concurrent credit requests in the same
+    # house serialise before the mother-SIM balance row is created or read.
+    await db.execute(
+        select(House.id).where(House.id == house_id).with_for_update()
+    )
+
+    # Lock the mother SIM row so concurrent credit requests serialise
+    # before they recompute the already-credited sums.
+    holder = await get_itopup_balance(db, house_id, None, for_update=True)
+    if holder is None:
+        db.add(
+            ITopUpBalance(
+                house_id=house_id, employee_id=None, balance=Decimal("0.00")
+            )
+        )
+        await db.flush()
+
+    rows = list(
+        (
+            await db.execute(
+                select(LiftingRecord)
+                .where(
+                    LiftingRecord.id.in_(ids),
+                    LiftingRecord.house_id == house_id,
+                    LiftingRecord.is_deleted.is_(False),
+                    LiftingRecord.status != LiftingStatus.CANCELLED,
+                )
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if len(rows) != len(ids):
+        _error(
+            404,
+            "NOT_FOUND",
+            "One or more lifting records were not found",
+            {"lifting_ids": "Invalid lifting selection"},
+        )
+
+    credited_map = await _credited_lifting_amounts(
+        db, house_id=house_id, lifting_ids=ids
+    )
+
+    credited: List[dict] = []
+    skipped: List[dict] = []
+    total = Decimal("0.00")
+    for record in sorted(rows, key=lambda row: (row.lifting_date, row.id)):
+        amount = money(record.itopup_amount)
+        already = credited_map.get(record.id, Decimal("0.00"))
+        pending = amount - already
+        if pending <= 0:
+            skipped.append({"lifting_id": record.id, "pending": 0.0})
+            continue
+        await apply_itopup_change(
+            db,
+            house_id=house_id,
+            employee_id=None,
+            amount=float(pending),
+            movement_type="lifting_in",
+            reference_type="lifting",
+            reference_id=record.id,
+            reason=f"Lifting {record.lifting_date.isoformat()}"
+            if record.lifting_date
+            else "Lifting",
+            user_id=user_id,
+        )
+        credited.append({"lifting_id": record.id, "amount": float(pending)})
+        total += pending
+
+    await db.flush()
+    return {
+        "credited_total": float(total),
+        "credited": credited,
+        "skipped": skipped,
+    }

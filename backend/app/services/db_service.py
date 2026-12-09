@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy import func, inspect, or_, select, text
+from sqlalchemy.schema import CreateIndex, CreateTable
 from config.settings import DATABASE_URL
 from app.models.base import Base
 from app.utils.timezone import now_naive
@@ -53,7 +54,6 @@ import app.models.ga_report_template
 import app.models.ga_report_target
 import app.models.database_backup
 import app.models.notification
-import app.models.documents
 
 logger = logging.getLogger(__name__)
 
@@ -610,22 +610,6 @@ async def _ensure_boot_column(
         _startup_fatal(f"boot column {table}.{column} migration failed", error)
 
 
-async def _migrate_document_page_builder(db_engine=None):
-    """New page tables plus generated-document soft-delete columns.
-
-    ``create_all`` above creates the two new tables on an existing database;
-    this revision is still always invoked so the added soft-delete columns and
-    their indexes are repaired on a partially migrated deployment.
-    """
-    await _ensure_boot_column(
-        db_engine=db_engine,
-        table="generated_documents",
-        column="is_deleted",
-        migration_filename="e9f1a2b3c4d5_add_document_page_builder.py",
-        module_name="document_page_builder_migration",
-    )
-
-
 async def _migrate_live_c2c_inbound_files_destination(db_engine=None):
     await _ensure_boot_column(
         db_engine=db_engine,
@@ -938,6 +922,171 @@ async def _migrate_house_live_sync_enabled():
     except Exception as e:
         _migration_warning("houses.is_live_sync_enabled", e)
 
+_REMOVED_DOCUMENT_TABLES = (
+    "document_versions",
+    "generated_document_pages",
+    "generated_documents",
+    "document_number_sequences",
+    "document_template_assets",
+    "document_template_versions",
+    "template_pages",
+    "document_fields",
+    "document_letterheads",
+    "document_signatories",
+    "document_templates",
+    "document_types",
+)
+
+_REMOVED_PERMISSION_NAMES = (
+    "employees.resignation_view",
+    "employees.resignation_upload",
+    "employees.resignation_delete",
+    "employees.resignation_generate",
+    "houses.letterhead_view",
+    "houses.letterhead_edit",
+)
+
+
+async def _migrate_drop_document_automation(db_engine=None):
+    """Remove the retired document automation schema and permission rows."""
+    active_engine = db_engine or engine
+    try:
+        async with active_engine.begin() as conn:
+            sync_conn = await conn.run_sync(lambda sync_connection: sync_connection)
+            dialect_name = sync_conn.dialect.name
+
+            await conn.execute(text("PRAGMA foreign_keys=OFF")) if dialect_name == "sqlite" else None
+
+            table_names = await conn.run_sync(
+                lambda sync_connection: set(inspect(sync_connection).get_table_names())
+            )
+            for table_name in _REMOVED_DOCUMENT_TABLES:
+                if table_name in table_names:
+                    await conn.execute(text(
+                        f'DROP TABLE IF EXISTS "{table_name}" CASCADE'
+                        if dialect_name == "postgresql"
+                        else f'DROP TABLE IF EXISTS "{table_name}"'
+                    ))
+
+            if dialect_name == "sqlite":
+                employee_table = Base.metadata.tables.get("employee_documents")
+                if "employee_documents" in table_names:
+                    legacy_columns = await conn.run_sync(
+                        lambda sync_connection: {
+                            column["name"]
+                            for column in inspect(sync_connection).get_columns("employee_documents")
+                        }
+                    )
+                    if legacy_columns & {"generated_document_id", "input_key"}:
+                        new_table = employee_table
+                        create_sql = str(
+                            CreateTable(new_table).compile(dialect=sync_conn.dialect)
+                        )
+                        create_sql = create_sql.replace(
+                            'CREATE TABLE employee_documents',
+                            'CREATE TABLE employee_documents_new',
+                            1,
+                        )
+                        await conn.execute(text(create_sql))
+                        common_columns = [
+                            column.name
+                            for column in new_table.columns
+                            if column.name in legacy_columns
+                        ]
+                        if common_columns:
+                            columns_sql = ", ".join(common_columns)
+                            await conn.execute(text(
+                                f'INSERT INTO employee_documents_new ({columns_sql}) '
+                                f'SELECT {columns_sql} FROM employee_documents'
+                            ))
+                        await conn.execute(text("DROP TABLE employee_documents"))
+                        await conn.execute(text(
+                            "ALTER TABLE employee_documents_new RENAME TO employee_documents"
+                        ))
+                        for index in new_table.indexes:
+                            await conn.execute(text(
+                                str(CreateIndex(index).compile(dialect=sync_conn.dialect))
+                            ))
+            else:
+                if "employee_documents" in table_names:
+                    employee_columns = await conn.run_sync(
+                        lambda sync_connection: {
+                            column["name"]
+                            for column in inspect(sync_connection).get_columns("employee_documents")
+                        }
+                    )
+                    employee_foreign_keys = await conn.run_sync(
+                        lambda sync_connection: inspect(sync_connection).get_foreign_keys("employee_documents")
+                    )
+                    for foreign_key in employee_foreign_keys:
+                        if foreign_key.get("referred_table") == "generated_documents":
+                            constraint_name = foreign_key.get("name")
+                            if constraint_name:
+                                await conn.execute(text(
+                                    f'ALTER TABLE employee_documents DROP CONSTRAINT IF EXISTS "{constraint_name}"'
+                                ))
+                    if "generated_document_id" in employee_columns:
+                        await conn.execute(text(
+                            "ALTER TABLE employee_documents DROP COLUMN IF EXISTS generated_document_id"
+                        ))
+                    if "input_key" in employee_columns:
+                        await conn.execute(text(
+                            "ALTER TABLE employee_documents DROP COLUMN IF EXISTS input_key"
+                        ))
+                    await conn.execute(text(
+                        "ALTER TABLE employee_documents DROP CONSTRAINT IF EXISTS ck_employee_document_owner"
+                    ))
+                    await conn.execute(text(
+                        "DROP INDEX IF EXISTS ix_employee_documents_generated_input"
+                    ))
+
+            if "houses" in table_names:
+                house_columns = await conn.run_sync(
+                    lambda sync_connection: {
+                        column["name"]
+                        for column in inspect(sync_connection).get_columns("houses")
+                    }
+                )
+                for column_name in (
+                    "letterhead_image_path",
+                    "letterhead_layout",
+                    "letterhead_updated_by",
+                    "letterhead_updated_at",
+                ):
+                    if column_name in house_columns:
+                        await conn.execute(text(
+                            f'ALTER TABLE houses DROP COLUMN "{column_name}"'
+                        ))
+
+            table_names = await conn.run_sync(
+                lambda sync_connection: set(inspect(sync_connection).get_table_names())
+            )
+            if "permissions" in table_names:
+                removed_permission_sql = ", ".join(
+                    f":permission_name_{index}"
+                    for index in range(len(_REMOVED_PERMISSION_NAMES))
+                )
+                permission_params = {
+                    f"permission_name_{index}": name
+                    for index, name in enumerate(_REMOVED_PERMISSION_NAMES)
+                }
+                if "roles_permissions" in table_names:
+                    await conn.execute(text(
+                        f"DELETE FROM roles_permissions WHERE permission_id IN "
+                        f"(SELECT id FROM permissions WHERE name LIKE 'documents.%' "
+                        f"OR name IN ({removed_permission_sql}))"
+                    ), permission_params)
+                await conn.execute(text(
+                    f"DELETE FROM permissions WHERE name LIKE 'documents.%' "
+                    f"OR name IN ({removed_permission_sql})"
+                ), permission_params)
+
+            if dialect_name == "sqlite":
+                await conn.execute(text("PRAGMA foreign_keys=ON"))
+    except Exception as e:
+        _migration_warning("document automation removal", e)
+
+
 async def _migrate_house_show_pull_button():
     """Add show_pull_button column to houses table (per-house PULL badge toggle)."""
     try:
@@ -956,724 +1105,23 @@ async def _migrate_house_show_pull_button():
     except Exception as e:
         _migration_warning("houses.show_pull_button", e)
 
-async def _migrate_house_letterhead():
-    """Add the resignation-letterhead columns to houses (image + field layout)."""
-    columns = {
-        "letterhead_image_path": "VARCHAR(500)",
-        "proprietor_signature_path": "VARCHAR(500)",
-        "letterhead_layout": "JSONB",
-        "letterhead_updated_by": "INTEGER",
-        "letterhead_updated_at": "TIMESTAMP",
-    }
-    for name, ddl in columns.items():
-        try:
-            async with engine.begin() as conn:
-                result = await conn.execute(text(
-                    "SELECT column_name FROM information_schema.columns "
-                    f"WHERE table_name='houses' AND column_name='{name}'"
-                ))
-                if result.scalar():
-                    continue
-                logger.info("Migrating houses: adding %s column...", name)
-                await conn.execute(text(f"ALTER TABLE houses ADD COLUMN {name} {ddl}"))
-                logger.info("Migration complete: houses.%s", name)
-        except Exception as e:
-            _migration_warning(f"houses.{name}", e)
-
-
-# Exact definitions from the universal document template engine design. The
-# global/house split lets a house override reuse its global type's code while
-# still keeping codes and names unique inside each scope.
-DOCUMENT_TYPE_SCOPE_INDEXES = (
-    "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_types_global_code "
-    "ON document_types (code) WHERE house_id IS NULL AND is_deleted = false",
-    "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_types_house_code "
-    "ON document_types (house_id, code) "
-    "WHERE house_id IS NOT NULL AND is_deleted = false",
-    "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_types_house_override "
-    "ON document_types (house_id, base_type_id) "
-    "WHERE house_id IS NOT NULL AND base_type_id IS NOT NULL AND is_deleted = false",
-    "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_types_global_name "
-    "ON document_types (lower(name)) WHERE house_id IS NULL AND is_deleted = false",
-    "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_types_house_name "
-    "ON document_types (house_id, lower(name)) "
-    "WHERE house_id IS NOT NULL AND is_deleted = false",
-)
-
-
-async def _migrate_document_type_scope():
-    """Replace the legacy global code UNIQUE with scoped document types.
-
-    Existing databases have `document_types.code UNIQUE` and no scope columns,
-    so `create_all` alone cannot support house overrides. This step adds the
-    columns, backfills them to global NULL, drops the legacy single-column
-    constraint (PostgreSQL only - SQLite autoindexes cannot be dropped) and
-    creates the partial uniqueness indexes. Runs on every boot and is safe to
-    replay: the destructive drop only targets the discovered legacy constraint,
-    and backfill happens only when a scope column was actually added.
-    """
+async def _migrate_house_proprietor_signature():
+    """Add houses.proprietor_signature_path (printed on generated house documents)."""
     try:
         async with engine.begin() as conn:
-            dialect = conn.sync_connection.dialect.name
-
-            if dialect == "postgresql":
-                legacy_constraints = await conn.execute(text(
-                    """
-                    SELECT conname FROM pg_constraint
-                    WHERE conrelid = 'document_types'::regclass
-                      AND contype = 'u'
-                      AND array_length(conkey, 1) = 1
-                      AND conkey[1] = (
-                          SELECT attnum FROM pg_attribute
-                          WHERE attrelid = 'document_types'::regclass
-                            AND attname = 'code'
-                      )
-                    """
-                ))
-                for row in legacy_constraints:
-                    # The name comes from pg_constraint, not from a client.
-                    await conn.execute(text(
-                        f'ALTER TABLE document_types DROP CONSTRAINT "{row[0]}"'
-                    ))
-            else:
-                # Fresh SQLite databases are created from the model without the
-                # legacy UNIQUE. A legacy *named* index can still be removed;
-                # SQLite's implicit autoindex needs a table rebuild and is left
-                # alone here (no production SQLite deployment uses it).
-                await conn.execute(text("DROP INDEX IF EXISTS ix_document_types_code"))
-
-            if dialect == "postgresql":
-                columns_result = await conn.execute(text(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema = current_schema() "
-                    "AND table_name = 'document_types'"
-                ))
-                columns = {row[0] for row in columns_result}
-            else:
-                columns_result = await conn.execute(text("PRAGMA table_info(document_types)"))
-                columns = {row[1] for row in columns_result}
-
-            added_columns = []
-            if "house_id" not in columns:
-                reference = " REFERENCES houses(id)" if dialect == "postgresql" else ""
-                await conn.execute(text(
-                    f"ALTER TABLE document_types ADD COLUMN house_id INTEGER{reference}"
-                ))
-                added_columns.append("house_id")
-            if "base_type_id" not in columns:
-                reference = " REFERENCES document_types(id)" if dialect == "postgresql" else ""
-                await conn.execute(text(
-                    f"ALTER TABLE document_types ADD COLUMN base_type_id INTEGER{reference}"
-                ))
-                added_columns.append("base_type_id")
-
-            # Backfill each column only when that column was actually added.
-            # A partially migrated DB that already has house data must keep it.
-            if "house_id" in added_columns:
-                await conn.execute(text("UPDATE document_types SET house_id = NULL"))
-            if "base_type_id" in added_columns:
-                await conn.execute(text("UPDATE document_types SET base_type_id = NULL"))
-
-            for statement in DOCUMENT_TYPE_SCOPE_INDEXES:
-                await conn.execute(text(statement))
-            logger.info("Migration complete: document_types house scope and partial indexes")
-    except Exception as e:
-        message = f"document_types scope migration failed: {e}"
-        STARTUP_FATAL_ERRORS.append(message)
-        logger.critical("FATAL: %s", message, exc_info=True)
-
-
-# The scope index is also declared on the model so fresh databases get it from
-# create_all; creating it here too repairs databases where the table predates
-# the model. Partial uniques cannot be expressed portably in table metadata.
-DOCUMENT_FIELD_INDEXES = (
-    "CREATE INDEX IF NOT EXISTS ix_document_fields_scope "
-    "ON document_fields (house_id, is_active)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_fields_global_key "
-    "ON document_fields (key) "
-    "WHERE house_id IS NULL AND is_deleted = false",
-    "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_fields_house_key "
-    "ON document_fields (house_id, key) "
-    "WHERE house_id IS NOT NULL AND is_deleted = false",
-)
-
-DOCUMENT_FIELD_COLUMN_SPECS = {
-    # column: (type family, nullable)
-    "id": ("integer", False),
-    "house_id": ("integer", True),
-    "key": ("string", False),
-    "label": ("string", False),
-    "label_bn": ("string", True),
-    "source": ("string", True),
-    "field_type": ("string", False),
-    "data_type": ("string", False),
-    "options_json": ("json", False),
-    "default_value": ("string", True),
-    "is_readonly": ("boolean", False),
-    "is_required": ("boolean", False),
-    "is_active": ("boolean", False),
-    "is_built_in": ("boolean", False),
-    "created_by": ("integer", True),
-    "updated_by": ("integer", True),
-    "created_at": ("datetime", True),
-    "updated_at": ("datetime", True),
-    "is_deleted": ("boolean", False),
-    "deleted_at": ("datetime", True),
-    "deleted_by": ("integer", True),
-}
-
-# Expected (unique, columns, predicate) for every guarded index. `IF NOT
-# EXISTS` alone accepts a same-named stale index, so the real catalog shape is
-# compared against this table after creation.
-DOCUMENT_FIELD_INDEX_SPECS = {
-    "ix_document_fields_scope": (False, ("house_id", "is_active"), ""),
-    "uq_document_fields_global_key": (
-        True,
-        ("key",),
-        "house_id IS NULL AND is_deleted = false",
-    ),
-    "uq_document_fields_house_key": (
-        True,
-        ("house_id", "key"),
-        "house_id IS NOT NULL AND is_deleted = false",
-    ),
-}
-
-
-def _canonical_sql_fragment(value: str) -> str:
-    """Normalize catalog SQL so dialects' extra parentheses do not cause drift."""
-    return re.sub(r"[\s()\"\[\]`]+", "", value).lower()
-
-
-def _column_type_family(raw_type: str) -> str:
-    """Map PostgreSQL and SQLite type names to one coarse comparable family."""
-    value = raw_type.lower()
-    if "int" in value or "serial" in value:
-        return "integer"
-    if "char" in value or "text" in value:
-        return "string"
-    if "bool" in value:
-        return "boolean"
-    if "timestamp" in value or "datetime" in value or "date" in value:
-        return "datetime"
-    if "json" in value:
-        return "json"
-    return value
-
-
-def _document_field_index_shape(definition: str) -> tuple[bool, tuple[str, ...], str]:
-    """Parse (unique, columns, predicate) from a catalog CREATE INDEX text."""
-    unique = bool(re.match(r"\s*CREATE\s+UNIQUE\s+INDEX", definition, re.IGNORECASE))
-    columns_match = re.search(
-        r"\sON\s+[^\s(]+(?:\s+USING\s+\w+)?\s*\(([^)]*)\)", definition, re.IGNORECASE
-    )
-    columns = ()
-    if columns_match:
-        columns = tuple(
-            _canonical_sql_fragment(part)
-            for part in columns_match.group(1).split(",")
-            if _canonical_sql_fragment(part)
-        )
-    where_match = re.search(
-        r"\bWHERE\b\s+(.+?)\s*;?\s*$", definition, re.IGNORECASE | re.DOTALL
-    )
-    predicate = _canonical_sql_fragment(where_match.group(1)) if where_match else ""
-    return unique, columns, predicate
-
-
-async def _migrate_document_fields():
-    """Ensure the registry table and its exact column/index shapes exist.
-
-    `create_all` creates the table on both dialects; this step also repairs a
-    database where the table predates the model. After the guarded DDL runs,
-    column type/nullability and every index's columns/predicate are verified:
-    `IF NOT EXISTS` by itself accepts a same-named stale index. Drift is
-    boot-blocking, while a clean second run is a no-op.
-    """
-    try:
-        async with engine.begin() as conn:
-            dialect = conn.sync_connection.dialect.name
-
-            table_exists = await conn.run_sync(
-                lambda sync_conn: "document_fields"
-                in inspect(sync_conn).get_table_names()
-            )
-            if not table_exists:
-                await conn.run_sync(
-                    lambda sync_conn: Base.metadata.tables["document_fields"].create(
-                        sync_conn, checkfirst=True
-                    )
-                )
-
-            if dialect == "postgresql":
-                columns_result = await conn.execute(text(
-                    "SELECT column_name, data_type, is_nullable "
-                    "FROM information_schema.columns "
-                    "WHERE table_schema = current_schema() "
-                    "AND table_name = 'document_fields'"
-                ))
-                actual_columns = {
-                    row[0]: (_column_type_family(row[1]), row[2] == "YES")
-                    for row in columns_result
-                }
-            else:
-                columns_result = await conn.execute(text("PRAGMA table_info(document_fields)"))
-                actual_columns = {
-                    row[1]: (
-                        _column_type_family(row[2]),
-                        not (bool(row[3]) or bool(row[5])),
-                    )
-                    for row in columns_result
-                }
-
-            missing = sorted(set(DOCUMENT_FIELD_COLUMN_SPECS) - set(actual_columns))
-            if missing:
-                raise RuntimeError(
-                    "document_fields is missing columns: " + ", ".join(missing)
-                )
-            column_drift = [
-                f"{name}: expected {expected}, found {actual_columns[name]}"
-                for name, expected in DOCUMENT_FIELD_COLUMN_SPECS.items()
-                if actual_columns[name] != expected
-            ]
-            if column_drift:
-                raise RuntimeError("column definition mismatch: " + "; ".join(column_drift))
-
-            for statement in DOCUMENT_FIELD_INDEXES:
-                await conn.execute(text(statement))
-
-            if dialect == "postgresql":
-                indexes_result = await conn.execute(text(
-                    "SELECT indexname, indexdef FROM pg_indexes "
-                    "WHERE schemaname = current_schema() "
-                    "AND tablename = 'document_fields'"
-                ))
-            else:
-                indexes_result = await conn.execute(text(
-                    "SELECT name, sql FROM sqlite_master "
-                    "WHERE type = 'index' AND tbl_name = 'document_fields'"
-                ))
-
-            actual_indexes = {
-                row[0]: _document_field_index_shape(row[1] or "")
-                for row in indexes_result
-            }
-            index_drift = []
-            for name, (unique, columns, predicate) in DOCUMENT_FIELD_INDEX_SPECS.items():
-                expected_shape = (
-                    unique,
-                    tuple(_canonical_sql_fragment(col) for col in columns),
-                    _canonical_sql_fragment(predicate),
-                )
-                if actual_indexes.get(name) != expected_shape:
-                    index_drift.append(
-                        f"{name}: expected {expected_shape}, "
-                        f"found {actual_indexes.get(name)}"
-                    )
-            if index_drift:
-                raise RuntimeError("index definition mismatch: " + "; ".join(index_drift))
-
-            logger.info("Migration complete: document_fields columns and indexes verified")
-    except Exception as e:
-        _startup_fatal(f"document_fields migration failed: {e}", e)
-
-
-async def _migrate_template_letterhead_mode(db_engine=None):
-    """Add and backfill the template letterhead mode on both supported dialects.
-
-    PostgreSQL adds a nullable column, backfills, then enforces NOT NULL; SQLite
-    adds it with a NOT NULL default, which backfills existing rows in one step.
-    The shape check is deliberately strict: `IF NOT EXISTS` alone would accept
-    a same-named column with the wrong type or nullability. Replay is safe.
-    """
-    active_engine = db_engine or engine
-    try:
-        async with active_engine.begin() as conn:
-            dialect = conn.sync_connection.dialect.name
-            if dialect == "postgresql":
-                await conn.execute(
-                    text("SELECT pg_advisory_xact_lock(:key)"),
-                    {"key": _BOOT_COLUMN_LOCK_KEY},
-                )
-
-            table_exists = await conn.run_sync(
-                lambda sync_conn: "document_templates"
-                in inspect(sync_conn).get_table_names()
-            )
-            if not table_exists:
-                await conn.run_sync(
-                    lambda sync_conn: Base.metadata.tables["document_templates"].create(
-                        sync_conn, checkfirst=True
-                    )
-                )
-
-            columns = await conn.run_sync(
-                lambda sync_conn: inspect(sync_conn).get_columns("document_templates")
-            )
-            if not any(column["name"] == "letterhead_mode" for column in columns):
-                if dialect == "postgresql":
-                    await conn.execute(text(
-                        "ALTER TABLE document_templates "
-                        "ADD COLUMN letterhead_mode VARCHAR(16)"
-                    ))
-                else:
-                    await conn.execute(text(
-                        "ALTER TABLE document_templates "
-                        "ADD COLUMN letterhead_mode VARCHAR(16) NOT NULL DEFAULT 'house'"
-                    ))
-
-            # Independent backfill repairs a partially migrated database where
-            # the column already exists but some rows are still NULL.
-            await conn.execute(text(
-                "UPDATE document_templates SET letterhead_mode = 'house' "
-                "WHERE letterhead_mode IS NULL"
+            result = await conn.execute(text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name='houses' AND column_name='proprietor_signature_path'"
             ))
-            if dialect == "postgresql":
-                await conn.execute(text(
-                    "ALTER TABLE document_templates "
-                    "ALTER COLUMN letterhead_mode SET NOT NULL"
-                ))
-
-            if dialect == "postgresql":
-                row = (await conn.execute(text(
-                    "SELECT data_type, is_nullable FROM information_schema.columns "
-                    "WHERE table_schema = current_schema() "
-                    "AND table_name = 'document_templates' "
-                    "AND column_name = 'letterhead_mode'"
-                ))).one()
-                actual = (_column_type_family(row[0]), row[1] == "YES")
-            else:
-                actual = None
-                info = (await conn.execute(text("PRAGMA table_info(document_templates)"))).all()
-                for column in info:
-                    if column[1] == "letterhead_mode":
-                        actual = (_column_type_family(column[2]), not bool(column[3]))
-                        break
-            expected = ("string", False)
-            if actual != expected:
-                raise RuntimeError(
-                    f"letterhead_mode column definition mismatch: "
-                    f"expected {expected}, found {actual}"
-                )
-
-            allowed = ", ".join(
-                f"'{mode}'" for mode in app.models.documents.LETTERHEAD_MODES
-            )
-            invalid = (await conn.execute(text(
-                "SELECT DISTINCT letterhead_mode FROM document_templates "
-                f"WHERE letterhead_mode NOT IN ({allowed})"
-            ))).scalars().all()
-            if invalid:
-                raise RuntimeError(
-                    "letterhead_mode values mismatch: " + ", ".join(map(str, invalid))
-                )
-            logger.info("Migration complete: document_templates.letterhead_mode verified")
-    except Exception as e:
-        _startup_fatal(f"template letterhead mode migration failed: {e}", e)
-
-
-# Generation inputs share the private employee-document table. The two added
-# columns and their composite lookup index must exist on deployed databases,
-# not just on freshly created ones (`create_all` never alters a table).
-_GENERATION_INPUT_LOCK_KEY = 6_514_220_317
-_GENERATION_INPUT_INDEX = "ix_employee_documents_generated_input"
-_GENERATION_INPUT_CHECK = "ck_employee_document_owner"
-_GENERATION_INPUT_FK = "fk_employee_documents_generated_document"
-_GENERATION_INPUT_COLUMN_SPECS = {
-    "employee_id": ("integer", True),
-    "generated_document_id": ("integer", True),
-    "input_key": ("string", True),
-}
-
-
-async def _sqlite_rebuild_employee_documents(conn) -> None:
-    """Replace the SQLite table so employee_id can become nullable.
-
-    SQLite cannot alter column nullability in place: create the current shape
-    under a temporary name, copy the legacy columns, restore the old indexes
-    and rename. The whole operation runs inside the caller's transaction.
-    """
-    from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
-    from sqlalchemy.schema import CreateTable
-
-    columns = await conn.run_sync(
-        lambda sync_conn: inspect(sync_conn).get_columns("employee_documents")
-    )
-    legacy_columns = [column["name"] for column in columns]
-    indexes = (
-        await conn.execute(text(
-            "SELECT sql FROM sqlite_master "
-            "WHERE type = 'index' AND tbl_name = 'employee_documents' AND sql IS NOT NULL"
-        ))
-    ).scalars().all()
-
-    temporary = "_employee_documents_generation_inputs"
-    ddl = str(
-        CreateTable(Base.metadata.tables["employee_documents"]).compile(
-            dialect=sqlite_dialect()
-        )
-    )
-    ddl = ddl.replace(
-        "CREATE TABLE employee_documents", f"CREATE TABLE {temporary}", 1
-    )
-    await conn.exec_driver_sql(ddl)
-
-    selections = ", ".join(legacy_columns)
-    await conn.exec_driver_sql(
-        f"INSERT INTO {temporary} ({selections}) "
-        f"SELECT {selections} FROM employee_documents"
-    )
-    await conn.exec_driver_sql("DROP TABLE employee_documents")
-    await conn.exec_driver_sql(
-        f"ALTER TABLE {temporary} RENAME TO employee_documents"
-    )
-    for definition in indexes:
-        await conn.exec_driver_sql(definition)
-
-
-async def _migrate_employee_document_generation_inputs(db_engine=None):
-    """Add generation-input columns/index to every dialect at boot.
-
-    PostgreSQL adds the columns, drops NOT NULL from the legacy owner, adds the
-    FK/CHECK it cannot get from `create_all`, and verifies each object. SQLite
-    rebuilds a legacy table because it cannot alter nullability. Every object
-    is guarded independently, so replaying a partially migrated database is
-    safe and leaves no drift.
-    """
-    active_engine = db_engine or engine
-    try:
-        async with active_engine.begin() as conn:
-            dialect = conn.sync_connection.dialect.name
-            if dialect == "postgresql":
-                await conn.execute(
-                    text("SELECT pg_advisory_xact_lock(:key)"),
-                    {"key": _GENERATION_INPUT_LOCK_KEY},
-                )
-
-            table_exists = await conn.run_sync(
-                lambda sync_conn: "employee_documents"
-                in inspect(sync_conn).get_table_names()
-            )
-            if not table_exists:
-                await conn.run_sync(
-                    lambda sync_conn: Base.metadata.tables["employee_documents"].create(
-                        sync_conn, checkfirst=True
-                    )
-                )
-
-            columns = await conn.run_sync(
-                lambda sync_conn: inspect(sync_conn).get_columns("employee_documents")
-            )
-            names = {column["name"] for column in columns}
-            employee_nullable = next(
-                (column["nullable"] for column in columns if column["name"] == "employee_id"),
-                True,
-            )
-
-            if dialect == "postgresql":
-                if "generated_document_id" not in names:
-                    await conn.execute(text(
-                        "ALTER TABLE employee_documents "
-                        "ADD COLUMN generated_document_id INTEGER"
-                    ))
-                if "input_key" not in names:
-                    await conn.execute(text(
-                        "ALTER TABLE employee_documents ADD COLUMN input_key VARCHAR(100)"
-                    ))
-                if not employee_nullable:
-                    await conn.execute(text(
-                        "ALTER TABLE employee_documents ALTER COLUMN employee_id DROP NOT NULL"
-                    ))
-                foreign_keys = await conn.run_sync(
-                    lambda sync_conn: inspect(sync_conn).get_foreign_keys(
-                        "employee_documents"
-                    )
-                )
-                if not any(
-                    fk["constrained_columns"] == ["generated_document_id"]
-                    for fk in foreign_keys
-                ):
-                    await conn.execute(text(
-                        f"ALTER TABLE employee_documents "
-                        f"ADD CONSTRAINT {_GENERATION_INPUT_FK} "
-                        "FOREIGN KEY (generated_document_id) "
-                        "REFERENCES generated_documents (id)"
-                    ))
-                has_check = (await conn.execute(text(
-                    "SELECT 1 FROM pg_constraint "
-                    "WHERE conname = :name AND conrelid = 'employee_documents'::regclass"
-                ), {"name": _GENERATION_INPUT_CHECK})).first()
-                if not has_check:
-                    await conn.execute(text(
-                        f"ALTER TABLE employee_documents "
-                        f"ADD CONSTRAINT {_GENERATION_INPUT_CHECK} "
-                        "CHECK (employee_id IS NOT NULL OR generated_document_id IS NOT NULL)"
-                    ))
-            elif (
-                "generated_document_id" not in names
-                or "input_key" not in names
-                or not employee_nullable
-            ):
-                await _sqlite_rebuild_employee_documents(conn)
-
+            if result.scalar():
+                return
+            logger.info("Migrating houses: adding proprietor_signature_path column...")
             await conn.execute(text(
-                f"CREATE INDEX IF NOT EXISTS {_GENERATION_INPUT_INDEX} "
-                "ON employee_documents (generated_document_id, input_key)"
+                "ALTER TABLE houses ADD COLUMN proprietor_signature_path VARCHAR(500)"
             ))
-
-            if dialect == "postgresql":
-                rows = (await conn.execute(text(
-                    "SELECT column_name, data_type, is_nullable "
-                    "FROM information_schema.columns "
-                    "WHERE table_schema = current_schema() "
-                    "AND table_name = 'employee_documents'"
-                ))).all()
-            else:
-                rows = (await conn.execute(
-                    text("PRAGMA table_info(employee_documents)")
-                )).all()
-            if dialect == "postgresql":
-                actual_columns = {
-                    row[0]: (_column_type_family(row[1]), row[2] == "YES")
-                    for row in rows
-                }
-            else:
-                actual_columns = {
-                    row[1]: (_column_type_family(row[2]), not bool(row[3]))
-                    for row in rows
-                }
-            drift = [
-                f"{name}: expected {expected}, found {actual_columns.get(name)}"
-                for name, expected in _GENERATION_INPUT_COLUMN_SPECS.items()
-                if actual_columns.get(name) != expected
-            ]
-            if drift:
-                raise RuntimeError(
-                    "employee_documents generation input drift: " + "; ".join(drift)
-                )
-
-            logger.info(
-                "Migration complete: employee_documents generation inputs verified"
-            )
+            logger.info("Migration complete: houses.proprietor_signature_path")
     except Exception as e:
-        _startup_fatal(f"employee document generation input migration failed: {e}", e)
-
-
-async def _migrate_documents_module():
-    """Seed the Document Automation module and add its scope indexes.
-
-    `create_all` already created the tables (the models are imported above);
-    this pass adds the partial unique indexes that keep template names unique
-    per scope and inserts the document types + the global NOC template.
-    Idempotent: safe to run on every start.
-    """
-    index_statements = (
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_templates_global_name "
-        "ON document_templates (document_type_id, lower(name)) "
-        "WHERE house_id IS NULL AND is_deleted = false",
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_templates_house_name "
-        "ON document_templates (house_id, document_type_id, lower(name)) "
-        "WHERE house_id IS NOT NULL AND is_deleted = false",
-    )
-    for statement in index_statements:
-        try:
-            async with engine.begin() as conn:
-                await conn.execute(text(statement))
-        except Exception as e:
-            message = f"documents scope index migration failed: {e}"
-            STARTUP_FATAL_ERRORS.append(message)
-            logger.critical("FATAL: %s", message, exc_info=True)
-            return
-
-    try:
-        from app.services.document_seed import seed_documents_module
-
-        async with async_session() as session:
-            await seed_documents_module(session)
-    except Exception as e:
-        message = f"documents module seed failed: {e}"
-        STARTUP_FATAL_ERRORS.append(message)
-        logger.critical("FATAL: %s", message, exc_info=True)
-
-
-async def _migrate_resignation_upload_page(session=None):
-    """Publish one new global RESIGNATION version with a user-uploaded first page.
-
-    Existing installs already have a published v1 whose first image is the
-    resignation-letter scan. The Create Document flow now supplies that page at
-    generation time, so a single new version is published. Replaying the
-    migration is a no-op once the latest version has the new source.
-    """
-    from app.models.documents import DocumentTemplate, DocumentTemplateVersion, DocumentType
-    from app.services import document_ast, document_seed
-
-    async def apply(active_session):
-        template = (
-            await active_session.execute(
-                select(DocumentTemplate)
-                .join(DocumentType, DocumentType.id == DocumentTemplate.document_type_id)
-                .where(
-                    DocumentType.code == "RESIGNATION",
-                    DocumentTemplate.house_id.is_(None),
-                    DocumentTemplate.is_deleted.is_(False),
-                )
-            )
-        ).scalar_one_or_none()
-        if template is None:
-            return
-        latest = (
-            await active_session.execute(
-                select(DocumentTemplateVersion)
-                .where(DocumentTemplateVersion.template_id == template.id)
-                .order_by(DocumentTemplateVersion.version_number.desc())
-            )
-        ).scalars().first()
-        if latest is None:
-            return
-        blocks = (latest.content_json or {}).get("blocks") or []
-        first_image = next(
-            (
-                block for block in blocks
-                if isinstance(block, dict) and block.get("type") == "image"
-            ),
-            None,
-        )
-        if first_image is None or first_image.get("source") != "resignation_letter":
-            return
-
-        try:
-            ast, schema = document_seed.resignation_template_payload()
-            document_ast.validate_variables_schema(schema, ast)
-        except Exception as exc:
-            _migration_warning("resignation_upload_page", exc)
-            return
-
-        version = DocumentTemplateVersion(
-            template_id=template.id,
-            version_number=(latest.version_number or 0) + 1,
-            content_json=ast,
-            variables_schema=schema,
-            version_notes="Page 1 is supplied by the user on Create Document",
-            is_published=True,
-            published_at=now_naive(),
-            created_by=latest.created_by,
-        )
-        active_session.add(version)
-        await active_session.flush()
-        logger.info(
-            "Published RESIGNATION upload-page template version %s",
-            version.version_number,
-        )
-
-    if session is not None:
-        await apply(session)
-        return
-    try:
-        async with async_session() as active_session:
-            await apply(active_session)
-            await active_session.commit()
-    except Exception as e:
-        _migration_warning("resignation_upload_page", e)
+        _migration_warning("houses.proprietor_signature_path", e)
 
 
 async def _migrate_house_billing_deactivation():
@@ -3394,6 +2842,24 @@ async def _migrate_qty_only_stock_sales(db_engine=None):
         _startup_fatal("qty-only stock sales migration failed", error)
 
 
+async def _migrate_itopup_daily_cycle(db_engine=None):
+    """Apply the iTopUp daily-cycle revision on boot.
+
+    Alembic is not part of the container boot path, so a database created before
+    this revision keeps the old schema. ``create_all`` adds the new tables but
+    never alters the existing ones, leaving ``stock_documents.itopup_amount``
+    (and the sales/transfer columns) absent — every receipt query then fails
+    with ``UndefinedColumn``.
+    """
+    await _ensure_boot_column(
+        db_engine=db_engine,
+        table="stock_documents",
+        column="itopup_amount",
+        migration_filename="2026_12_08_itopup_daily_cycle.py",
+        module_name="itopup_daily_cycle_migration",
+    )
+
+
 _INVENTORY_COST_TABLES = (
     "product_batches",
     "serial_units",
@@ -3403,26 +2869,44 @@ _INVENTORY_COST_TABLES = (
 _INVENTORY_COST_COLUMNS = ("unit_cost", "face_value")
 
 
-async def _migrate_drop_inventory_cost_columns():
+async def _migrate_drop_inventory_cost_columns(db_engine=None):
     """Drop the unused per-receipt cost columns.
 
     Unit price and MRP are read from the selected product
     (``products.dd_lifting_price`` / ``products.mrp``), so a receiving no longer
-    keeps its own copy. Idempotent: ``DROP COLUMN IF EXISTS`` on every restart.
+    keeps its own copy. Only tables and columns that still exist are altered, so
+    replaying the step on every boot is a no-op.
+
+    Only existing tables are targeted. On PostgreSQL a failing statement aborts
+    the whole transaction, so running ``ALTER TABLE`` against a table the
+    qty-only migration already dropped (``serial_units``) would poison every
+    following statement and silently leave the remaining tables unaltered.
     """
-    statements = tuple(
-        f"ALTER TABLE {table} DROP COLUMN IF EXISTS {column}"
-        for table in _INVENTORY_COST_TABLES
-        for column in _INVENTORY_COST_COLUMNS
-    )
+    target_engine = db_engine or engine
     try:
-        async with engine.begin() as conn:
+        async with target_engine.begin() as conn:
+            def _existing_cost_columns(sync_conn):
+                inspector = inspect(sync_conn)
+                tables = set(inspector.get_table_names())
+                return {
+                    table: {column["name"] for column in inspector.get_columns(table)}
+                    for table in _INVENTORY_COST_TABLES
+                    if table in tables
+                }
+
+            existing_columns = await conn.run_sync(_existing_cost_columns)
+            # Inspect first instead of relying on ``DROP COLUMN IF EXISTS``:
+            # PostgreSQL still raises when the *table* is gone (and aborts the
+            # transaction), while SQLite does not support ``IF EXISTS`` for
+            # DROP COLUMN at all.
+            statements = tuple(
+                f"ALTER TABLE {table} DROP COLUMN {column}"
+                for table, columns in existing_columns.items()
+                for column in _INVENTORY_COST_COLUMNS
+                if column in columns
+            )
             for stmt in statements:
-                try:
-                    await conn.execute(text(stmt))
-                except Exception as exc:
-                    # Missing table (fresh DB) or a non-PostgreSQL test DB.
-                    logger.debug("Skipping (%s): %s", stmt, exc)
+                await conn.execute(text(stmt))
         logger.info("Migration complete: inventory unit_cost/face_value columns removed")
     except Exception as e:
         _migration_warning("drop inventory cost columns", e)
@@ -3855,14 +3339,7 @@ async def init_db():
         await _migrate_retailer_marking_assignment_unique()
         await _migrate_house_live_sync_enabled()
         await _migrate_house_show_pull_button()
-        await _migrate_house_letterhead()
-        await _migrate_document_type_scope()
-        await _migrate_document_fields()
-        await _migrate_template_letterhead_mode()
-        await _migrate_employee_document_generation_inputs()
-        await _migrate_documents_module()
-        await _migrate_resignation_upload_page()
-        await _migrate_document_page_builder()
+        await _migrate_drop_document_automation()
         await _migrate_house_billing_deactivation()
         await _migrate_app_settings_daily_sync()
         await _migrate_app_settings_favicon()
@@ -3903,6 +3380,7 @@ async def init_db():
         await _migrate_drop_inventory_cost_columns()
         await _migrate_inventory_indexes()
         await _migrate_qty_only_stock_sales()
+        await _migrate_itopup_daily_cycle()
         await _migrate_billing_fail_closed()
         await _migrate_subscriptions_off_deleted_plans()
         await _migrate_bts_own_plan_module()

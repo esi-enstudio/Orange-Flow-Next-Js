@@ -29,6 +29,7 @@ from app.schemas.finance import (
     ExpenseReject,
     ReceiptCreate,
     TopupEntryCreate,
+    TopupLiftingCredit,
     TopupSettlementCreate,
     TopupSettlementVoid,
     TopupShortageRecover,
@@ -1152,3 +1153,54 @@ async def verify_topup_entry(
             "discrepancy": float(entry.discrepancy or 0),
         },
     }
+
+
+@router.get("/itopup/lifting")
+async def topup_lifting_records(
+    page: int = Query(1, ge=1),
+    per_page: int = Query(20, ge=1, le=100),
+    house_id: int = Depends(require_house_context),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(TOPUP_VIEW),
+):
+    rows, total = await svc.list_itopup_lifting(
+        db, house_id=house_id, page=page, per_page=per_page
+    )
+    return {
+        "success": True,
+        "data": rows,
+        "pagination": _pagination(page, per_page, total),
+    }
+
+
+@router.post("/itopup/lifting/credit", status_code=status.HTTP_201_CREATED)
+async def credit_topup_from_lifting(
+    payload: TopupLiftingCredit,
+    request: Request,
+    house_id: int = Depends(require_house_context),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(TOPUP_CREATE),
+):
+    result = await svc.credit_itopup_from_lifting(
+        db,
+        house_id=house_id,
+        user_id=current_user.id,
+        lifting_ids=payload.lifting_ids,
+    )
+    await db.commit()
+    await log_activity(
+        db,
+        user_id=current_user.id,
+        user_name=current_user.name,
+        module="finance",
+        action="create",
+        record_id=None,
+        record_identifier="iTopUp lifting credit",
+        new_values={
+            "lifting_ids": payload.lifting_ids,
+            "credited_total": result["credited_total"],
+        },
+        request=request,
+        status_code=201,
+    )
+    return {"success": True, "data": result}

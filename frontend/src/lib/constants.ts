@@ -23,9 +23,6 @@ import {
   Shield,
   ShieldCheck,
   Search,
-  FileText,
-  Building2,
-  PenTool,
   Clock,
   CalendarDays,
   Warehouse,
@@ -163,24 +160,7 @@ export const navItems: NavItem[] = [
     children: [
       { title: "Employee Management", translationKey: "nav.employees", href: "/employees", permission: "employees.view" },
       { title: "Supervisors", translationKey: "nav.supervisors", href: "/employees/supervisors", permission: "employees.view" },
-      { title: "Resignation Documents", translationKey: "nav.resignation_docs", href: "/employees/resignation-documents", permission: "employees.resignation_view" },
     ]
-  },
-  {
-    title: "Documents",
-    translationKey: "nav.documents",
-    moduleKey: "documents",
-    icon: FileText,
-    color: "text-sky-500",
-    children: [
-      { title: "Document History", translationKey: "nav.document_history", href: "/documents", permission: "documents.view" },
-      { title: "Create Document", translationKey: "nav.document_create", href: "/documents/create", permission: "documents.create" },
-      { title: "Multi-page Document", translationKey: "nav.document_generate", href: "/documents/generate", permission: "documents.create" },
-      { title: "Document Templates", translationKey: "nav.document_templates", href: "/documents/templates", permission: "documents.templates.view" },
-      { title: "Document Types", translationKey: "nav.document_types", href: "/documents/types", permission: "documents.types.view" },
-      { title: "Letterheads", translationKey: "nav.document_letterheads", href: "/documents/letterheads", permission: "documents.letterheads.manage", icon: Building2 },
-      { title: "Signatories", translationKey: "nav.document_signatories", href: "/documents/signatories", permission: "documents.signatories.manage", icon: PenTool },
-    ],
   },
   {
     title: "Retailers",

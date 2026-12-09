@@ -130,7 +130,6 @@ These still accept raw ID arrays and/or loop per row; migrate them when touched,
 | Frontend | Backend | Current gap |
 |---|---|---|
 | `frontend/src/app/sim-replacement/page.tsx` | `backend/app/routers/sim_replacement.py` → `POST /sim-replacement/bulk-status` | id array, per-row loop |
-| `frontend/src/app/documents/templates/page.tsx` | `backend/app/routers/documents.py` → `POST /templates/bulk-delete`, `POST /templates/select-all` | id array, per-row loop, select-all returns every id |
 | `frontend/src/app/rule-config/page.tsx` | `backend/app/routers/rule_config.py` → `POST /bulk-delete` | id array, per-row loop |
 
 Also audit any other endpoint that declares `ids: List[int]` / `serial_ids: List[int]` or loops `db.delete()`.

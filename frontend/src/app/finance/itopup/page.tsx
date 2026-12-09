@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   Smartphone,
+  Wallet,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 
@@ -153,6 +154,17 @@ interface ShortagePayload {
   totals: { shortage: number; recovered: number; remaining: number };
 }
 
+interface LiftingRow {
+  id: number;
+  lifting_date: string | null;
+  status: string;
+  total_bank_deposit: number;
+  total_lifting_amount: number;
+  itopup_amount: number;
+  credited_amount: number;
+  pending_amount: number;
+}
+
 const EMPTY_ENTRY = {
   employee_id: "mother",
   business_date: todayISO(),
@@ -171,7 +183,7 @@ const EMPTY_TRANSFER = {
   notes: "",
 };
 
-type Tab = "balances" | "reconciliation" | "cycle" | "transfers";
+type Tab = "balances" | "reconciliation" | "cycle" | "transfers" | "lifting";
 
 export default function ITopUpPage() {
   const { t } = useLanguage();
@@ -200,6 +212,13 @@ export default function ITopUpPage() {
   const [transferPage, setTransferPage] = useState(1);
   const [transferPagination, setTransferPagination] = useState<PaginationMeta | null>(null);
   const [transfersLoading, setTransfersLoading] = useState(false);
+
+  const [lifting, setLifting] = useState<LiftingRow[]>([]);
+  const [liftingPage, setLiftingPage] = useState(1);
+  const [liftingPagination, setLiftingPagination] = useState<PaginationMeta | null>(null);
+  const [liftingLoading, setLiftingLoading] = useState(false);
+  const [selectedLifting, setSelectedLifting] = useState<number[]>([]);
+  const [crediting, setCrediting] = useState(false);
 
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
 
@@ -343,6 +362,25 @@ export default function ITopUpPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [houseId, transferPage, t]);
 
+  const fetchLifting = useCallback(async () => {
+    if (!houseId) return;
+    setLiftingLoading(true);
+    try {
+      const res = await apiClient.get("/v1/finance/itopup/lifting", {
+        params: { page: liftingPage, per_page: 20 },
+        headers,
+      });
+      setLifting(res.data?.data || []);
+      setLiftingPagination(res.data?.pagination || null);
+      setSelectedLifting([]);
+    } catch (err) {
+      toast.error(apiError(err, t("finance.common.error_generic")).message);
+    } finally {
+      setLiftingLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [houseId, liftingPage, t]);
+
   useEffect(() => {
     fetchBalances();
   }, [fetchBalances]);
@@ -379,6 +417,11 @@ export default function ITopUpPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, transferPage, houseId]);
 
+  useEffect(() => {
+    if (tab === "lifting") fetchLifting();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, liftingPage, houseId]);
+
   const refreshAll = async () => {
     await fetchBalances(true);
     if (tab === "reconciliation") await fetchReconciliation();
@@ -387,6 +430,7 @@ export default function ITopUpPage() {
       await fetchShortages();
     }
     if (tab === "transfers") await fetchTransfers();
+    if (tab === "lifting") await fetchLifting();
   };
 
   const openEntry = () => {
@@ -438,14 +482,40 @@ export default function ITopUpPage() {
     }
   };
 
+  const creditLifting = async (ids: number[]) => {
+    if (!ids.length || crediting) return;
+    setCrediting(true);
+    try {
+      const res = await apiClient.post(
+        "/v1/finance/itopup/lifting/credit",
+        { lifting_ids: ids },
+        { headers }
+      );
+      const credited = Number(res.data?.data?.credited_total || 0);
+      toast.success(
+        t("finance.itopup.lifting.credit_success", { amount: money(credited) })
+      );
+      setSelectedLifting([]);
+      await Promise.all([fetchBalances(true), fetchLifting()]);
+    } catch (err) {
+      toast.error(apiError(err, t("finance.common.error_generic")).message);
+    } finally {
+      setCrediting(false);
+    }
+  };
+
+  const toggleLifting = (id: number) => {
+    setSelectedLifting((current) =>
+      current.includes(id) ? current.filter((value) => value !== id) : [...current, id]
+    );
+  };
+
   const openTransfer = () => {
     setTransferForm({ ...EMPTY_TRANSFER });
     setTransferErrors({});
     setTransferError(null);
     setShowTransfer(true);
-  };
-
-  const submitTransfer = async () => {
+  };  const submitTransfer = async () => {
     const errors: Record<string, string> = {};
     if (transferForm.from === "" && transferForm.to === "") {
       errors.to = t("finance.itopup.validation.transfer_party");
@@ -637,6 +707,12 @@ export default function ITopUpPage() {
 
   const motherBalance = balances.find((row) => row.employee_id === null)?.balance ?? 0;
   const holderBalances = balances.filter((row) => row.employee_id !== null);
+  const pendingLiftingIds = lifting
+    .filter((row) => Number(row.pending_amount) > 0)
+    .map((row) => row.id);
+  const allPendingSelected =
+    pendingLiftingIds.length > 0 &&
+    pendingLiftingIds.every((id) => selectedLifting.includes(id));
   const totalHolderBalance = holderBalances.reduce((sum, row) => sum + Number(row.balance || 0), 0);
   const totalUsed = (recon?.holders || []).reduce((sum, row) => sum + Number(row.used || 0), 0);
   const totalReturned = (recon?.holders || []).reduce((sum, row) => sum + Number(row.returned || 0), 0);
@@ -655,6 +731,7 @@ export default function ITopUpPage() {
     { key: "reconciliation", label: t("finance.itopup.tabs.reconciliation") },
     { key: "cycle", label: t("finance.itopup.tabs.cycle") },
     { key: "transfers", label: t("finance.itopup.tabs.transfers") },
+    { key: "lifting", label: t("finance.itopup.tabs.lifting") },
   ];
 
   return (
@@ -1488,6 +1565,222 @@ export default function ITopUpPage() {
               )}
               <div className="px-4 py-3">
                 <Pagination meta={transferPagination} onPage={setTransferPage} />
+              </div>
+            </div>
+          ) : null}
+
+          {tab === "lifting" ? (
+            <div className={cardClass}>
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 px-4 py-3 border-b border-gray-50 dark:border-slate-800">
+                <div>
+                  <p className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                    {t("finance.itopup.lifting.title")}
+                  </p>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                    {t("finance.itopup.lifting.desc")}
+                  </p>
+                </div>
+                {canCreate ? (
+                  <button
+                    type="button"
+                    onClick={() => creditLifting(selectedLifting)}
+                    disabled={!selectedLifting.length || crediting}
+                    className={`${btnPrimary} min-h-11`}
+                  >
+                    {crediting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Wallet className="w-4 h-4" />
+                    )}
+                    {t("finance.itopup.lifting.credit_selected")}
+                    {selectedLifting.length ? ` (${selectedLifting.length})` : ""}
+                  </button>
+                ) : null}
+              </div>
+              {liftingLoading ? (
+                <TableSkeleton rows={5} />
+              ) : lifting.length === 0 ? (
+                <EmptyState
+                  title={t("finance.itopup.lifting.empty")}
+                  description={t("finance.itopup.lifting.empty_desc")}
+                />
+              ) : (
+                <>
+                  <div className="hidden lg:block overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="bg-gray-50 dark:bg-slate-800/50 text-left text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                        <tr>
+                          <th className="px-2 py-2 w-10">
+                            {canCreate ? (
+                              <input
+                                type="checkbox"
+                                className="h-4 w-4 cursor-pointer"
+                                aria-label={t("finance.itopup.lifting.select_all")}
+                                checked={allPendingSelected}
+                                disabled={pendingLiftingIds.length === 0}
+                                onChange={(event) =>
+                                  setSelectedLifting(
+                                    event.target.checked ? pendingLiftingIds : []
+                                  )
+                                }
+                              />
+                            ) : null}
+                          </th>
+                          <th className="px-2 py-2">{t("finance.itopup.lifting.date")}</th>
+                          <th className="px-2 py-2">{t("finance.itopup.lifting.status")}</th>
+                          <th className="px-2 py-2 text-right">
+                            {t("finance.itopup.lifting.deposit")}
+                          </th>
+                          <th className="px-2 py-2 text-right">
+                            {t("finance.itopup.lifting.lifting_amount")}
+                          </th>
+                          <th className="px-2 py-2 text-right">
+                            {t("finance.itopup.lifting.itopup_amount")}
+                          </th>
+                          <th className="px-2 py-2 text-right">
+                            {t("finance.itopup.lifting.credited")}
+                          </th>
+                          <th className="px-2 py-2 text-right">
+                            {t("finance.itopup.lifting.pending")}
+                          </th>
+                          <th className="px-2 py-2" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-50 dark:divide-slate-800">
+                        {lifting.map((row) => {
+                          const pending = Number(row.pending_amount) > 0;
+                          return (
+                            <tr key={row.id}>
+                              <td className="px-2 py-1">
+                                {canCreate ? (
+                                  <input
+                                    type="checkbox"
+                                    className="h-4 w-4 cursor-pointer"
+                                    aria-label={t("finance.itopup.lifting.select_row")}
+                                    checked={selectedLifting.includes(row.id)}
+                                    disabled={!pending}
+                                    onChange={() => toggleLifting(row.id)}
+                                  />
+                                ) : null}
+                              </td>
+                              <td className="px-2 py-1 whitespace-nowrap">
+                                {formatDate(row.lifting_date)}
+                              </td>
+                              <td className="px-2 py-1 text-xs capitalize">
+                                {row.status}
+                              </td>
+                              <td className="px-2 py-1 text-right whitespace-nowrap">
+                                {money(row.total_bank_deposit)}
+                              </td>
+                              <td className="px-2 py-1 text-right whitespace-nowrap">
+                                {money(row.total_lifting_amount)}
+                              </td>
+                              <td className="px-2 py-1 text-right font-semibold whitespace-nowrap">
+                                {money(row.itopup_amount)}
+                              </td>
+                              <td className="px-2 py-1 text-right whitespace-nowrap text-gray-500 dark:text-gray-400">
+                                {money(row.credited_amount)}
+                              </td>
+                              <td className="px-2 py-1 text-right font-semibold whitespace-nowrap">
+                                {money(row.pending_amount)}
+                              </td>
+                              <td className="px-2 py-1 text-right">
+                                {pending ? (
+                                  canCreate ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => creditLifting([row.id])}
+                                      disabled={crediting}
+                                      className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-gray-200 dark:border-slate-700 px-3 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                                    >
+                                      <Wallet className="w-3.5 h-3.5" />
+                                      {t("finance.itopup.lifting.credit")}
+                                    </button>
+                                  ) : (
+                                    <span className="text-xs text-gray-400">
+                                      {t("finance.itopup.lifting.pending")}
+                                    </span>
+                                  )
+                                ) : (
+                                  <span className="text-xs text-emerald-600 dark:text-emerald-400">
+                                    {Number(row.itopup_amount) > 0
+                                      ? t("finance.itopup.lifting.credited_badge")
+                                      : "—"}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="lg:hidden divide-y divide-gray-100 dark:divide-slate-800">
+                    {lifting.map((row) => {
+                      const pending = Number(row.pending_amount) > 0;
+                      return (
+                        <div key={row.id} className="px-4 py-3 space-y-2">
+                          <div className="flex items-start justify-between gap-3">
+                            {canCreate && pending ? (
+                              <input
+                                type="checkbox"
+                                className="mt-1 h-4 w-4 shrink-0 cursor-pointer"
+                                aria-label={t("finance.itopup.lifting.select_row")}
+                                checked={selectedLifting.includes(row.id)}
+                                onChange={() => toggleLifting(row.id)}
+                              />
+                            ) : null}
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                                {formatDate(row.lifting_date)}
+                                <span className="ml-2 text-[11px] font-medium text-gray-500 dark:text-gray-400 capitalize">
+                                  {row.status}
+                                </span>
+                              </p>
+                              <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                                {t("finance.itopup.lifting.itopup_amount")}:{" "}
+                                {money(row.itopup_amount)}
+                              </p>
+                            </div>
+                            {pending ? (
+                              canCreate ? (
+                                <button
+                                  type="button"
+                                  onClick={() => creditLifting([row.id])}
+                                  disabled={crediting}
+                                  className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg border border-gray-200 dark:border-slate-700 px-3 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                                >
+                                  {t("finance.itopup.lifting.credit")}
+                                </button>
+                              ) : null
+                            ) : (
+                              <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                                {Number(row.itopup_amount) > 0
+                                  ? t("finance.itopup.lifting.credited_badge")
+                                  : "—"}
+                              </span>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 gap-1 text-[11px] text-gray-500 dark:text-gray-400">
+                            <span>
+                              {t("finance.itopup.lifting.credited")}:{" "}
+                              {money(row.credited_amount)}
+                            </span>
+                            <span className="text-right">
+                              {t("finance.itopup.lifting.pending")}:{" "}
+                              <span className="font-semibold text-gray-900 dark:text-gray-100">
+                                {money(row.pending_amount)}
+                              </span>
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+              <div className="px-4 py-3">
+                <Pagination meta={liftingPagination} onPage={setLiftingPage} />
               </div>
             </div>
           ) : null}

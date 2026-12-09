@@ -14,7 +14,6 @@ import {
   Key,
   Crown,
   CalendarClock,
-  FileText,
   FolderOpen,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -57,11 +56,9 @@ interface Props {
   onEdit: (house: House) => void;
   onDelete: (id: number) => void;
   onToggleStatus: (house: House) => void;
-  onLetterhead: (house: House) => void;
   onDocuments: (house: House) => void;
   canEdit: boolean;
   canDelete: boolean;
-  canLetterhead: boolean;
   canDocuments: boolean;
 }
 
@@ -70,11 +67,9 @@ export default function HouseCard({
   onEdit,
   onDelete,
   onToggleStatus,
-  onLetterhead,
   onDocuments,
   canEdit,
   canDelete,
-  canLetterhead,
   canDocuments,
 }: Props) {
   const [expanded, setExpanded] = useState(false);
@@ -363,17 +358,8 @@ export default function HouseCard({
           </div>
 
           {/* Actions */}
-          {(canEdit || canLetterhead || canDocuments) && (
+          {(canEdit || canDocuments) && (
             <div className="mt-4 pt-4 border-t border-gray-200 dark:border-slate-700 flex flex-wrap justify-end gap-2">
-              {canLetterhead && (
-                <button
-                  onClick={() => onLetterhead(house)}
-                  className="px-4 py-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer bg-primary-500 text-white hover:bg-primary-600 flex items-center gap-2"
-                >
-                  <FileText className="w-4 h-4" />
-                  {t("houses.letterhead.open")}
-                </button>
-              )}
               {canDocuments && (
                 <button
                   onClick={() => onDocuments(house)}

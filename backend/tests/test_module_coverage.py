@@ -121,5 +121,5 @@ def test_exempt_boundary(path, method, should_be_exempt):
     assert _is_exempt(_FakeRequest(path, method)) is should_be_exempt
 
 
-def test_document_types_leaf_maps_to_type_api():
-    assert "/api/v1/documents/types" in LEAF_TO_API_PREFIXES["/documents/types"]
+def test_document_module_api_is_not_registered():
+    assert "/documents" not in LEAF_TO_API_PREFIXES

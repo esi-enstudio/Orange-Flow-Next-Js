@@ -22,9 +22,8 @@ HOUSE_DOCUMENT_TYPES = (
 class HouseDocument(Base):
     """A scanned document (trade licence, NID, bank paper, ...) of a house.
 
-    The letterhead page image and the proprietor signature live on their own
-    `houses` columns because the letterhead renderer needs them synchronously
-    (see `app/services/house_letterhead.py` and `app/services/house_documents.py`).
+    The proprietor signature and scanned papers are kept as separate house
+    document types under `house_documents` and `app/services/house_documents.py`.
 
     Files are stored inside a private directory and are only reachable through
     the permission-guarded download endpoint - never through the public

@@ -1,6 +1,6 @@
 from datetime import date
 from decimal import Decimal
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -77,6 +77,12 @@ class TopupEntryCreate(BaseModel):
 class TopupVerify(BaseModel):
     verified_amount: Decimal = Field(..., ge=0)
     notes: Optional[str] = Field(None, max_length=2000)
+
+
+class TopupLiftingCredit(BaseModel):
+    """Capped selection of lifting records whose iTopUp amount should be credited."""
+
+    lifting_ids: List[int] = Field(..., min_length=1, max_length=100)
 
 
 class TopupTransferCreate(BaseModel):

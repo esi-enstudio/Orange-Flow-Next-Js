@@ -189,5 +189,5 @@ def test_every_catalog_leaf_exists_in_nav():
         assert route in hrefs, f"leaf route {route!r} missing from frontend navItems"
 
 
-def test_document_types_leaf_is_registered():
-    assert "/documents/types" in MODULE_LEAF_ROUTES["documents"]
+def test_document_module_is_not_registered():
+    assert "documents" not in MODULE_LEAF_ROUTES

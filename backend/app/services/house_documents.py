@@ -6,8 +6,7 @@ permission-guarded endpoints in `app/routers/houses.py`):::
     private_uploads/house_documents/{house_id}/signature-{uuid}.png
     private_uploads/house_documents/{house_id}/{uuid}{ext}
 
-The letterhead page image has its own storage (`house_letterhead.py`); this
-module only owns the signature and the "other documents" list.
+This module owns the proprietor signature and the "other documents" list.
 """
 
 import io

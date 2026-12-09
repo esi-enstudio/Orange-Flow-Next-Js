@@ -178,8 +178,8 @@ async def test_signature_upload_stream_and_delete(api, db):
     assert image.status_code == 200
     assert image.headers["content-type"] == "image/png"
 
-    letterhead = await client.get(f"/api/houses/{house.id}/letterhead")
-    assert letterhead.json()["has_signature"] is True
+    listing = await client.get(f"/api/houses/{house.id}/documents")
+    assert listing.json()["signature"]["has_signature"] is True
 
     removed = await client.delete(f"/api/houses/{house.id}/signature")
     assert removed.status_code == 200

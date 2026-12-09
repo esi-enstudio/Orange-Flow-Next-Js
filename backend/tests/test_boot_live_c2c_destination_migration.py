@@ -351,4 +351,6 @@ async def test_init_db_registers_all_boot_column_steps(monkeypatch):
     assert "_migrate_live_c2c_inbound_files_destination" in calls
     assert "_migrate_live_c2c_oauth_return_path" in calls
     assert "_migrate_users_selected_house_id" in calls
+    assert "_migrate_itopup_daily_cycle" in calls
+    assert "_migrate_drop_inventory_cost_columns" in calls
     assert db_service.STARTUP_FATAL_ERRORS == []
