@@ -59,14 +59,28 @@ const EXTENSION_CLEANUP_SCRIPT = `
 })();
 `;
 
+const siteName = "OrangeFlow";
+const siteTitle = "OrangeFlow Management System";
+const siteDescription = "Professional management dashboard for distribution";
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+const previewImage = "/icons/icon-512.png";
+
 export const metadata: Metadata = {
-  title: "OrangeFlow Management System",
-  description: "Professional management dashboard for distribution",
-  applicationName: "OrangeFlow",
+  metadataBase: new URL(siteUrl),
+  title: {
+    default: siteTitle,
+    template: `%s | ${siteName}`,
+  },
+  description: siteDescription,
+  applicationName: siteName,
+  manifest: "/manifest.webmanifest",
+  alternates: {
+    canonical: "/",
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "OrangeFlow",
+    title: siteName,
   },
   icons: {
     icon: [
@@ -75,6 +89,32 @@ export const metadata: Metadata = {
       { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
     ],
     apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
+  openGraph: {
+    type: "website",
+    locale: "en_US",
+    alternateLocale: ["bn_BD"],
+    url: "/",
+    siteName,
+    title: siteTitle,
+    description: siteDescription,
+    images: [
+      {
+        url: previewImage,
+        width: 512,
+        height: 512,
+        alt: `${siteName} logo`,
+      },
+    ],
+  },
+  twitter: {
+    card: "summary",
+    title: siteTitle,
+    description: siteDescription,
+    images: [previewImage],
+  },
+  other: {
+    "og:logo": `${siteUrl.replace(/\/$/, "")}${previewImage}`,
   },
 };
 
