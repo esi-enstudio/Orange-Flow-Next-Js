@@ -8,8 +8,10 @@ import {
   RotateCcw, ChevronDown, ChevronLeft, ChevronRight,
   Inbox, TrendingUp, BarChart3, CalendarDays, Hash,
   ArrowUp, ArrowDown, ChevronsUpDown, X, SlidersHorizontal,
+  Home,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import Link from "next/link";
 import { cn } from "@/lib/utils";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 import { DateRangePicker } from "@/components/date-picker";
@@ -494,14 +496,12 @@ export default function GAQueryPage() {
   // ── Render ──
   if (authLoading) {
     return (
-      <div className="-m-4 p-2 sm:m-0 sm:p-6">
-        <div className="max-w-[1400px] mx-auto space-y-3 sm:space-y-6">
-          <div className="animate-pulse h-8 w-48 bg-gray-200 dark:bg-slate-700 rounded-md" />
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)}
-          </div>
-          <div className="animate-pulse h-48 bg-gray-200 dark:bg-slate-700 rounded-xl" />
+      <div className="w-full min-w-0 space-y-3 sm:space-y-6 pb-12">
+        <div className="animate-pulse h-8 w-48 bg-gray-200 dark:bg-slate-700 rounded-md" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)}
         </div>
+        <div className="animate-pulse h-48 bg-gray-200 dark:bg-slate-700 rounded-xl" />
       </div>
     );
   }
@@ -511,11 +511,37 @@ export default function GAQueryPage() {
   }
 
   return (
-    <div className="-m-4 p-2 sm:m-0 sm:p-6">
-      <div className="max-w-[1400px] mx-auto space-y-3 sm:space-y-6">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
+    <div className="w-full min-w-0 space-y-3 sm:space-y-6 pb-12">
+      {/* Header */}
+      <header className="border-b border-gray-200 pb-4 dark:border-slate-800">
+        <nav aria-label={t("ga_query.breadcrumb_label")} className="-mt-2 mb-4 text-[13px]">
+          <ol className="flex flex-wrap items-center gap-1.5 text-gray-500 dark:text-gray-400">
+            <li>
+              <Link
+                href="/"
+                className="inline-flex items-center gap-1.5 transition-colors hover:text-gray-700 dark:hover:text-gray-200"
+              >
+                <Home aria-hidden="true" className="size-4" />
+                {t("ga_query.breadcrumb_home")}
+              </Link>
+            </li>
+            <li aria-hidden="true">
+              <ChevronRight className="size-3.5" />
+            </li>
+            <li>{t("ga_query.breadcrumb_reports")}</li>
+            <li aria-hidden="true">
+              <ChevronRight className="size-3.5" />
+            </li>
+            <li aria-current="page" className="font-medium text-gray-700 dark:text-gray-300">
+              {t("ga_query.title")}
+            </li>
+          </ol>
+        </nav>
+        <div className="flex items-start gap-3">
+          <div className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
+            <BarChart3 aria-hidden="true" className="size-5" />
+          </div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2.5">
               <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-gray-100">
                 {t("ga_query.title")}
@@ -527,6 +553,7 @@ export default function GAQueryPage() {
             </p>
           </div>
         </div>
+      </header>
 
         {/* Summary Cards */}
         {summary && (
@@ -577,24 +604,14 @@ export default function GAQueryPage() {
         {/* Results */}
         <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm overflow-hidden">
           {/* Toolbar */}
-          <div className="px-4 sm:px-6 py-3 border-b border-gray-100 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-              <div className="flex items-center flex-wrap gap-2">
-                <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                  {t("ga_query.filter.title")}
-                </h2>
-                {pagination && (
-                  <span className="text-xs text-gray-500 dark:text-gray-400">
-                    {t("ga_query.total_label", { count: formatNumber(pagination.total) })}
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
+          <div className="px-4 sm:px-6 py-3 border-b border-gray-100 dark:border-slate-800 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-end">
+              <div className="flex w-full min-w-0 items-center gap-2 lg:w-auto">
                 {/* Export */}
                 {canExport && activations.length > 0 && (
                   <button
                     onClick={handleExport}
                     title={t("ga_query.download_excel")}
-                    className="group inline-flex items-center gap-1.5 p-2.5 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-600 dark:text-gray-300 hover:border-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 transition-colors duration-200 cursor-pointer"
+                    className="group inline-flex shrink-0 items-center gap-1.5 p-2.5 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-600 dark:text-gray-300 hover:border-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 transition-colors duration-200 cursor-pointer"
                   >
                     <Download className="w-4 h-4 shrink-0" />
                     <span className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-all duration-300 ease-out text-xs font-medium group-hover:max-w-[280px] group-hover:opacity-100">
@@ -603,7 +620,7 @@ export default function GAQueryPage() {
                   </button>
                 )}
 
-                <div className="relative">
+                <div className="relative min-w-0 flex-1 lg:flex-none">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
                   <input
                     type="text"
@@ -615,7 +632,7 @@ export default function GAQueryPage() {
                       }
                     }}
                     placeholder={t("ga_query.filter.search_placeholder")}
-                    className="w-40 sm:w-56 pl-9 pr-3 py-2 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500/40 transition-colors"
+                    className="w-full lg:w-56 pl-9 pr-3 py-2 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500/40 transition-colors"
                   />
                 </div>
 
@@ -627,7 +644,7 @@ export default function GAQueryPage() {
                   }}
                   title={t("ga_query.filter.open")}
                   aria-label={t("ga_query.filter.open")}
-                  className="relative p-2.5 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-600 dark:text-gray-300 hover:border-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 transition-colors duration-200 cursor-pointer"
+                  className="relative shrink-0 p-2.5 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-600 dark:text-gray-300 hover:border-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 transition-colors duration-200 cursor-pointer"
                 >
                   <SlidersHorizontal className="w-4 h-4" />
                   {Object.values(columnFilters).filter(Boolean).length > 0 && (
@@ -869,7 +886,6 @@ export default function GAQueryPage() {
             </div>
           )}
         </div>
-      </div>
 
       {/* Filter Drawer */}
       <AnimatePresence>

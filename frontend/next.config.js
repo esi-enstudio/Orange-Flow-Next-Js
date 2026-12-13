@@ -22,7 +22,10 @@ const nextConfig = {
     turbopackFileSystemCacheForDev: false,
   },
   allowedDevOrigins: ["165.99.219.177"],
-  devIndicators: { position: "bottom-right" },
+  // The dev route badge overlays the app UI with the current route path
+  // (e.g. "/reports/ga-query"). Hide it so development matches production;
+  // compile and runtime errors are still surfaced by Next.js.
+  devIndicators: false,
   // Commission was promoted from a `commercial/commission` sub-page to its own
   // top-level module at `/commission`. Keep old links and bookmarks working.
   async redirects() {
