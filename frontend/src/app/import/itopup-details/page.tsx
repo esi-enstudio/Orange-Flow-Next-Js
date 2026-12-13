@@ -4,7 +4,7 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { useAuth } from "@/context/AuthContext";
 import {
   Search, Upload, Download, ChevronLeft, ChevronRight, ChevronDown,
-  Loader2, Database, X, CheckCircle2, RotateCcw,
+  Loader2, Database, X, CheckCircle2,
   SlidersHorizontal, Store, Building2, Trash2,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
@@ -14,6 +14,10 @@ import { AccessDenied } from "@/components/ui/AccessDenied";
 import { DateRangePicker } from "@/components/date-picker";
 import EntitySelector, { type SelectorItem } from "@/app/zoom-in/_components/EntitySelector";
 import { cn } from "@/lib/utils";
+import { AnimatePresence, motion } from "framer-motion";
+import Link from "next/link";
+import { Home } from "lucide-react";
+import PageGuideModal from "@/components/PageGuideModal";
 
 interface ItopUpRecord {
   id: number; report_type: string; report_date: string; daily_value: number;
@@ -97,6 +101,7 @@ export default function ImportItopUpPage() {
   const [retailerSearch, setRetailerSearch] = useState("");
   const [selectedRetailer, setSelectedRetailer] = useState<RetailerOption | null>(null);
   const [rsoSearch, setRsoSearch] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const perPage = 10;
 
@@ -192,6 +197,7 @@ export default function ImportItopUpPage() {
     });
     setPage(1);
     setExpandedId(null);
+    setFiltersOpen(false);
   };
 
   const handleClearFilters = () => {
@@ -205,6 +211,22 @@ export default function ImportItopUpPage() {
     setPagination(null);
     setPage(1);
     setExpandedId(null);
+    setFiltersOpen(false);
+  };
+
+  const openFilters = () => {
+    setFilters({
+      ...defaultFilters,
+      search: appliedFilters?.search || "",
+      report_type: appliedFilters?.report_type || "",
+      start_date: appliedFilters?.start_date || "",
+      end_date: appliedFilters?.end_date || "",
+      retailer_search: appliedFilters?.retailer_search || "",
+      house_id: appliedFilters?.house_id || "",
+      rso_id: appliedFilters?.rso_id || "",
+    });
+    setSearchInput(appliedFilters?.search || "");
+    setFiltersOpen(true);
   };
 
   const updateFilter = (key: keyof Filters, value: string) => {
@@ -364,9 +386,13 @@ export default function ImportItopUpPage() {
       const params: Record<string, string> = {};
       const headers: Record<string, string> = {};
       if (selectedHouse?.id) headers["X-House-ID"] = String(selectedHouse.id);
-      if (filters.report_type) params.report_type = filters.report_type;
-      if (filters.start_date) params.start_date = filters.start_date;
-      if (filters.end_date) params.end_date = filters.end_date;
+      if (appliedFilters?.search) params.search = appliedFilters.search;
+      if (appliedFilters?.report_type) params.report_type = appliedFilters.report_type;
+      if (appliedFilters?.start_date) params.start_date = appliedFilters.start_date;
+      if (appliedFilters?.end_date) params.end_date = appliedFilters.end_date;
+      if (appliedFilters?.retailer_search) params.retailer_search = appliedFilters.retailer_search;
+      if (appliedFilters?.house_id) params.house_id = appliedFilters.house_id;
+      if (appliedFilters?.rso_id) params.rso_id = appliedFilters.rso_id;
       const res = await axios.get("/itopup-details/export", { params, headers, responseType: "blob" });
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const a = document.createElement("a"); a.href = url; a.download = "itopup_details.xlsx"; a.click();
@@ -376,26 +402,24 @@ export default function ImportItopUpPage() {
   };
 
   const activeChipList: { label: string; onRemove: () => void }[] = [];
-  if (appliedFilters?.search) activeChipList.push({ label: `Search: ${appliedFilters.search}`, onRemove: () => { setSearchInput(""); setAppliedFilters(a => a ? { ...a, search: "" } : a); } });
-  if (appliedFilters?.report_type) activeChipList.push({ label: `Type: ${appliedFilters.report_type}`, onRemove: () => setAppliedFilters(a => a ? { ...a, report_type: "" } : a) });
-  if (appliedFilters?.start_date) activeChipList.push({ label: `From: ${appliedFilters.start_date}`, onRemove: () => setAppliedFilters(a => a ? { ...a, start_date: "" } : a) });
-  if (appliedFilters?.end_date) activeChipList.push({ label: `To: ${appliedFilters.end_date}`, onRemove: () => setAppliedFilters(a => a ? { ...a, end_date: "" } : a) });
-  if (appliedFilters?.retailer_search) activeChipList.push({ label: `Retailer: ${selectedRetailer?.name || appliedFilters.retailer_search}`, onRemove: () => { setSelectedRetailer(null); setRetailerSearch(""); setAppliedFilters(a => a ? { ...a, retailer_search: "" } : a); } });
+  if (appliedFilters?.search) activeChipList.push({ label: `${t("itopup_details.chip_search")}: ${appliedFilters.search}`, onRemove: () => { setSearchInput(""); setAppliedFilters(a => a ? { ...a, search: "" } : a); } });
+  if (appliedFilters?.report_type) activeChipList.push({ label: `${t("itopup_details.chip_type")}: ${appliedFilters.report_type}`, onRemove: () => setAppliedFilters(a => a ? { ...a, report_type: "" } : a) });
+  if (appliedFilters?.start_date) activeChipList.push({ label: `${t("itopup_details.chip_from")}: ${formatDate(appliedFilters.start_date)}`, onRemove: () => setAppliedFilters(a => a ? { ...a, start_date: "" } : a) });
+  if (appliedFilters?.end_date) activeChipList.push({ label: `${t("itopup_details.chip_to")}: ${formatDate(appliedFilters.end_date)}`, onRemove: () => setAppliedFilters(a => a ? { ...a, end_date: "" } : a) });
+  if (appliedFilters?.retailer_search) activeChipList.push({ label: `${t("itopup_details.chip_retailer")}: ${selectedRetailer?.name || appliedFilters.retailer_search}`, onRemove: () => { setSelectedRetailer(null); setRetailerSearch(""); setAppliedFilters(a => a ? { ...a, retailer_search: "" } : a); } });
   if (appliedFilters?.house_id) {
     const h = houses.find(hh => String(hh.id) === appliedFilters?.house_id);
-    if (h) activeChipList.push({ label: `House: ${h.name}`, onRemove: () => setAppliedFilters(a => a ? { ...a, house_id: "" } : a) });
+    if (h) activeChipList.push({ label: `${t("itopup_details.chip_house")}: ${h.name}`, onRemove: () => setAppliedFilters(a => a ? { ...a, house_id: "" } : a) });
   }
   if (appliedFilters?.rso_id) {
     const r = rsos.find(rr => String(rr.id) === appliedFilters?.rso_id);
-    if (r) activeChipList.push({ label: `RSO: ${r.name}`, onRemove: () => setAppliedFilters(a => a ? { ...a, rso_id: "" } : a) });
+    if (r) activeChipList.push({ label: `${t("itopup_details.chip_rso")}: ${r.name}`, onRemove: () => setAppliedFilters(a => a ? { ...a, rso_id: "" } : a) });
   }
-
-  const totalPages = pagination?.total_pages || 1;
 
   if (!authLoading && !hasPermission("itopup.import")) { return <AccessDenied />; }
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="w-full min-w-0 space-y-6 pb-12">
       <style>{`
         @keyframes slideDown { from { transform: translateY(-100%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
         @keyframes slideUp { from { transform: translateY(0); opacity: 1; } to { transform: translateY(-100%); opacity: 0; } }
@@ -424,11 +448,11 @@ export default function ImportItopUpPage() {
             <div className="flex items-center gap-3">
               <button onClick={() => setShowImportModal(false)}
                 className="flex-1 px-4 py-2.5 border border-gray-200 dark:border-slate-700 rounded-xl text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors">
-                Cancel
+                {t("common.cancel")}
               </button>
               <button onClick={handleModalUpload}
                 className="flex-1 px-4 py-2.5 bg-primary-600 text-white rounded-xl text-sm font-medium hover:bg-primary-700 transition-colors">
-                Upload File
+                {t("itopup_details.import_excel")}
               </button>
             </div>
           </div>
@@ -475,35 +499,54 @@ export default function ImportItopUpPage() {
         </div>
       )}
 
-      <div className="flex items-center justify-between flex-wrap gap-4">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 bg-primary-100 dark:bg-primary-500/20 rounded-xl">
-            <Database className="w-5 h-5 text-primary-600" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold text-gray-900 dark:text-gray-100">{t('nav.import_itopup')}</h1>
-            <p className="text-sm text-gray-500 dark:text-gray-400">{t('import.itopup_desc')}</p>
+      <header className="border-b border-gray-200 pb-4 dark:border-slate-800">
+        <nav aria-label={t("itopup_details.breadcrumb_label")} className="-mt-2 mb-4 text-[13px]">
+          <ol className="flex flex-wrap items-center gap-1.5 text-gray-500 dark:text-gray-400">
+            <li>
+              <Link href="/" className="inline-flex items-center gap-1.5 transition-colors hover:text-gray-700 dark:hover:text-gray-200">
+                <Home aria-hidden="true" className="size-4" />
+                {t("itopup_details.breadcrumb_home")}
+              </Link>
+            </li>
+            <li aria-hidden="true"><ChevronRight className="size-3.5" /></li>
+            <li>{t("itopup_details.breadcrumb_import")}</li>
+            <li aria-hidden="true"><ChevronRight className="size-3.5" /></li>
+            <li aria-current="page" className="font-medium text-gray-700 dark:text-gray-300">{t("nav.import_itopup")}</li>
+          </ol>
+        </nav>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
+              <Database aria-hidden="true" className="size-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2.5">
+                <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-gray-100">{t('nav.import_itopup')}</h1>
+                <PageGuideModal pageKey="itopup_details" />
+              </div>
+              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('import.itopup_desc')}</p>
+            </div>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="mt-4 flex flex-wrap items-center gap-2 sm:justify-end">
           <input type="file" ref={fileInputRef} onChange={handleFileChange} className="hidden" accept=".xlsx,.xls" />
           <button onClick={() => setShowImportModal(true)} disabled={importing}
             className="group flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-xl text-sm font-medium hover:bg-primary-700 disabled:opacity-50 transition-colors shadow-lg shadow-primary-200 dark:shadow-primary-900/30">
             {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4 group-hover:scale-110 transition-transform" />}
-            {importing ? `${t('common.processing')}...` : "Import Excel"}
+            {importing ? `${t('common.processing')}...` : t("itopup_details.import_excel")}
           </button>
           <button onClick={handleExport}
             className="group flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors">
-            <Download className="w-4 h-4 group-hover:text-primary-600 transition-colors" /> Export
+            <Download className="w-4 h-4 group-hover:text-primary-600 transition-colors" /> {t("common.export")}
           </button>
           {pagination && pagination.total > 0 && (
             <button onClick={() => setShowTruncateConfirm(true)}
               className="group flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-800/50 rounded-xl text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors">
-              <Trash2 className="w-4 h-4" /> Clear All
+              <Trash2 className="w-4 h-4" /> {t("itopup_details.clear_all")}
             </button>
           )}
         </div>
-      </div>
+      </header>
 
       {importProgress && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm p-5">
@@ -521,165 +564,196 @@ export default function ImportItopUpPage() {
         </div>
       )}
 
-      {/* Robust Filter Section */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm overflow-hidden">
-        <div className="px-4 py-3 border-b dark:border-slate-800 flex items-center justify-between bg-gray-50/50 dark:bg-slate-900/50">
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="w-4 h-4 text-primary-500" />
-            <span className="text-sm font-bold dark:text-gray-100">Filters</span>
-            {appliedFilters && (
-              <span className="text-[10px] font-bold bg-primary-100 dark:bg-primary-500/20 text-primary-700 dark:text-primary-300 px-2 py-0.5 rounded-full">
-                Applied
+      <AnimatePresence>
+        {filtersOpen && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setFiltersOpen(false)}
+              className="fixed inset-0 z-[100] bg-black/30 backdrop-blur-sm"
+            />
+            <motion.aside
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={{ type: "spring", damping: 25, stiffness: 200 }}
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("itopup_details.filter_title")}
+              className="fixed inset-y-0 right-0 z-[101] flex w-full flex-col bg-white shadow-2xl dark:bg-slate-900 sm:max-w-md"
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-5 py-4 dark:border-slate-800">
+                <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                  {t("itopup_details.filter_title")}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen(false)}
+                  title={t("common.close")}
+                  aria-label={t("common.close")}
+                  className="flex size-11 cursor-pointer items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-slate-800 dark:hover:text-gray-300"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="itopup-house" className="flex items-center gap-1.5 text-sm font-bold text-gray-700 dark:text-gray-300">
+                    <Building2 className="size-4 text-primary-500" />
+                    {t("itopup_details.house")}
+                  </label>
+                  <select
+                    id="itopup-house"
+                    value={filters.house_id}
+                    onChange={(e) => handleHouseChange(e.target.value)}
+                    className="min-h-[44px] w-full cursor-pointer rounded-xl border border-gray-200 bg-white px-3 text-sm text-gray-900 outline-none focus:ring-2 focus:ring-primary-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-gray-100"
+                  >
+                    <option value="">{t("itopup_details.all_houses")}</option>
+                    {houses.map((h) => (
+                      <option key={h.id} value={h.id}>{h.display_name || h.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <EntitySelector
+                  label={t("itopup_details.rso")}
+                  items={rsoItems}
+                  selectedIds={filters.rso_id ? [filters.rso_id] : []}
+                  onChange={(ids) => updateFilter("rso_id", ids[0] != null ? String(ids[0]) : "")}
+                  single
+                  portal
+                  placeholder={t("itopup_details.rso_placeholder")}
+                  searchPlaceholder={t("itopup_details.rso_search")}
+                  emptyMessage={t("itopup_details.no_rso")}
+                  noResultsMessage={t("itopup_details.no_rso")}
+                  onSearchChange={(q) => setRsoSearch(q)}
+                  selectAllLabel={t("common.select_all")}
+                  clearLabel={t("common.clear")}
+                  selectedLabel={t("common.selected")}
+                />
+
+                <div className="space-y-1.5">
+                  <label htmlFor="itopup-report-type" className="block text-sm font-bold text-gray-700 dark:text-gray-300">
+                    {t("itopup_details.report_type")}
+                  </label>
+                  <select
+                    id="itopup-report-type"
+                    value={filters.report_type}
+                    onChange={(e) => updateFilter("report_type", e.target.value)}
+                    className="min-h-[44px] w-full cursor-pointer rounded-xl border border-gray-200 bg-white px-3 text-sm text-gray-900 outline-none focus:ring-2 focus:ring-primary-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-gray-100"
+                  >
+                    <option value="">{t("itopup_details.all_types")}</option>
+                    {REPORT_TYPES.map((rt) => <option key={rt} value={rt}>{rt}</option>)}
+                  </select>
+                </div>
+
+                <DateRangePicker
+                  id="itopup-date-range"
+                  label={t("common.date_range.label")}
+                  value={{ from: filters.start_date || null, to: filters.end_date || null }}
+                  onChange={(range) => setFilters((prev) => ({
+                    ...prev,
+                    start_date: range.from ?? "",
+                    end_date: range.to ?? "",
+                  }))}
+                />
+
+                <EntitySelector
+                  label={t("itopup_details.retailer")}
+                  items={retailerItems}
+                  selectedIds={filters.retailer_search ? [filters.retailer_search] : []}
+                  onChange={(ids) => {
+                    const code = ids[0] != null ? String(ids[0]) : "";
+                    setSelectedRetailer(code ? retailers.find((r) => r.retailer_code === code) ?? null : null);
+                    updateFilter("retailer_search", code);
+                  }}
+                  single
+                  portal
+                  disabled={!filters.house_id}
+                  placeholder={filters.house_id ? t("itopup_details.retailer_placeholder") : t("itopup_details.select_house_first")}
+                  searchPlaceholder={t("itopup_details.retailer_search")}
+                  emptyMessage={t("itopup_details.no_retailers")}
+                  noResultsMessage={t("itopup_details.no_retailers")}
+                  onSearchChange={(q) => setRetailerSearch(q)}
+                  selectAllLabel={t("common.select_all")}
+                  clearLabel={t("common.clear")}
+                  selectedLabel={t("common.selected")}
+                />
+              </div>
+
+              <div className="flex gap-2 border-t border-gray-100 px-5 py-4 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  className="min-h-[44px] flex-1 cursor-pointer rounded-xl border border-gray-200 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-50 dark:border-slate-700 dark:text-gray-300 dark:hover:bg-slate-800"
+                >
+                  {t("common.clear")}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApplyFilters}
+                  className="min-h-[44px] flex-[2] cursor-pointer rounded-xl bg-primary-600 px-4 text-sm font-medium text-white transition-colors hover:bg-primary-700"
+                >
+                  {t("itopup_details.apply_filters")}
+                </button>
+              </div>
+            </motion.aside>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* Table Section */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm">
+        {/* Toolbar */}
+        <div className="flex flex-wrap items-center gap-2 p-4 border-b border-gray-100 dark:border-slate-800">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-gray-400 pointer-events-none" />
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleApplyFilters();
+                }
+              }}
+              placeholder={t("itopup_details.search_placeholder")}
+              aria-label={t("itopup_details.search_placeholder")}
+              className="min-h-[44px] w-full cursor-text rounded-xl border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20 dark:border-slate-800 dark:bg-slate-900 dark:text-gray-100"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={openFilters}
+            title={t("itopup_details.filter_open")}
+            aria-label={t("itopup_details.filter_open")}
+            className="relative flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-600 transition-colors hover:bg-gray-50 dark:border-slate-800 dark:bg-slate-900 dark:text-gray-300 dark:hover:bg-slate-800"
+          >
+            <SlidersHorizontal aria-hidden="true" className="size-4" />
+            {activeChipList.length > 0 && (
+              <span className="absolute -right-1 -top-1 flex min-w-[18px] items-center justify-center rounded-full bg-primary-600 px-1 text-[10px] font-bold text-white">
+                {activeChipList.length}
               </span>
             )}
-          </div>
-          <button type="button" onClick={handleClearFilters} title="Reset filters"
-            className="flex items-center gap-1 text-[11px] font-bold text-red-500 hover:text-red-600 transition-colors">
-            <RotateCcw className="w-3 h-3" /> Reset
           </button>
         </div>
 
-        <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-          {/* Search */}
-          <div>
-            <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">Search</label>
-            <div className="relative group">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 group-focus-within:text-primary-500 transition-colors pointer-events-none" />
-              <input type="text" value={searchInput} onChange={e => { setSearchInput(e.target.value); setPage(1); }}
-                placeholder="Type, date..."
-                className="w-full h-11 lg:h-9 pl-9 pr-3 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 outline-none focus:ring-2 focus:ring-primary-500 hover:border-gray-300 dark:hover:border-slate-700 transition-colors" />
-            </div>
-          </div>
-
-          {/* House */}
-          <div>
-            <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">House</label>
-            <div className="relative">
-              <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
-              <select value={filters.house_id} onChange={e => handleHouseChange(e.target.value)}
-                className="w-full h-11 lg:h-9 pl-9 pr-9 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl text-sm text-gray-900 dark:text-gray-100 outline-none focus:ring-2 focus:ring-primary-500 hover:border-gray-300 dark:hover:border-slate-700 transition-colors appearance-none cursor-pointer">
-                <option value="">All houses</option>
-                {houses.map(h => <option key={h.id} value={h.id}>{h.display_name || h.name}</option>)}
-              </select>
-              <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
-            </div>
-          </div>
-
-          {/* RSO */}
-          <EntitySelector
-            label="RSO"
-            items={rsoItems}
-            selectedIds={filters.rso_id ? [filters.rso_id] : []}
-            onChange={(ids) => { updateFilter("rso_id", ids[0] != null ? String(ids[0]) : ""); setPage(1); }}
-            single
-            portal
-            placeholder="Search RSO..."
-            searchPlaceholder="Search RSO..."
-            emptyMessage="No RSOs found"
-            noResultsMessage="No RSOs found"
-            onSearchChange={(q) => setRsoSearch(q)}
-            selectAllLabel={t("common.select_all")}
-            clearLabel={t("common.clear")}
-          />
-
-          {/* Report Type */}
-          <div>
-            <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">Report Type</label>
-            <div className="relative">
-              <Database className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
-              <select value={filters.report_type} onChange={e => { updateFilter("report_type", e.target.value); setPage(1); }}
-                className="w-full h-11 lg:h-9 pl-9 pr-9 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl text-sm text-gray-900 dark:text-gray-100 outline-none focus:ring-2 focus:ring-primary-500 hover:border-gray-300 dark:hover:border-slate-700 transition-colors appearance-none cursor-pointer">
-                <option value="">All types</option>
-                {REPORT_TYPES.map(rt => <option key={rt} value={rt}>{rt}</option>)}
-              </select>
-              <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
-            </div>
-          </div>
-
-          {/* Date Range */}
-          <div>
-            <DateRangePicker
-              id="itopup-date-range"
-              label={t("common.date_range.label")}
-              value={{ from: filters.start_date || null, to: filters.end_date || null }}
-              onChange={(range) => {
-                setFilters(prev => ({ ...prev, start_date: range.from ?? "", end_date: range.to ?? "" }));
-                setPage(1);
-              }}
-            />
-          </div>
-
-          {/* Retailer */}
-          <EntitySelector
-            label="Retailer"
-            items={retailerItems}
-            selectedIds={filters.retailer_search ? [filters.retailer_search] : []}
-            onChange={(ids) => {
-              const code = ids[0] != null ? String(ids[0]) : "";
-              setSelectedRetailer(code ? retailers.find(r => r.retailer_code === code) ?? null : null);
-              updateFilter("retailer_search", code);
-              setPage(1);
-            }}
-            single
-            portal
-            disabled={!filters.house_id}
-            placeholder={filters.house_id ? "Select retailer" : "Select a house first"}
-            searchPlaceholder="Code or name..."
-            emptyMessage="No retailers found"
-            noResultsMessage="No retailers found"
-            onSearchChange={(q) => setRetailerSearch(q)}
-            selectAllLabel={t("common.select_all")}
-            clearLabel={t("common.clear")}
-          />
-        </div>
-
         {activeChipList.length > 0 && (
-          <div className="px-4 pb-3 -mt-1 flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-1.5 border-b border-gray-100 px-4 py-3 dark:border-slate-800">
             {activeChipList.map((chip, i) => (
-              <span key={i}
-                className="inline-flex items-center gap-1 px-2 py-0.5 bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 rounded-full text-[10px] font-bold">
+              <span key={i} className="inline-flex items-center gap-1 rounded-full bg-primary-50 px-2 py-1 text-[11px] font-bold text-primary-700 dark:bg-primary-500/10 dark:text-primary-300">
                 {chip.label}
-                <button type="button" onClick={chip.onRemove} className="hover:text-red-500 transition-colors">
-                  <X className="w-3 h-3" />
+                <button type="button" onClick={chip.onRemove} aria-label={t("common.clear")} className="cursor-pointer text-gray-400 transition-colors hover:text-red-500">
+                  <X className="size-3" />
                 </button>
               </span>
             ))}
           </div>
         )}
-
-        <div className="px-4 py-3 border-t dark:border-slate-800 flex items-center justify-between gap-3 bg-gray-50/50 dark:bg-slate-900/50">
-          <span className="text-[11px] text-gray-400 dark:text-gray-500">
-            {appliedFilters
-              ? `Records are filtered. Click Apply to re-run with current filters.`
-              : "No records loaded. Set filters and click Apply to view data."}
-          </span>
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={handleClearFilters}
-              className="px-4 py-2 rounded-xl text-sm font-medium text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-slate-700 hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors">
-              Clear
-            </button>
-            <button type="button" onClick={handleApplyFilters}
-              className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-xl text-sm font-medium hover:bg-primary-700 transition-colors shadow-lg shadow-primary-200 dark:shadow-primary-900/30">
-              <Search className="w-4 h-4" /> Apply Filters
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Table Section */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm">
-        {/* Toolbar */}
-        <div className="p-4 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 flex-1">
-            {appliedFilters ? (
-              <span className="text-xs text-gray-500 dark:text-gray-400">
-                {loading ? "Loading..." : pagination ? `${pagination.total} ${pagination.total === 1 ? "record" : "records"}` : "No records"}
-              </span>
-            ) : (
-              <span className="text-xs text-gray-400 dark:text-gray-500">Apply filters to view iTopUp details</span>
-            )}
-          </div>
-        </div>
 
         {!appliedFilters ? (
           <div className="py-24 text-center px-4">

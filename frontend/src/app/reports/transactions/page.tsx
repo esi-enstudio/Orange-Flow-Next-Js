@@ -1,13 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, Fragment } from "react";
+import { useCallback, useEffect, useMemo, useState, Fragment } from "react";
 import apiClient from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import {
-  RotateCcw, Download, Building2, Calendar, Zap, Clock,
-  ArrowUp, ChevronDown, Wallet, ReceiptText,
-  CalendarDays, ListFilter, Store, UserRound, Inbox,
+  RotateCcw, Download, Building2, Calendar, Clock,
+  ArrowUp, ChevronDown, ChevronRight, Wallet, ReceiptText,
+  CalendarDays, ListFilter, Store, Inbox,
+  SlidersHorizontal, X, Search, Home, BarChart3,
 } from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
+import Link from "next/link";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from "recharts";
@@ -15,7 +18,10 @@ import { cn } from "@/lib/utils";
 import { exportTransactionsReport, exportRetailerThresholdReport } from "@/lib/export-transactions";
 import { toast } from "react-hot-toast";
 import { AccessDenied } from "@/components/ui/AccessDenied";
+import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
+import { DateRangePicker } from "@/components/date-picker";
 import { useLanguage } from "@/i18n/useLanguage";
+import PageGuideModal from "@/components/PageGuideModal";
 
 // ------------------------------------------------------------------ types
 
@@ -106,6 +112,14 @@ interface ThresholdData {
   pagination: Pagination;
 }
 
+interface ThresholdQuery {
+  types: ReportType[];
+  amounts: Record<ReportType, string>;
+  from: string;
+  to: string;
+  rsoId: string;
+}
+
 const REPORT_TYPES = ["C2C", "C2S", "Balance"] as const;
 type ReportType = (typeof REPORT_TYPES)[number];
 type EntityType = "rso" | "retailer";
@@ -149,145 +163,7 @@ function formatDate(dateStr: string, lang: string): string {
   return dt.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 }
 
-// ------------------------------------------------------- dropdown positioning
-
-// Height of the fixed mobile bottom bar; a dropdown must never open under it.
-const MOBILE_NAV_CLEARANCE = 76;
-// Height of the search-input header both dropdown panels start with.
-const PANEL_HEADER = 46;
-// Breathing room kept between a panel and the edges of the visible viewport.
-const PANEL_EDGE_GAP = 8;
-
-interface EntityMenuPos {
-  top: number;
-  left: number;
-  width: number;
-  maxHeight: number;
-}
-
-interface ThrMenuPos {
-  top: number;
-  left: number;
-  width: number;
-  maxHeight: number;
-}
-
-/**
- * Visible viewport expressed in layout-viewport coordinates.
- *
- * On mobile the on-screen keyboard shrinks `visualViewport` (and, depending on
- * the browser/`interactive-widget` setting, sometimes `innerHeight`) while a
- * search input is focused. All panel math must use this instead of
- * `window.innerHeight` alone, otherwise the panel either ends up behind the
- * keyboard or is recomputed with the wrong flip direction.
- */
-function viewportBounds(): { top: number; bottom: number; height: number } {
-  const vv = window.visualViewport;
-  return vv
-    ? { top: vv.offsetTop, bottom: vv.offsetTop + vv.height, height: vv.height }
-    : { top: 0, bottom: window.innerHeight, height: window.innerHeight };
-}
-
-/**
- * Keep a fixed panel of `height` fully inside the visible viewport.
- *
- * While the on-screen keyboard is up the trigger can sit below the visible
- * bottom (the browser does not scroll a fixed panel into view), and the flip
- * math alone could then park the panel off screen — which reads as "the list
- * vanished the moment I tapped". Clamping guarantees the panel stays reachable,
- * still reserving the mobile bottom bar via `footerPad`.
- */
-function clampPanelTop(
-  top: number,
-  height: number,
-  vp: { top: number; bottom: number },
-  footerPad: number,
-): number {
-  const min = vp.top + PANEL_EDGE_GAP;
-  const max = Math.max(min, vp.bottom - footerPad - height);
-  return Math.min(Math.max(top, min), max);
-}
-
-/**
- * Position the entity list as a fixed panel that flips above the trigger when
- * there is not enough room below. A plain `absolute` dropdown simply grew past
- * the viewport on short mobile screens, which put the lower half of the list
- * (and the whole list when the trigger sat low) out of reach.
- *
- * Returns null when the trigger is not mounted (panel stays closed).
- */
-function computeEntityMenu(el: HTMLElement | null): EntityMenuPos | null {
-  if (!el) return null;
-  const rect = el.getBoundingClientRect();
-  const vp = viewportBounds();
-  const isMobile = window.innerWidth < 768;
-  const footerPad = isMobile ? MOBILE_NAV_CLEARANCE : 12;
-  const maxHeight = Math.max(180, Math.min(vp.height * 0.5, 360));
-
-  const width = Math.min(Math.max(rect.width, 260), window.innerWidth - 24);
-  const left = Math.max(Math.min(rect.left, window.innerWidth - width - 12), 12);
-
-  // Required height = search header + list.
-  const needed = PANEL_HEADER + maxHeight;
-  const spaceBelow = vp.bottom - rect.bottom - footerPad;
-  const spaceAbove = rect.top - vp.top - footerPad;
-
-  const openBelow = spaceBelow >= Math.min(needed, 220) || spaceBelow >= spaceAbove;
-  const available = openBelow ? spaceBelow : spaceAbove;
-  const listHeight = Math.max(120, Math.min(maxHeight, available - PANEL_HEADER));
-  const panelHeight = PANEL_HEADER + listHeight;
-  const rawTop = openBelow
-    ? vp.top + rect.bottom + 6
-    : vp.top + rect.top - 6 - panelHeight;
-
-  return {
-    top: clampPanelTop(rawTop, panelHeight, vp, footerPad),
-    left,
-    width,
-    maxHeight: listHeight,
-  };
-}
-
-/** Same flip/clamp logic for the threshold report's RSO dropdown. */
-function computeThrRsoMenu(el: HTMLElement | null): ThrMenuPos | null {
-  if (!el) return null;
-  const rect = el.getBoundingClientRect();
-  const vp = viewportBounds();
-  const footerPad = window.innerWidth < 768 ? MOBILE_NAV_CLEARANCE : 12;
-  const menuW = Math.min(Math.max(rect.width, 280), window.innerWidth - 24);
-  const menuH = Math.min(vp.height * 0.5, 360);
-  const left = Math.max(Math.min(rect.left, window.innerWidth - menuW - 12), 12);
-  const below = rect.bottom + 6 + PANEL_HEADER + menuH <= vp.bottom - footerPad;
-  const available = below
-    ? vp.bottom - footerPad - rect.bottom - 6
-    : rect.top - 6 - vp.top - footerPad;
-  const listHeight = Math.max(120, Math.min(menuH, available - PANEL_HEADER));
-  const panelHeight = PANEL_HEADER + listHeight;
-  const rawTop = below ? rect.bottom + 6 : rect.top - 6 - panelHeight;
-
-  return {
-    top: clampPanelTop(rawTop, panelHeight, vp, footerPad),
-    left,
-    width: menuW,
-    maxHeight: listHeight,
-  };
-}
-
-const sameEntityMenu = (a: EntityMenuPos | null, b: EntityMenuPos | null): boolean =>
-  !!a && !!b && a.top === b.top && a.left === b.left && a.width === b.width && a.maxHeight === b.maxHeight;
-
-const sameThrMenu = (a: ThrMenuPos | null, b: ThrMenuPos | null): boolean =>
-  !!a && !!b && a.top === b.top && a.left === b.left && a.width === b.width && a.maxHeight === b.maxHeight;
-
 // ------------------------------------------------------------------ skeleton
-
-const SkeletonCard = () => (
-  <div className="animate-pulse bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 p-5 shadow-sm">
-    <div className="h-3 w-24 bg-gray-200 dark:bg-slate-700 rounded-md mb-3" />
-    <div className="h-7 w-32 bg-gray-200 dark:bg-slate-700 rounded-md mb-2" />
-    <div className="h-2.5 w-20 bg-gray-100 dark:bg-slate-800 rounded-md" />
-  </div>
-);
 
 const SkeletonRow = () => (
   <div className="flex items-center gap-4 px-6 py-4 animate-pulse border-b border-gray-50 dark:border-slate-800">
@@ -318,8 +194,6 @@ export default function TransactionsReportPage() {
   const [entities, setEntities] = useState<EntityOption[]>([]);
   const [selectedEntity, setSelectedEntity] = useState<string>("");
   const [entitySearch, setEntitySearch] = useState<string>("");
-  const [entityOpen, setEntityOpen] = useState(false);
-  const [entityMenu, setEntityMenu] = useState<EntityMenuPos | null>(null);
 
   const [timeMode, setTimeMode] = useState<TimeMode>("month");
   const [month, setMonth] = useState(today.getMonth() + 1);
@@ -327,6 +201,20 @@ export default function TransactionsReportPage() {
   const [singleDate, setSingleDate] = useState(toDateStr(today));
   const [startDate, setStartDate] = useState(toDateStr(new Date(today.getFullYear(), today.getMonth(), 1)));
   const [endDate, setEndDate] = useState(toDateStr(today));
+
+  // Filter drawer values are staged here and only committed by Apply, so closing
+  // the drawer with the backdrop or X leaves the report untouched.
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [draftHouseId, setDraftHouseId] = useState<string>(selectedHouse ? String(selectedHouse.id) : "");
+  const [draftReportType, setDraftReportType] = useState<ReportType>("C2C");
+  const [draftEntityType, setDraftEntityType] = useState<EntityType>("rso");
+  const [draftEntity, setDraftEntity] = useState<string>("");
+  const [draftTimeMode, setDraftTimeMode] = useState<TimeMode>("month");
+  const [draftMonth, setDraftMonth] = useState(today.getMonth() + 1);
+  const [draftYear, setDraftYear] = useState(today.getFullYear());
+  const [draftSingleDate, setDraftSingleDate] = useState(toDateStr(today));
+  const [draftStartDate, setDraftStartDate] = useState(toDateStr(new Date(today.getFullYear(), today.getMonth(), 1)));
+  const [draftEndDate, setDraftEndDate] = useState(toDateStr(today));
 
   const [data, setData] = useState<ReportData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -339,21 +227,19 @@ export default function TransactionsReportPage() {
   const [thrAmounts, setThrAmounts] = useState<Record<ReportType, string>>({ C2C: "0", C2S: "0", Balance: "0" });
   const [thrRsoId, setThrRsoId] = useState<string>("");
   const [thrRsoOptions, setThrRsoOptions] = useState<EntityOption[]>([]);
-  const [thrRsoOpen, setThrRsoOpen] = useState(false);
-  const [thrRsoMenu, setThrRsoMenu] = useState<ThrMenuPos | null>(null);
   const [thrRsoSearch, setThrRsoSearch] = useState<string>("");
-  const thrRsoTriggerRef = useRef<HTMLButtonElement>(null);
   const [thrData, setThrData] = useState<ThresholdData | null>(null);
   const [thrLoading, setThrLoading] = useState(false);
   const [thrExpanded, setThrExpanded] = useState<number | null>(null);
 
-  const entityDropdownRef = useRef<HTMLDivElement>(null);
-  const entityTriggerRef = useRef<HTMLButtonElement>(null);
-  const thrRsoDropdownRef = useRef<HTMLDivElement>(null);
-  // Trigger rect from the last measurement pass. Dismissal-on-scroll compares
-  // against it so only a scroll that actually moved the trigger counts.
-  const entityTriggerRectRef = useRef<DOMRect | null>(null);
-  const thrRsoTriggerRectRef = useRef<DOMRect | null>(null);
+  // Threshold report drawer has its own staged filters because it has its own
+  // "Show Retailers" action independent of the daily report filters.
+  const [thrFiltersOpen, setThrFiltersOpen] = useState(false);
+  const [draftThrFrom, setDraftThrFrom] = useState(toDateStr(new Date(today.getFullYear(), today.getMonth(), 1)));
+  const [draftThrTo, setDraftThrTo] = useState(toDateStr(today));
+  const [draftThrTypes, setDraftThrTypes] = useState<ReportType[]>([]);
+  const [draftThrAmounts, setDraftThrAmounts] = useState<Record<ReportType, string>>({ C2C: "0", C2S: "0", Balance: "0" });
+  const [draftThrRsoId, setDraftThrRsoId] = useState<string>("");
 
   const dateRange = useMemo<{ start: string; end: string }>(() => {
     if (timeMode === "day") return { start: singleDate, end: singleDate };
@@ -361,23 +247,29 @@ export default function TransactionsReportPage() {
     return { start: startDate, end: endDate };
   }, [timeMode, singleDate, month, year, startDate, endDate]);
 
+  const draftDateRange = useMemo<{ start: string; end: string }>(() => {
+    if (draftTimeMode === "day") return { start: draftSingleDate, end: draftSingleDate };
+    if (draftTimeMode === "month") return monthRange(draftMonth, draftYear);
+    return { start: draftStartDate, end: draftEndDate };
+  }, [draftTimeMode, draftSingleDate, draftMonth, draftYear, draftStartDate, draftEndDate]);
+
   useEffect(() => {
     if (!authLoading && hasPermission("transactions.view")) {
       apiClient.get("houses/accessible").then((res) => setHouses(res.data)).catch(() => {});
     }
   }, [authLoading, hasPermission]);
 
-  // Mirrors the current selection so `fetchEntities` can keep a picked option in
-  // the list without becoming a new callback on every pick (which would re-run
-  // every effect that depends on it).
-  const selectedEntityRef = useRef<string>("");
-  useEffect(() => {
-    selectedEntityRef.current = selectedEntity;
-  }, [selectedEntity]);
-
   const fetchEntities = useCallback(
-    async (type: EntityType, search: string) => {
-      if (!selectedHouseId) {
+    async (
+      type: EntityType,
+      search: string,
+      houseId: string,
+      repType: ReportType,
+      start: string,
+      end: string,
+      picked: string,
+    ) => {
+      if (!houseId) {
         setEntities([]);
         return;
       }
@@ -386,28 +278,27 @@ export default function TransactionsReportPage() {
           params: {
             entity_type: type,
             search: search || undefined,
-            house_id: selectedHouseId,
-            report_type: reportType,
-            start_date: dateRange.start,
-            end_date: dateRange.end,
+            house_id: houseId,
+            report_type: repType,
+            start_date: start,
+            end_date: end,
           },
         });
         const list: EntityOption[] = res.data?.data || [];
-        // The list is capped at 50 and now also filtered by period + report type,
-        // so a selected option can fall out of it on a refetch. Keep it around —
+        // The list is capped at 50 and filtered by period + report type, so a
+        // selected option can fall out of it on a refetch. Keep it around —
         // otherwise the trigger would fall back to its placeholder label while
         // the report is still filtered by that entity.
-        const selected = selectedEntityRef.current;
         setEntities((prev) => {
-          if (!selected || list.some((o) => String(o.id) === selected)) return list;
-          const keep = prev.find((o) => String(o.id) === selected);
+          if (!picked || list.some((o) => String(o.id) === picked)) return list;
+          const keep = prev.find((o) => String(o.id) === picked);
           return keep ? [keep, ...list] : list;
         });
       } catch {
         setEntities([]);
       }
     },
-    [selectedHouseId, reportType, dateRange.start, dateRange.end],
+    [],
   );
 
   useEffect(() => {
@@ -415,88 +306,41 @@ export default function TransactionsReportPage() {
   }, [entityType, selectedHouseId]);
 
   useEffect(() => {
-    // Single fetch path for every trigger (house, tab, period, report type and
-    // search) — running an extra immediate request next to this one would let the
-    // responses race each other.
-    const timer = setTimeout(() => fetchEntities(entityType, entitySearch), 300);
+    // One fetch path for every trigger. While the drawer is open the entity list
+    // must reflect the draft report type/period so the picked entity stays valid.
+    const timer = setTimeout(
+      () =>
+        fetchEntities(
+          filtersOpen ? draftEntityType : entityType,
+          entitySearch,
+          filtersOpen ? draftHouseId : selectedHouseId,
+          filtersOpen ? draftReportType : reportType,
+          filtersOpen ? draftDateRange.start : dateRange.start,
+          filtersOpen ? draftDateRange.end : dateRange.end,
+          filtersOpen ? draftEntity : selectedEntity,
+        ),
+      300,
+    );
     return () => clearTimeout(timer);
-  }, [entitySearch, entityType, fetchEntities]);
+  }, [
+    entitySearch,
+    entityType,
+    selectedEntity,
+    selectedHouseId,
+    reportType,
+    dateRange.start,
+    dateRange.end,
+    filtersOpen,
+    draftEntityType,
+    draftEntity,
+    draftHouseId,
+    draftReportType,
+    draftDateRange.start,
+    draftDateRange.end,
+    fetchEntities,
+  ]);
 
-  useEffect(() => {
-    const onClick = (e: MouseEvent) => {
-      if (entityDropdownRef.current && !entityDropdownRef.current.contains(e.target as Node)) {
-        setEntityOpen(false);
-      }
-      if (thrRsoDropdownRef.current && !thrRsoDropdownRef.current.contains(e.target as Node)) {
-        setThrRsoOpen(false);
-      }
-    };
-
-    // A dismissal on scroll is only correct when the scroll actually carried the
-    // trigger off the visible viewport. A keyboard-induced visual-viewport scroll
-    // or a scroll inside the panel's own list leaves the trigger where it was, so
-    // the rect comparison keeps those from closing the panel.
-    const movedOffScreen = (prev: DOMRect | null, next: DOMRect | null): boolean => {
-      if (!prev || !next) return false;
-      if (Math.abs(prev.top - next.top) < 1 && Math.abs(prev.left - next.left) < 1) return false;
-      const vp = viewportBounds();
-      return next.bottom <= vp.top || next.top >= vp.bottom;
-    };
-
-    /**
-     * Keep every open panel glued to its trigger.
-     *
-     * `fromScroll` is true only for real scrolls. The on-screen keyboard resizes
-     * `innerHeight`/`visualViewport` right after the panel's search input is
-     * focused, which can push the trigger below the newly visible bottom — that is
-     * a viewport change, not the user scrolling the list away, so the panel must
-     * stay open and only re-anchor itself (both compute helpers flip it above the
-     * keyboard).
-     */
-    const reposition = (fromScroll: boolean) => {
-      if (entityOpen) {
-        const el = entityTriggerRef.current;
-        const rect = el ? el.getBoundingClientRect() : null;
-        if (fromScroll && movedOffScreen(entityTriggerRectRef.current, rect)) {
-          setEntityOpen(false);
-        } else {
-          const next = computeEntityMenu(el);
-          setEntityMenu((prev) => (sameEntityMenu(prev, next) ? prev : next));
-        }
-        entityTriggerRectRef.current = rect;
-      }
-      if (thrRsoOpen) {
-        const el = thrRsoTriggerRef.current;
-        const rect = el ? el.getBoundingClientRect() : null;
-        if (fromScroll && movedOffScreen(thrRsoTriggerRectRef.current, rect)) {
-          setThrRsoOpen(false);
-        } else {
-          const next = computeThrRsoMenu(el);
-          setThrRsoMenu((prev) => (sameThrMenu(prev, next) ? prev : next));
-        }
-        thrRsoTriggerRectRef.current = rect;
-      }
-    };
-
-    const onScroll = () => reposition(true);
-    const onViewportChange = () => reposition(false);
-    document.addEventListener("mousedown", onClick);
-    // `capture: true` because scroll events never bubble — the capture phase is
-    // the only way to also see scrolling from inner scrollable containers.
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", onViewportChange);
-    window.visualViewport?.addEventListener("resize", onViewportChange);
-    window.visualViewport?.addEventListener("scroll", onViewportChange);
-    return () => {
-      document.removeEventListener("mousedown", onClick);
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", onViewportChange);
-      window.visualViewport?.removeEventListener("resize", onViewportChange);
-      window.visualViewport?.removeEventListener("scroll", onViewportChange);
-    };
-  }, [entityOpen, thrRsoOpen]);
-
-  const fetchThrRsoOptions = useCallback(async (search: string) => {
+  const fetchThrRsoOptions = useCallback(async (search: string, picked: string) => {
     if (!selectedHouseId) {
       setThrRsoOptions([]);
       return;
@@ -505,25 +349,29 @@ export default function TransactionsReportPage() {
       const res = await apiClient.get("reports/transactions/entities", {
         params: { entity_type: "rso", search: search || undefined, house_id: selectedHouseId },
       });
-      setThrRsoOptions(res.data?.data || []);
+      const list: EntityOption[] = res.data?.data || [];
+      // Keep the picked RSO visible even when a search or the 50-row cap excludes it.
+      setThrRsoOptions((prev) => {
+        if (!picked || list.some((o) => String(o.id) === picked)) return list;
+        const keep = prev.find((o) => String(o.id) === picked);
+        return keep ? [keep, ...list] : list;
+      });
     } catch {
       setThrRsoOptions([]);
     }
   }, [selectedHouseId]);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setThrRsoId("");
     setThrExpanded(null);
-    setThrRsoOpen(false);
-    fetchThrRsoOptions("");
+    fetchThrRsoOptions("", "");
     setThrData(null);
   }, [selectedHouseId, fetchThrRsoOptions]);
 
   useEffect(() => {
-    const timer = setTimeout(() => fetchThrRsoOptions(thrRsoSearch), 300);
+    const timer = setTimeout(() => fetchThrRsoOptions(thrRsoSearch, draftThrRsoId), 300);
     return () => clearTimeout(timer);
-  }, [thrRsoSearch, fetchThrRsoOptions]);
+  }, [thrRsoSearch, draftThrRsoId, fetchThrRsoOptions]);
 
   const fetchReport = useCallback(async (targetPage: number) => {
     if (!selectedHouseId) {
@@ -558,34 +406,33 @@ export default function TransactionsReportPage() {
     }
   }, [authLoading, hasPermission, selectedHouseId, reportType, entityType, selectedEntity, dateRange.start, dateRange.end, page, fetchReport]);
 
-  const resetAndFetch = () => {
-    setPage(1);
-    setExpandedId(null);
-  };
-
   const changePage = (p: number) => {
     setPage(p);
     setExpandedId(null);
-    fetchReport(p);
   };
 
-  const fetchThreshold = useCallback(async (targetPage: number) => {
-    if (!selectedHouseId || thrTypes.length === 0) {
+  const fetchThreshold = useCallback(async (targetPage: number, overrides?: ThresholdQuery) => {
+    const types = overrides?.types ?? thrTypes;
+    const amounts = overrides?.amounts ?? thrAmounts;
+    const from = overrides?.from ?? thrFrom;
+    const to = overrides?.to ?? thrTo;
+    const rsoId = overrides?.rsoId ?? thrRsoId;
+    if (!selectedHouseId || types.length === 0) {
       setThrData(null);
       return;
     }
     setThrLoading(true);
     try {
       const params: Record<string, string | number> = {
-        report_types: thrTypes.join(","),
-        amounts: thrTypes.map((rt) => Number(thrAmounts[rt]) || 0).join(","),
-        start_date: thrFrom,
-        end_date: thrTo,
+        report_types: types.join(","),
+        amounts: types.map((rt) => Number(amounts[rt]) || 0).join(","),
+        start_date: from,
+        end_date: to,
         house_id: Number(selectedHouseId),
         page: targetPage,
         per_page: 10,
       };
-      if (thrRsoId) params.rso_id = Number(thrRsoId);
+      if (rsoId) params.rso_id = Number(rsoId);
       const res = await apiClient.get("reports/transactions/retailer-threshold", { params });
       setThrData(res.data);
     } catch {
@@ -600,59 +447,128 @@ export default function TransactionsReportPage() {
     fetchThreshold(p);
   };
 
-  const toggleThrType = (rt: ReportType) => {
-    setThrTypes((prev) => (prev.includes(rt) ? prev.filter((x) => x !== rt) : REPORT_TYPES.filter((t) => prev.includes(t) || t === rt)));
-    setThrExpanded(null);
+  // ── Main report filter drawer ─────────────────────────────────────────────
+  const openFilters = () => {
+    setDraftHouseId(selectedHouseId);
+    setDraftReportType(reportType);
+    setDraftEntityType(entityType);
+    setDraftEntity(selectedEntity);
+    setDraftTimeMode(timeMode);
+    setDraftMonth(month);
+    setDraftYear(year);
+    setDraftSingleDate(singleDate);
+    setDraftStartDate(startDate);
+    setDraftEndDate(endDate);
+    setEntitySearch("");
+    setFiltersOpen(true);
   };
 
-  // Daily Transactions "Retailers" column shows "active / total enabled" for the
-  // selected RSO (backend sends enabled_retailers). With no single RSO selected
-  // (All RSOs) or a single retailer selected, only the per-day count is shown.
-  const totalEnabledRetailers =
-    entityType === "rso" && selectedEntity && data?.enabled_retailers != null
-      ? data.enabled_retailers
-      : null;
-
-  const retailerCountLabel = (activeCount: number): string =>
-    totalEnabledRetailers != null
-      ? `${formatNumber(activeCount)} / ${formatNumber(totalEnabledRetailers)}`
-      : formatNumber(activeCount);
-
-  const toggleEntityMenu = () => {
-    if (entityOpen) {
-      setEntityOpen(false);
-      return;
-    }
-    // Geometry is computed module-side (computeEntityMenu) so the open handler
-    // and the viewport reposition listener always share the exact same math.
-    const el = entityTriggerRef.current;
-    // Anchor the dismissal check to where the trigger sat when it was opened.
-    entityTriggerRectRef.current = el ? el.getBoundingClientRect() : null;
-    setEntityMenu(computeEntityMenu(el));
-    setEntityOpen(true);
+  const closeFilters = () => {
+    setFiltersOpen(false);
+    setEntitySearch("");
   };
 
-  const toggleThrRsoMenu = () => {
-    if (thrRsoOpen) {
-      setThrRsoOpen(false);
+  const applyFilters = () => {
+    if (!draftHouseId) {
+      toast.error(t("transactions_report.filters.house_required"));
       return;
     }
-    const el = thrRsoTriggerRef.current;
-    if (!el) return;
-    thrRsoTriggerRectRef.current = el.getBoundingClientRect();
-    const menu = computeThrRsoMenu(el);
-    if (!menu) return;
-    setThrRsoMenu(menu);
-    setThrRsoOpen(true);
+    if (draftTimeMode === "range") {
+      if (!draftStartDate || !draftEndDate) {
+        toast.error(t("common.date_range.select_range_first"));
+        return;
+      }
+      if (draftStartDate > draftEndDate) {
+        toast.error(t("common.date_range.invalid_order"));
+        return;
+      }
+    }
+    const houseChanged = draftHouseId !== selectedHouseId;
+    const entityTypeChanged = draftEntityType !== entityType;
+    if (houseChanged) setSelectedHouseId(draftHouseId);
+    setReportType(draftReportType);
+    setEntityType(draftEntityType);
+    // Changing the entity type (or house) invalidates the previous pick.
+    setSelectedEntity(houseChanged || entityTypeChanged ? "" : draftEntity);
+    setTimeMode(draftTimeMode);
+    setMonth(draftMonth);
+    setYear(draftYear);
+    setSingleDate(draftSingleDate);
+    setStartDate(draftStartDate);
+    setEndDate(draftEndDate);
+    setPage(1);
+    setExpandedId(null);
+    closeFilters();
+  };
+
+  const clearMainFilters = () => {
+    const now = new Date();
+    setDraftReportType("C2C");
+    setDraftEntityType("rso");
+    setDraftEntity("");
+    setDraftTimeMode("month");
+    setDraftMonth(now.getMonth() + 1);
+    setDraftYear(now.getFullYear());
+    setDraftSingleDate(toDateStr(now));
+    setDraftStartDate(toDateStr(new Date(now.getFullYear(), now.getMonth(), 1)));
+    setDraftEndDate(toDateStr(now));
+  };
+
+  // ── Threshold report filter drawer ────────────────────────────────────────
+  const openThresholdFilters = () => {
+    setDraftThrFrom(thrFrom);
+    setDraftThrTo(thrTo);
+    setDraftThrTypes(thrTypes);
+    setDraftThrAmounts(thrAmounts);
+    setDraftThrRsoId(thrRsoId);
+    setThrRsoSearch("");
+    setThrFiltersOpen(true);
+  };
+
+  const closeThresholdFilters = () => {
+    setThrFiltersOpen(false);
+    setThrRsoSearch("");
+  };
+
+  const toggleDraftThrType = (rt: ReportType) => {
+    setDraftThrTypes((prev) =>
+      prev.includes(rt)
+        ? prev.filter((x) => x !== rt)
+        : REPORT_TYPES.filter((t) => prev.includes(t) || t === rt),
+    );
   };
 
   const applyThreshold = () => {
-    if (thrTypes.length === 0) {
+    if (!selectedHouseId) {
+      toast.error(t("transactions_report.filters.house_required"));
+      return;
+    }
+    if (draftThrTypes.length === 0) {
       toast.error(t("transactions_report.threshold.types_required"));
       return;
     }
+    if (!draftThrFrom || !draftThrTo) {
+      toast.error(t("common.date_range.select_range_first"));
+      return;
+    }
+    if (draftThrFrom > draftThrTo) {
+      toast.error(t("common.date_range.invalid_order"));
+      return;
+    }
+    setThrFrom(draftThrFrom);
+    setThrTo(draftThrTo);
+    setThrTypes(draftThrTypes);
+    setThrAmounts(draftThrAmounts);
+    setThrRsoId(draftThrRsoId);
     setThrExpanded(null);
-    fetchThreshold(1);
+    closeThresholdFilters();
+    fetchThreshold(1, {
+      types: draftThrTypes,
+      amounts: draftThrAmounts,
+      from: draftThrFrom,
+      to: draftThrTo,
+      rsoId: draftThrRsoId,
+    });
   };
 
   const handleThresholdExport = async () => {
@@ -708,325 +624,149 @@ export default function TransactionsReportPage() {
     return <AccessDenied />;
   }
 
+  const activeFilterCount =
+    (reportType !== "C2C" ? 1 : 0) +
+    (selectedEntity ? 1 : 0) +
+    (timeMode !== "month" ? 1 : 0) +
+    (timeMode === "month" && (month !== today.getMonth() + 1 || year !== today.getFullYear()) ? 1 : 0);
+
+  // Daily Transactions "Retailers" column shows "active / total enabled" for the
+  // selected RSO (backend sends enabled_retailers). With no single RSO selected
+  // (All RSOs) or a single retailer selected, only the per-day count is shown.
+  const totalEnabledRetailers =
+    entityType === "rso" && selectedEntity && data?.enabled_retailers != null
+      ? data.enabled_retailers
+      : null;
+
+  const retailerCountLabel = (activeCount: number): string =>
+    totalEnabledRetailers != null
+      ? `${formatNumber(activeCount)} / ${formatNumber(totalEnabledRetailers)}`
+      : formatNumber(activeCount);
+
   const s = data?.summary;
 
   return (
-    <div className="-mx-4 space-y-3 md:mx-0 md:space-y-6 animate-in fade-in duration-500">
+    <div className="w-full min-w-0 space-y-3 sm:space-y-6 pb-12">
       {/* Header */}
-      <div className="px-4 md:px-0 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">
-            {t("transactions_report.title")}
-          </h1>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            {t("transactions_report.subtitle")}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          {houses.length > 1 && (
-            <div className="relative">
-              <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-              <select
-                value={selectedHouseId}
-                onChange={(e) => { setSelectedHouseId(e.target.value); resetAndFetch(); }}
-                className="pl-9 pr-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-lg text-sm font-medium text-gray-900 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm outline-none focus:ring-2 focus:ring-primary-500 appearance-none cursor-pointer min-w-[160px]"
+      <header className="border-b border-gray-200 pb-4 dark:border-slate-800">
+        <nav aria-label={t("transactions_report.breadcrumb_label")} className="-mt-2 mb-4 text-[13px]">
+          <ol className="flex flex-wrap items-center gap-1.5 text-gray-500 dark:text-gray-400">
+            <li>
+              <Link
+                href="/"
+                className="inline-flex items-center gap-1.5 transition-colors hover:text-gray-700 dark:hover:text-gray-200"
               >
-                <option value="">{t("transactions_report.filters.house")}</option>
-                {houses.map((h) => (
-                  <option key={h.id} value={h.id}>{h.display_name}</option>
-                ))}
-              </select>
+                <Home aria-hidden="true" className="size-4" />
+                {t("transactions_report.breadcrumb_home")}
+              </Link>
+            </li>
+            <li aria-hidden="true">
+              <ChevronRight className="size-3.5" />
+            </li>
+            <li>{t("transactions_report.breadcrumb_reports")}</li>
+            <li aria-hidden="true">
+              <ChevronRight className="size-3.5" />
+            </li>
+            <li aria-current="page" className="font-medium text-gray-700 dark:text-gray-300">
+              {t("transactions_report.title")}
+            </li>
+          </ol>
+        </nav>
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
+              <BarChart3 aria-hidden="true" className="size-5" />
             </div>
-          )}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2.5">
+                <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-gray-100">
+                  {t("transactions_report.title")}
+                </h1>
+                <PageGuideModal pageKey="transactions_report" />
+              </div>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                {t("transactions_report.subtitle")}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={openFilters}
+            title={t("transactions_report.filters.open")}
+            aria-label={t("transactions_report.filters.open")}
+            className="relative inline-flex items-center justify-center p-2.5 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 rounded-lg hover:border-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 transition-colors duration-200 shadow-sm cursor-pointer"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+            {activeFilterCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-primary-600 text-white text-[10px] font-semibold flex items-center justify-center">
+                {activeFilterCount}
+              </span>
+            )}
+          </button>
           <button
             onClick={handleExport}
             disabled={!data}
-            className="inline-flex items-center justify-center p-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50"
+            className="inline-flex items-center justify-center p-2.5 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
             title={t("transactions_report.actions.export")}
+            aria-label={t("transactions_report.actions.export")}
           >
             <Download className="w-4 h-4" />
           </button>
           <button
-            onClick={() => { setPage(1); fetchReport(1); }}
+            onClick={() => fetchReport(page)}
             disabled={loading}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-primary-500 text-white rounded-lg text-sm font-bold hover:bg-primary-600 transition-colors shadow-sm disabled:opacity-50"
+            className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-500 text-white rounded-lg text-sm font-bold hover:bg-primary-600 transition-colors shadow-sm disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
           >
             <RotateCcw className={cn("w-4 h-4", loading && "animate-spin")} />
             {t("transactions_report.actions.refresh")}
           </button>
+          </div>
         </div>
-      </div>
+      </header>
 
-      {/* Report type toggle */}
-      <div className="px-4 md:px-0 flex flex-wrap items-center gap-3">
-        <div className="inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 rounded-xl p-1 shadow-sm">
-          {REPORT_TYPES.map((rt) => (
-            <button
-              key={rt}
-              onClick={() => { setReportType(rt); resetAndFetch(); }}
-              className={cn(
-                "inline-flex items-center gap-2 px-3 md:px-5 py-2 rounded-lg text-xs md:text-sm font-bold transition-all whitespace-nowrap",
-                reportType === rt
-                  ? "bg-white dark:bg-slate-900 text-gray-900 dark:text-gray-100 shadow-sm"
-                  : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300"
-              )}
-            >
-              {rt === "C2C" && <Zap className={cn("w-4 h-4", reportType === rt ? "text-primary-600 dark:text-primary-400" : "text-gray-400 dark:text-gray-500")} />}
-              {rt === "C2S" && <Wallet className={cn("w-4 h-4", reportType === rt ? "text-emerald-600 dark:text-emerald-400" : "text-gray-400 dark:text-gray-500")} />}
-              {rt === "Balance" && <ReceiptText className={cn("w-4 h-4", reportType === rt ? "text-indigo-600 dark:text-indigo-400" : "text-gray-400 dark:text-gray-500")} />}
-              {rt}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Filters */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-        {/* Entity type + picker */}
+      {/* Summary strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm p-4">
-          <div className="inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 rounded-lg p-1 mb-3 w-full">
-            {(["rso", "retailer"] as EntityType[]).map((et) => (
-              <button
-                key={et}
-                onClick={() => { setEntityType(et); resetAndFetch(); }}
-                className={cn(
-                  "flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all",
-                  entityType === et
-                    ? "bg-white dark:bg-slate-900 text-gray-900 dark:text-gray-100 shadow-sm"
-                    : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300"
-                )}
-              >
-                {et === "rso" ? <UserRound className="w-3.5 h-3.5" /> : <Store className="w-3.5 h-3.5" />}
-                {et === "rso" ? t("transactions_report.filters.rso") : t("transactions_report.filters.retailer")}
-              </button>
-            ))}
+          <div className="flex items-center gap-2 mb-2">
+            <Wallet className="w-4 h-4 text-primary-500" />
+            <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">{t("transactions_report.summary.total_value")}</span>
           </div>
-          <div className="relative" ref={entityDropdownRef}>
-            <button
-              ref={entityTriggerRef}
-              onClick={toggleEntityMenu}
-              disabled={!selectedHouseId}
-              className="w-full flex items-center justify-between px-3 py-2 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 transition-all disabled:opacity-50 text-left cursor-pointer disabled:cursor-not-allowed"
-            >
-              <span className={cn("truncate", !selectedEntity && "text-gray-400 dark:text-gray-500")}>
-                {selectedEntity
-                  ? entities.find((e) => String(e.id) === selectedEntity)?.name || t("transactions_report.filters.select_entity")
-                  : t("transactions_report.filters.select_entity")}
-              </span>
-              <ChevronDown className={cn("w-3.5 h-3.5 text-gray-400 shrink-0 transition-transform", entityOpen && "rotate-180")} />
-            </button>
-            {entityOpen && entityMenu && (
-              <div
-                className="fixed z-50 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-xl overflow-hidden"
-                style={{ top: entityMenu.top, left: entityMenu.left, width: entityMenu.width }}
-              >
-                <div className="p-2 border-b border-gray-50 dark:border-slate-800">
-                  <input
-                    type="text"
-                    autoFocus
-                    value={entitySearch}
-                    onChange={(e) => setEntitySearch(e.target.value)}
-                    placeholder={t("transactions_report.filters.search_placeholder")}
-                    className="w-full px-3 py-1.5 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 transition-all"
-                  />
-                </div>
-                {/* overscroll-contain keeps a swipe inside the list from chaining
-                    to the page and shifting the panel out from under the finger. */}
-                <div
-                  className="overflow-y-auto overscroll-contain"
-                  style={{ maxHeight: entityMenu.maxHeight }}
-                >
-                  {entities.length === 0 ? (
-                    <p className="px-3 py-4 text-xs text-center text-gray-400">{t("transactions_report.messages.no_entities")}</p>
-                  ) : (
-                    entities.map((e) => (
-                      <button
-                        key={e.id}
-                        onClick={() => { setSelectedEntity(String(e.id)); setEntityOpen(false); resetAndFetch(); }}
-                        className={cn(
-                          "w-full text-left px-3 py-2 transition-colors",
-                          String(e.id) === selectedEntity
-                            ? "bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300"
-                            : "hover:bg-gray-50 dark:hover:bg-slate-800 text-gray-700 dark:text-gray-300"
-                        )}
-                      >
-                        <p className="text-xs font-medium">
-                          {e.name}
-                          {entityType === "retailer" && e.rso_itop_number
-                            ? ` (${e.rso_itop_number.slice(-3)})`
-                            : ""}
-                        </p>
-                        <p className="text-[11px] text-gray-400">
-                          {entityType === "retailer" ? (
-                            <>
-                              {e.code || ""}
-                              {e.itop_number ? <span> • {e.itop_number}</span> : null}
-                            </>
-                          ) : (
-                            <>
-                              {e.code}
-                              {e.itop_number ? ` | ${e.itop_number}` : ""}
-                            </>
-                          )}
-                        </p>
-                      </button>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
+          <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
+            {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : formatNumber(s?.total_value ?? 0)}
+          </p>
+          <p className="text-[11px] text-gray-400 mt-1">BDT</p>
         </div>
-
-        {/* Time mode */}
         <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm p-4">
-          <div className="inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 rounded-lg p-1 mb-3 w-full">
-            {(["day", "month", "range"] as TimeMode[]).map((tm) => (
-              <button
-                key={tm}
-                onClick={() => { setTimeMode(tm); resetAndFetch(); }}
-                className={cn(
-                  "flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-bold transition-all whitespace-nowrap",
-                  timeMode === tm
-                    ? "bg-white dark:bg-slate-900 text-gray-900 dark:text-gray-100 shadow-sm"
-                    : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300"
-                )}
-              >
-                {tm === "day" && <Calendar className="w-3.5 h-3.5" />}
-                {tm === "month" && <CalendarDays className="w-3.5 h-3.5" />}
-                {tm === "range" && <ListFilter className="w-3.5 h-3.5" />}
-                {tm === "day" ? t("transactions_report.filters.day") : tm === "month" ? t("transactions_report.filters.month") : t("transactions_report.filters.range")}
-              </button>
-            ))}
+          <div className="flex items-center gap-2 mb-2">
+            <ReceiptText className="w-4 h-4 text-emerald-500" />
+            <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">{t("transactions_report.summary.transactions")}</span>
           </div>
-          {timeMode === "day" && (
-            <input type="date" value={singleDate} onChange={(e) => { setSingleDate(e.target.value); resetAndFetch(); }}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 transition-all" />
-          )}
-          {timeMode === "month" && (
-            <div className="grid grid-cols-2 gap-2">
-              <select value={month} onChange={(e) => { setMonth(Number(e.target.value)); resetAndFetch(); }}
-                className="w-full px-2 py-2 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 transition-all">
-                {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
-                  <option key={m} value={m}>{getMonthName(m)}</option>
-                ))}
-              </select>
-              <select value={year} onChange={(e) => { setYear(Number(e.target.value)); resetAndFetch(); }}
-                className="w-full px-2 py-2 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 transition-all">
-                {Array.from({ length: 5 }, (_, i) => today.getFullYear() - 2 + i).map((y) => (
-                  <option key={y} value={y}>{y}</option>
-                ))}
-              </select>
-            </div>
-          )}
-          {timeMode === "range" && (
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">From</label>
-                <input type="date" value={startDate} onChange={(e) => { setStartDate(e.target.value); resetAndFetch(); }}
-                  className="w-full px-2 py-2 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 transition-all" />
-              </div>
-              <div>
-                <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">To</label>
-                <input type="date" value={endDate} onChange={(e) => { setEndDate(e.target.value); resetAndFetch(); }}
-                  className="w-full px-2 py-2 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 transition-all" />
-              </div>
-            </div>
-          )}
+          <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
+            {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : formatNumber(s?.total_records ?? 0)}
+          </p>
+          <p className="text-[11px] text-gray-400 mt-1">{t("transactions_report.summary.records")}</p>
         </div>
-
-        {/* Summary strip */}
-        <div className="md:col-span-2 xl:col-span-2 grid grid-cols-2 gap-4">
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <Wallet className="w-4 h-4 text-primary-500" />
-              <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">{t("transactions_report.summary.total_value")}</span>
-            </div>
-            <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
-              {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : formatNumber(s?.total_value ?? 0)}
-            </p>
-            <p className="text-[11px] text-gray-400 mt-1">BDT</p>
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm p-4">
+          <div className="flex items-center gap-2 mb-2">
+            <CalendarDays className="w-4 h-4 text-indigo-500" />
+            <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">{t("transactions_report.summary.active_days")}</span>
           </div>
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <ReceiptText className="w-4 h-4 text-emerald-500" />
-              <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">{t("transactions_report.summary.transactions")}</span>
-            </div>
-            <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
-              {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : formatNumber(s?.total_records ?? 0)}
-            </p>
-            <p className="text-[11px] text-gray-400 mt-1">{t("transactions_report.summary.records")}</p>
+          <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
+            {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : formatNumber(s?.active_days ?? 0)}
+          </p>
+          <p className="text-[11px] text-gray-400 mt-1">{t("transactions_report.summary.retailers", { count: s?.active_retailers ?? 0 })}</p>
+        </div>
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm p-4">
+          <div className="flex items-center gap-2 mb-2">
+            <Clock className="w-4 h-4 text-amber-500" />
+            <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">{t("transactions_report.summary.daily_average")}</span>
           </div>
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <CalendarDays className="w-4 h-4 text-indigo-500" />
-              <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">{t("transactions_report.summary.active_days")}</span>
-            </div>
-            <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
-              {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : formatNumber(s?.active_days ?? 0)}
-            </p>
-            <p className="text-[11px] text-gray-400 mt-1">{t("transactions_report.summary.retailers", { count: s?.active_retailers ?? 0 })}</p>
-          </div>
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <Clock className="w-4 h-4 text-amber-500" />
-              <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">{t("transactions_report.summary.daily_average")}</span>
-            </div>
-            <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
-              {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : formatNumber(s?.daily_average ?? 0)}
-            </p>
-            <p className="text-[11px] text-gray-400 mt-1">BDT</p>
-          </div>
+          <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
+            {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : formatNumber(s?.daily_average ?? 0)}
+          </p>
+          <p className="text-[11px] text-gray-400 mt-1">BDT</p>
         </div>
       </div>
-
-      {/* Daily trend chart */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm p-6">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">{t("transactions_report.chart.title")}</h3>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-              {dateRange.start} → {dateRange.end}
-            </p>
-          </div>
-          <TrendPill loading={loading} />
-        </div>
-        {loading ? (
-          <div className="h-56 animate-pulse bg-gray-100 dark:bg-slate-800 rounded-lg" />
-        ) : data && data.trend.length > 0 ? (
-          <ResponsiveContainer width="100%" height={224}>
-            <BarChart data={data.trend} margin={{ top: 5, right: 5, left: -15, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" className="stroke-gray-100 dark:stroke-slate-800" vertical={false} />
-              <XAxis dataKey="date" tickFormatter={(d) => d.slice(5)} tick={{ fontSize: 11 }} stroke="#94a3b8" />
-              <YAxis tick={{ fontSize: 11 }} stroke="#94a3b8" />
-              <Tooltip
-                cursor={{ fill: "rgba(148,163,184,0.08)" }}
-                content={({ active, payload, label }) => {
-                  if (!active || !payload?.length) return null;
-                  return (
-                    <div className="bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 rounded-xl shadow-xl px-3 py-2 text-xs">
-                      <p className="font-bold text-gray-900 dark:text-gray-100 mb-1">{formatDate(String(label), language)}</p>
-                      <p className="text-gray-500 dark:text-gray-400">
-                        {t("transactions_report.chart.value")}: <span className="font-bold text-gray-900 dark:text-gray-100">{formatNumber(Number(payload[0].value))}</span> BDT
-                      </p>
-                      <p className="text-gray-500 dark:text-gray-400">
-                        {t("transactions_report.chart.count")}: <span className="font-bold text-gray-900 dark:text-gray-100">{formatNumber(Number(payload[1]?.value ?? 0))}</span>
-                      </p>
-                    </div>
-                  );
-                }}
-              />
-              <Bar dataKey="value" fill="var(--chart-1, #f97316)" radius={[4, 4, 0, 0]} maxBarSize={32} />
-            </BarChart>
-          </ResponsiveContainer>
-        ) : (
-          <div className="h-56 flex flex-col items-center justify-center text-center">
-            <Inbox className="w-10 h-10 text-gray-200 dark:text-gray-700 mb-3" />
-            <p className="text-sm text-gray-400 dark:text-gray-500 font-medium">{t("transactions_report.messages.no_data")}</p>
-          </div>
-        )}
-      </div>
-
       {/* Daily grouped table */}
       <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-gray-50 dark:border-slate-800 flex items-center justify-between">
@@ -1105,40 +845,40 @@ export default function TransactionsReportPage() {
 
             {/* Desktop table */}
             <div className="hidden lg:block overflow-x-auto">
-              <table className="w-full text-left">
+              <table className="w-full text-left border-collapse border border-gray-200 dark:border-slate-800">
                 <thead>
                   <tr className="bg-gray-50/50 dark:bg-slate-800/50 text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest border-b border-gray-50 dark:border-slate-800">
-                    <th className="px-4 py-3">{t("transactions_report.table.date")}</th>
-                    <th className="px-4 py-3 text-right">{t("transactions_report.table.amount")}</th>
-                    <th className="px-4 py-3 text-center">{t("transactions_report.table.trans_count")}</th>
+                    <th className="px-2 py-3 border border-gray-200 dark:border-slate-800">{t("transactions_report.table.date")}</th>
+                    <th className="px-2 py-3 border border-gray-200 dark:border-slate-800 text-right">{t("transactions_report.table.amount")}</th>
+                    <th className="px-2 py-3 border border-gray-200 dark:border-slate-800 text-center">{t("transactions_report.table.trans_count")}</th>
                     <th
-                      className="px-4 py-3 text-center"
+                      className="px-2 py-3 text-center border border-gray-200 dark:border-slate-800"
                       title={totalEnabledRetailers != null ? t("transactions_report.table.retailers_hint") : undefined}
                     >
                       {t("transactions_report.table.retailers")}
                     </th>
-                    <th className="px-4 py-3"></th>
+                    <th className="px-2 py-3 border border-gray-200 dark:border-slate-800"></th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-50 dark:divide-slate-800">
+                <tbody>
                   {data.data.map((g) => {
                     const isOpen = expandedId === g.date;
                     return (
                       <Fragment key={g.date}>
                         <tr className="hover:bg-gray-50/30 dark:hover:bg-slate-800/30 transition-colors">
-                          <td className="px-4 py-2.5">
+                          <td className="px-2 py-1 border border-gray-200 dark:border-slate-800">
                             <p className="font-medium text-gray-900 dark:text-gray-100">{formatDate(g.date, language)}</p>
                           </td>
-                          <td className="px-4 py-2.5 text-right">
+                          <td className="px-2 py-1 border border-gray-200 dark:border-slate-800 text-right">
                             <p className="font-bold text-gray-900 dark:text-gray-100">{formatNumber(g.total_value)}</p>
                             <p className="text-[11px] text-gray-500 dark:text-gray-400">BDT</p>
                           </td>
-                          <td className="px-4 py-2.5 text-center">
+                          <td className="px-2 py-1 border border-gray-200 dark:border-slate-800 text-center">
                             <span className="inline-flex items-center justify-center min-w-[2rem] px-2 py-1 rounded-md bg-gray-100 dark:bg-slate-800 text-xs font-semibold text-gray-600 dark:text-gray-300">
                               {formatNumber(g.record_count)}
                             </span>
                           </td>
-                          <td className="px-4 py-2.5 text-center">
+                          <td className="px-2 py-1 border border-gray-200 dark:border-slate-800 text-center">
                             <span
                               className="inline-flex items-center justify-center min-w-[2rem] px-2 py-1 rounded-md bg-blue-50 dark:bg-blue-500/10 text-xs font-semibold text-blue-600 dark:text-blue-400"
                               title={totalEnabledRetailers != null ? t("transactions_report.table.retailers_hint") : undefined}
@@ -1146,7 +886,7 @@ export default function TransactionsReportPage() {
                               {retailerCountLabel(g.retailer_count)}
                             </span>
                           </td>
-                          <td className="px-4 py-2.5 text-right">
+                          <td className="px-2 py-1 border border-gray-200 dark:border-slate-800 text-right">
                             <button
                               onClick={() => setExpandedId(isOpen ? null : g.date)}
                               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 transition-colors"
@@ -1158,7 +898,7 @@ export default function TransactionsReportPage() {
                         </tr>
                         {isOpen && (
                           <tr className="bg-gray-50/40 dark:bg-slate-800/30">
-                            <td colSpan={5} className="px-6 py-3">
+                            <td colSpan={5} className="px-2 py-1 border border-gray-200 dark:border-slate-800">
                               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
                                 {g.retailers.map((r) => (
                                   <div key={r.retailer_id} className="flex items-center justify-between px-3 py-2 bg-white dark:bg-slate-900 rounded-lg border border-gray-100 dark:border-slate-800">
@@ -1214,187 +954,84 @@ export default function TransactionsReportPage() {
         )}
       </div>
 
+      {/* Daily trend chart */}
+      <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm p-6">
+        <div className="flex items-center justify-between mb-4">
+          <div>
+            <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">{t("transactions_report.chart.title")}</h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+              {dateRange.start} → {dateRange.end}
+            </p>
+          </div>
+          <TrendPill loading={loading} />
+        </div>
+        {loading ? (
+          <div className="h-56 animate-pulse bg-gray-100 dark:bg-slate-800 rounded-lg" />
+        ) : data && data.trend.length > 0 ? (
+          <ResponsiveContainer width="100%" height={224}>
+            <BarChart data={data.trend} margin={{ top: 5, right: 5, left: 0, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" className="stroke-gray-100 dark:stroke-slate-800" vertical={false} />
+              <XAxis dataKey="date" tickFormatter={(d) => d.slice(5)} tick={{ fontSize: 11 }} stroke="#94a3b8" />
+              <YAxis tick={{ fontSize: 11 }} stroke="#94a3b8" />
+              <Tooltip
+                cursor={{ fill: "rgba(148,163,184,0.08)" }}
+                content={({ active, payload, label }) => {
+                  if (!active || !payload?.length) return null;
+                  return (
+                    <div className="bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 rounded-xl shadow-xl px-3 py-2 text-xs">
+                      <p className="font-bold text-gray-900 dark:text-gray-100 mb-1">{formatDate(String(label), language)}</p>
+                      <p className="text-gray-500 dark:text-gray-400">
+                        {t("transactions_report.chart.value")}: <span className="font-bold text-gray-900 dark:text-gray-100">{formatNumber(Number(payload[0].value))}</span> BDT
+                      </p>
+                      <p className="text-gray-500 dark:text-gray-400">
+                        {t("transactions_report.chart.count")}: <span className="font-bold text-gray-900 dark:text-gray-100">{formatNumber(Number(payload[1]?.value ?? 0))}</span>
+                      </p>
+                    </div>
+                  );
+                }}
+              />
+              <Bar dataKey="value" fill="var(--chart-1, #f97316)" radius={[4, 4, 0, 0]} maxBarSize={32} />
+            </BarChart>
+          </ResponsiveContainer>
+        ) : (
+          <div className="h-56 flex flex-col items-center justify-center text-center">
+            <Inbox className="w-10 h-10 text-gray-200 dark:text-gray-700 mb-3" />
+            <p className="text-sm text-gray-400 dark:text-gray-500 font-medium">{t("transactions_report.messages.no_data")}</p>
+          </div>
+        )}
+      </div>
+
       {/* Retailer threshold report */}
       <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-gray-50 dark:border-slate-800">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">{t("transactions_report.threshold.title")}</h3>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{t("transactions_report.threshold.subtitle")}</p>
-            </div>
-          </div>
-
-          {/* Controls */}
-          <div className="mt-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
-            <div>
-              <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">{t("transactions_report.threshold.from")}</label>
-              <input
-                type="date"
-                value={thrFrom}
-                onChange={(e) => setThrFrom(e.target.value)}
-                className="w-full px-3 py-2 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 transition-all"
-              />
-            </div>
-            <div>
-              <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">{t("transactions_report.threshold.to")}</label>
-              <input
-                type="date"
-                value={thrTo}
-                onChange={(e) => setThrTo(e.target.value)}
-                className="w-full px-3 py-2 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 transition-all"
-              />
-            </div>
+        <div className="p-4 border-b border-gray-50 dark:border-slate-800 flex flex-wrap items-start justify-between gap-3">
           <div>
-              <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">{t("transactions_report.threshold.rso_label")}</label>
-              <div className="relative" ref={thrRsoDropdownRef}>
-                <button
-                  type="button"
-                  ref={thrRsoTriggerRef}
-                  onClick={toggleThrRsoMenu}
-                  className="w-full px-3 py-2 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs text-left dark:text-gray-200 outline-none focus:border-primary-500 transition-all flex items-center justify-between gap-2 cursor-pointer"
-                >
-                  <span className="truncate">
-                    {thrRsoId
-                      ? thrRsoOptions.find((e) => String(e.id) === thrRsoId)?.name || t("transactions_report.filters.select_entity")
-                      : t("transactions_report.threshold.all_rso")}
-                  </span>
-                  <ChevronDown className={cn("w-3.5 h-3.5 text-gray-400 shrink-0 transition-transform", thrRsoOpen && "rotate-180")} />
-                </button>
-                {thrRsoOpen && (
-                  <div
-                    className="fixed z-50 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-lg shadow-xl"
-                    style={{ top: thrRsoMenu?.top ?? 0, left: thrRsoMenu?.left ?? 0, width: thrRsoMenu?.width ?? 280 }}
-                  >
-                    <div className="p-2 border-b border-gray-100 dark:border-slate-800">
-                      <input
-                        value={thrRsoSearch}
-                        onChange={(e) => setThrRsoSearch(e.target.value)}
-                        placeholder={t("transactions_report.threshold.rso_search_placeholder")}
-                        className="w-full px-3 py-1.5 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-md text-xs dark:text-gray-200 outline-none focus:border-primary-500 transition-all"
-                      />
-                    </div>
-                    <div
-                      className="overflow-y-auto overscroll-contain py-1"
-                      style={{ maxHeight: thrRsoMenu?.maxHeight }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setThrRsoId("");
-                          setThrRsoOpen(false);
-                        }}
-                        className="w-full px-3 py-2 text-xs text-left text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        {t("transactions_report.threshold.all_rso")}
-                      </button>
-                      {thrRsoOptions.length === 0 ? (
-                        <p className="px-3 py-4 text-xs text-center text-gray-400">{t("transactions_report.messages.no_entities")}</p>
-                      ) : (
-                        thrRsoOptions.map((e) => (
-                          <button
-                            key={e.id}
-                            type="button"
-                            onClick={() => {
-                              setThrRsoId(String(e.id));
-                              setThrRsoOpen(false);
-                              setThrRsoSearch("");
-                            }}
-                            className={cn(
-                              "w-full px-3 py-2 text-left hover:bg-gray-50 dark:hover:bg-slate-800 text-xs cursor-pointer",
-                              String(e.id) === thrRsoId ? "text-primary-600 dark:text-primary-400 font-bold" : "text-gray-700 dark:text-gray-200"
-                            )}
-                          >
-                            <p className={cn("font-medium", String(e.id) === thrRsoId ? "text-primary-600 dark:text-primary-400" : "")}>{e.name}</p>
-                            <p className="text-[11px] text-gray-400 dark:text-gray-400">
-                              {e.code}
-                              {e.itop_number ? <span> • {e.itop_number}</span> : null}
-                            </p>
-                          </button>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-            <div>
-              <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">{t("transactions_report.threshold.type_label")}</label>
-              <div className="flex items-center gap-1 bg-gray-100 dark:bg-slate-800 rounded-lg p-1">
-                {REPORT_TYPES.map((rt) => {
-                  const active = thrTypes.includes(rt);
-                  return (
-                    <button
-                      key={rt}
-                      onClick={() => toggleThrType(rt)}
-                      className={cn(
-                        "flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-bold transition-all cursor-pointer",
-                        active
-                          ? "bg-primary-500 text-white shadow-sm"
-                          : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:bg-gray-200/70 dark:hover:bg-slate-700/60"
-                      )}
-                    >
-                      <span className={cn("w-1.5 h-1.5 rounded-full", active ? "bg-white" : THR_TYPE_STYLES[rt].dot)} />
-                      {rt}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">{t("transactions_report.threshold.title")}</h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{t("transactions_report.threshold.subtitle")}</p>
+            <p className="text-[10px] text-gray-400 mt-1">{t("transactions_report.threshold.only_enabled")}</p>
           </div>
-
-          {thrTypes.length > 0 && (
-            <div className="mt-4">
-              <label className="text-[10px] font-bold text-gray-400 uppercase block mb-2">
-                {t("transactions_report.threshold.amounts_title")}
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                {thrTypes.map((rt) => {
-                  const st = THR_TYPE_STYLES[rt];
-                  return (
-                    <div
-                      key={rt}
-                      className="flex items-center gap-3 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 shadow-sm"
-                    >
-                      <span className={cn("inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-bold shrink-0", st.badge)}>
-                        <span className={cn("w-1.5 h-1.5 rounded-full", st.dot)} />
-                        {rt}
-                      </span>
-                      <div className="relative flex-1">
-                        <input
-                          type="number"
-                          min={0}
-                          value={thrAmounts[rt]}
-                          onChange={(e) => setThrAmounts((prev) => ({ ...prev, [rt]: e.target.value }))}
-                          placeholder={t("transactions_report.threshold.amount_placeholder")}
-                          className="w-full pl-9 pr-3 py-2 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 transition-all"
-                        />
-                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[10px] font-bold text-gray-400">BDT</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <div className="mt-3 flex items-center gap-2">
+          <div className="flex items-center gap-2">
             <button
-              onClick={applyThreshold}
-              disabled={thrLoading || !selectedHouseId}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-primary-500 text-white rounded-lg text-xs font-bold hover:bg-primary-600 transition-colors shadow-sm disabled:opacity-50"
+              onClick={openThresholdFilters}
+              title={t("transactions_report.threshold.filter_open")}
+              aria-label={t("transactions_report.threshold.filter_open")}
+              className="relative inline-flex items-center justify-center p-2.5 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 rounded-lg hover:border-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 transition-colors duration-200 shadow-sm cursor-pointer"
             >
-              <ListFilter className={cn("w-3.5 h-3.5", thrLoading && "animate-spin")} />
-              {t("transactions_report.threshold.apply")}
+              <SlidersHorizontal className="w-4 h-4" />
+              {thrTypes.length > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-primary-600 text-white text-[10px] font-semibold flex items-center justify-center">
+                  {thrTypes.length}
+                </span>
+              )}
             </button>
             <button
               onClick={handleThresholdExport}
               disabled={!selectedHouseId}
-              className="inline-flex items-center justify-center p-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50"
+              className="inline-flex items-center justify-center p-2.5 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
               title={t("transactions_report.actions.export")}
+              aria-label={t("transactions_report.actions.export")}
             >
               <Download className="w-4 h-4" />
             </button>
-            <span className="text-[10px] text-gray-400">{t("transactions_report.threshold.only_enabled")}</span>
           </div>
         </div>
 
@@ -1487,47 +1124,47 @@ export default function TransactionsReportPage() {
 
             {/* Desktop table */}
             <div className="hidden lg:block overflow-x-auto">
-              <table className="w-full text-left">
+              <table className="w-full text-left border-collapse border border-gray-200 dark:border-slate-800">
                 <thead>
                   <tr className="bg-gray-50/50 dark:bg-slate-800/50 text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest border-b border-gray-50 dark:border-slate-800">
-                    <th className="px-4 py-3">{t("transactions_report.threshold.columns.retailer")}</th>
-                    <th className="px-4 py-3">{t("transactions_report.threshold.columns.rso")}</th>
+                    <th className="px-4 py-3 border border-gray-200 dark:border-slate-800">{t("transactions_report.threshold.columns.retailer")}</th>
+                    <th className="px-4 py-3 border border-gray-200 dark:border-slate-800">{t("transactions_report.threshold.columns.rso")}</th>
                     {thrData.report_types.map((rt) => (
-                      <th key={rt} className="px-4 py-3 text-right">{rt}</th>
+                      <th key={rt} className="px-4 py-3 text-right border border-gray-200 dark:border-slate-800">{rt}</th>
                     ))}
-                    <th className="px-4 py-3 text-right">{t("transactions_report.threshold.columns.total")}</th>
-                    <th className="px-4 py-3 text-center">{t("transactions_report.threshold.columns.records")}</th>
-                    <th className="px-4 py-3 text-right">{t("transactions_report.threshold.columns.balance")}</th>
+                    <th className="px-4 py-3 border border-gray-200 dark:border-slate-800 text-right">{t("transactions_report.threshold.columns.total")}</th>
+                    <th className="px-4 py-3 border border-gray-200 dark:border-slate-800 text-center">{t("transactions_report.threshold.columns.records")}</th>
+                    <th className="px-4 py-3 border border-gray-200 dark:border-slate-800 text-right">{t("transactions_report.threshold.columns.balance")}</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-50 dark:divide-slate-800">
+                <tbody>
                   {thrData.data.map((r) => (
                     <tr key={r.retailer_id} className="hover:bg-gray-50/30 dark:hover:bg-slate-800/30 transition-colors">
-                      <td className="px-2 py-1.5">
+                      <td className="px-2 py-1.5 border border-gray-200 dark:border-slate-800">
                         <p className="font-medium text-gray-900 dark:text-gray-100">{r.retailer_name}</p>
                         <p className="text-[11px] text-gray-500 dark:text-gray-400 font-mono">
                           {r.retailer_code}
                           {r.itop_number ? <span> • {r.itop_number}</span> : null}
                         </p>
                       </td>
-                      <td className="px-2 py-1.5">
+                      <td className="px-2 py-1.5 border border-gray-200 dark:border-slate-800">
                         <span className="text-xs text-gray-600 dark:text-gray-300">{r.rso_name || "-"}</span>
                       </td>
                       {thrData.report_types.map((rt) => (
-                        <td key={rt} className="px-2 py-1.5 text-right">
+                        <td key={rt} className="px-2 py-1.5 text-right border border-gray-200 dark:border-slate-800">
                           <span className="text-xs font-semibold text-gray-700 dark:text-gray-200">{formatNumber(r.type_totals[rt] ?? 0)}</span>
                         </td>
                       ))}
-                      <td className="px-2 py-1.5 text-right">
+                      <td className="px-2 py-1.5 border border-gray-200 dark:border-slate-800 text-right">
                         <p className="font-bold text-gray-900 dark:text-gray-100">{formatNumber(r.total_value)}</p>
                         <p className="text-[11px] text-gray-500 dark:text-gray-400">BDT</p>
                       </td>
-                      <td className="px-2 py-1.5 text-center">
+                      <td className="px-2 py-1.5 border border-gray-200 dark:border-slate-800 text-center">
                         <span className="inline-flex items-center justify-center min-w-[2rem] px-2 py-1 rounded-md bg-gray-100 dark:bg-slate-800 text-xs font-semibold text-gray-600 dark:text-gray-300">
                           {formatNumber(r.record_count)}
                         </span>
                       </td>
-                      <td className="px-2 py-1.5 text-right">
+                      <td className="px-2 py-1.5 border border-gray-200 dark:border-slate-800 text-right">
                         <p className="font-bold text-gray-900 dark:text-gray-100">{formatNumber(r.balance ?? 0)}</p>
                         <p className="text-[11px] text-gray-500 dark:text-gray-400">BDT</p>
                       </td>
@@ -1567,6 +1204,392 @@ export default function TransactionsReportPage() {
           </>
         )}
       </div>
+
+      {/* Main report filter drawer */}
+      <AnimatePresence>
+        {filtersOpen && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={closeFilters}
+              className="fixed inset-0 z-[100] bg-black/30 backdrop-blur-sm"
+            />
+            <motion.aside
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={{ type: "spring", damping: 25, stiffness: 200 }}
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("transactions_report.filters.title")}
+              className="fixed inset-y-0 right-0 z-[101] w-full sm:max-w-md bg-white dark:bg-slate-900 shadow-2xl flex flex-col"
+            >
+              <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-gray-100 dark:border-slate-800">
+                <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                  {t("transactions_report.filters.title")}
+                </h2>
+                <button
+                  type="button"
+                  onClick={closeFilters}
+                  aria-label={t("common.close")}
+                  className="p-2 rounded-lg text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-600 dark:hover:text-gray-300 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+                {houses.length > 1 && (
+                  <div className="space-y-1.5">
+                    <label className="flex items-center gap-1.5 text-sm font-medium text-gray-700 dark:text-gray-300">
+                      <Building2 className="w-4 h-4 text-primary-500" />
+                      {t("transactions_report.filters.house")}
+                    </label>
+                    <select
+                      value={draftHouseId}
+                      onChange={(e) => {
+                        setDraftHouseId(e.target.value);
+                        setDraftEntity("");
+                      }}
+                      className="w-full px-3 py-2.5 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500/40 focus:border-primary-500 transition-colors cursor-pointer"
+                    >
+                      <option value="">{t("transactions_report.filters.house")}</option>
+                      {houses.map((h) => (
+                        <option key={h.id} value={h.id}>{h.display_name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {t("transactions_report.filters.report_type")}
+                  </label>
+                  <select
+                    value={draftReportType}
+                    onChange={(e) => {
+                      setDraftReportType(e.target.value as ReportType);
+                      setDraftEntity("");
+                    }}
+                    className="w-full min-h-11 rounded-xl border border-gray-200 bg-white px-3 text-sm text-gray-900 outline-none transition-colors focus:border-primary-500 focus:ring-2 focus:ring-primary-500/40 dark:border-slate-800 dark:bg-slate-900 dark:text-gray-100 cursor-pointer"
+                  >
+                    {REPORT_TYPES.map((rt) => (
+                      <option key={rt} value={rt}>{rt}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {t("transactions_report.filters.entity_type")}
+                  </label>
+                  <select
+                    value={draftEntityType}
+                    onChange={(e) => {
+                      setDraftEntityType(e.target.value as EntityType);
+                      setDraftEntity("");
+                    }}
+                    className="w-full min-h-11 rounded-xl border border-gray-200 bg-white px-3 text-sm text-gray-900 outline-none transition-colors focus:border-primary-500 focus:ring-2 focus:ring-primary-500/40 dark:border-slate-800 dark:bg-slate-900 dark:text-gray-100 cursor-pointer"
+                  >
+                    <option value="rso">{t("transactions_report.filters.rso")}</option>
+                    <option value="retailer">{t("transactions_report.filters.retailer")}</option>
+                  </select>
+                </div>
+
+                <EntitySelector
+                  label={t("transactions_report.filters.select_entity")}
+                  items={entities.map((e) => ({
+                    id: String(e.id),
+                    label: e.name,
+                    sublabel: [e.code, e.itop_number].filter(Boolean).join(" • ") || undefined,
+                  }))}
+                  selectedIds={draftEntity ? [draftEntity] : []}
+                  onChange={(ids) => setDraftEntity(ids.length ? String(ids[0]) : "")}
+                  placeholder={t("transactions_report.filters.select_entity")}
+                  searchPlaceholder={t("transactions_report.filters.search_placeholder")}
+                  emptyMessage={t("transactions_report.messages.no_entities")}
+                  noResultsMessage={t("transactions_report.messages.no_entities")}
+                  onSearchChange={setEntitySearch}
+                  remoteSearch
+                  single
+                  showSelectAll={false}
+                  clearLabel={t("common.clear")}
+                  disabled={!draftHouseId}
+                />
+
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {t("transactions_report.filters.period")}
+                  </label>
+                  <div className="inline-flex w-full items-center gap-1 bg-gray-100 dark:bg-slate-800 rounded-lg p-1">
+                    {(["day", "month", "range"] as TimeMode[]).map((tm) => (
+                      <button
+                        key={tm}
+                        type="button"
+                        onClick={() => setDraftTimeMode(tm)}
+                        className={cn(
+                          "flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-2 rounded-md text-[11px] font-bold transition-all whitespace-nowrap cursor-pointer",
+                          draftTimeMode === tm
+                            ? "bg-white dark:bg-slate-900 text-gray-900 dark:text-gray-100 shadow-sm"
+                            : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300",
+                        )}
+                      >
+                        {tm === "day" && <Calendar className="w-3.5 h-3.5" />}
+                        {tm === "month" && <CalendarDays className="w-3.5 h-3.5" />}
+                        {tm === "range" && <ListFilter className="w-3.5 h-3.5" />}
+                        {tm === "day" ? t("transactions_report.filters.day") : tm === "month" ? t("transactions_report.filters.month") : t("transactions_report.filters.range")}
+                      </button>
+                    ))}
+                  </div>
+
+                  {draftTimeMode === "day" && (
+                    <div className="pt-1.5">
+                      <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5">
+                        {t("transactions_report.filters.day")}
+                      </label>
+                      <input
+                        type="date"
+                        value={draftSingleDate}
+                        onChange={(e) => setDraftSingleDate(e.target.value)}
+                        className="w-full px-3 h-11 lg:h-9 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl text-sm dark:text-gray-200 outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-all"
+                      />
+                    </div>
+                  )}
+
+                  {draftTimeMode === "month" && (
+                    <div className="flex flex-col gap-2 pt-1.5">
+                      <select
+                        value={draftMonth}
+                        onChange={(e) => setDraftMonth(Number(e.target.value))}
+                        className="w-full px-2 h-11 lg:h-9 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl text-sm dark:text-gray-200 outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-all cursor-pointer"
+                      >
+                        {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                          <option key={m} value={m}>{getMonthName(m)}</option>
+                        ))}
+                      </select>
+                      <select
+                        value={draftYear}
+                        onChange={(e) => setDraftYear(Number(e.target.value))}
+                        className="w-full px-2 h-11 lg:h-9 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl text-sm dark:text-gray-200 outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-all cursor-pointer"
+                      >
+                        {Array.from({ length: 5 }, (_, i) => today.getFullYear() - 2 + i).map((y) => (
+                          <option key={y} value={y}>{y}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {draftTimeMode === "range" && (
+                    <div className="pt-1">
+                      <DateRangePicker
+                        label={t("transactions_report.filters.range")}
+                        value={{ from: draftStartDate || null, to: draftEndDate || null }}
+                        onChange={(range) => {
+                          setDraftStartDate(range.from ?? "");
+                          setDraftEndDate(range.to ?? "");
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="px-5 py-4 border-t border-gray-100 dark:border-slate-800 flex items-center gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={clearMainFilters}
+                  className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-gray-200 bg-white px-4 py-2.5 text-sm font-medium text-gray-600 transition-all hover:bg-gray-50 dark:border-slate-700 dark:bg-slate-800 dark:text-gray-300 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  {t("transactions_report.filters.clear")}
+                </button>
+                <button
+                  type="button"
+                  onClick={applyFilters}
+                  disabled={!draftHouseId}
+                  className={cn(
+                    "inline-flex min-h-11 flex-1 items-center justify-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium transition-all disabled:cursor-not-allowed",
+                    draftHouseId
+                      ? "bg-primary-600 text-white hover:bg-primary-700 shadow-sm shadow-primary-600/25 active:scale-[0.98] cursor-pointer"
+                      : "bg-gray-200 dark:bg-slate-700 text-gray-500 dark:text-gray-400",
+                  )}
+                >
+                  <Search className="w-4 h-4" />
+                  {t("transactions_report.filters.apply")}
+                </button>
+              </div>
+            </motion.aside>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* Threshold report filter drawer */}
+      <AnimatePresence>
+        {thrFiltersOpen && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={closeThresholdFilters}
+              className="fixed inset-0 z-[100] bg-black/30 backdrop-blur-sm"
+            />
+            <motion.aside
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={{ type: "spring", damping: 25, stiffness: 200 }}
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("transactions_report.threshold.filters_title")}
+              className="fixed inset-y-0 right-0 z-[101] w-full sm:max-w-md bg-white dark:bg-slate-900 shadow-2xl flex flex-col"
+            >
+              <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-gray-100 dark:border-slate-800">
+                <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                  {t("transactions_report.threshold.filters_title")}
+                </h2>
+                <button
+                  type="button"
+                  onClick={closeThresholdFilters}
+                  aria-label={t("common.close")}
+                  className="p-2 rounded-lg text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-600 dark:hover:text-gray-300 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+                <DateRangePicker
+                  label={t("transactions_report.threshold.date_range")}
+                  value={{ from: draftThrFrom || null, to: draftThrTo || null }}
+                  onChange={(range) => {
+                    setDraftThrFrom(range.from ?? "");
+                    setDraftThrTo(range.to ?? "");
+                  }}
+                />
+
+                <EntitySelector
+                  label={t("transactions_report.threshold.rso_label")}
+                  items={[
+                    { id: "", label: t("transactions_report.threshold.all_rso") },
+                    ...thrRsoOptions.map((e) => ({
+                      id: String(e.id),
+                      label: e.name,
+                      sublabel: [e.code, e.itop_number].filter(Boolean).join(" • ") || undefined,
+                    })),
+                  ]}
+                  selectedIds={[draftThrRsoId]}
+                  onChange={(ids) => setDraftThrRsoId(ids.length ? String(ids[0]) : "")}
+                  placeholder={t("transactions_report.threshold.all_rso")}
+                  searchPlaceholder={t("transactions_report.threshold.rso_search_placeholder")}
+                  emptyMessage={t("transactions_report.messages.no_entities")}
+                  noResultsMessage={t("transactions_report.messages.no_entities")}
+                  onSearchChange={setThrRsoSearch}
+                  remoteSearch
+                  single
+                  showSelectAll={false}
+                  clearLabel={t("common.clear")}
+                  disabled={!selectedHouseId}
+                />
+
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {t("transactions_report.threshold.type_label")}
+                  </label>
+                  <div className="flex items-center gap-1 bg-gray-100 dark:bg-slate-800 rounded-lg p-1">
+                    {REPORT_TYPES.map((rt) => {
+                      const active = draftThrTypes.includes(rt);
+                      return (
+                        <button
+                          key={rt}
+                          type="button"
+                          onClick={() => toggleDraftThrType(rt)}
+                          className={cn(
+                            "flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-2 rounded-md text-[11px] font-bold transition-all cursor-pointer",
+                            active
+                              ? "bg-primary-500 text-white shadow-sm"
+                              : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:bg-gray-200/70 dark:hover:bg-slate-700/60",
+                          )}
+                        >
+                          <span className={cn("w-1.5 h-1.5 rounded-full", active ? "bg-white" : THR_TYPE_STYLES[rt].dot)} />
+                          {rt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {draftThrTypes.length > 0 && (
+                  <div className="space-y-2">
+                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {t("transactions_report.threshold.amounts_title")}
+                    </label>
+                    {draftThrTypes.map((rt) => {
+                      const st = THR_TYPE_STYLES[rt];
+                      return (
+                        <div
+                          key={rt}
+                          className="flex items-center gap-3 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 shadow-sm"
+                        >
+                          <span className={cn("inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-bold shrink-0", st.badge)}>
+                            <span className={cn("w-1.5 h-1.5 rounded-full", st.dot)} />
+                            {rt}
+                          </span>
+                          <div className="relative flex-1">
+                            <input
+                              type="number"
+                              min={0}
+                              value={draftThrAmounts[rt]}
+                              onChange={(e) => setDraftThrAmounts((prev) => ({ ...prev, [rt]: e.target.value }))}
+                              placeholder={t("transactions_report.threshold.amount_placeholder")}
+                              className="w-full pl-9 pr-3 py-2 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 transition-all"
+                            />
+                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[10px] font-bold text-gray-400">BDT</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-4 border-t border-gray-100 dark:border-slate-800 flex items-center gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = new Date();
+                    setDraftThrTypes([]);
+                    setDraftThrAmounts({ C2C: "0", C2S: "0", Balance: "0" });
+                    setDraftThrRsoId("");
+                    setDraftThrFrom(toDateStr(new Date(now.getFullYear(), now.getMonth(), 1)));
+                    setDraftThrTo(toDateStr(now));
+                  }}
+                  className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-gray-200 bg-white px-4 py-2.5 text-sm font-medium text-gray-600 transition-all hover:bg-gray-50 dark:border-slate-700 dark:bg-slate-800 dark:text-gray-300 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  {t("transactions_report.filters.clear")}
+                </button>
+                <button
+                  type="button"
+                  onClick={applyThreshold}
+                  disabled={!selectedHouseId || thrLoading}
+                  className={cn(
+                    "inline-flex min-h-11 flex-1 items-center justify-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium transition-all disabled:cursor-not-allowed",
+                    selectedHouseId
+                      ? "bg-primary-600 text-white hover:bg-primary-700 shadow-sm shadow-primary-600/25 active:scale-[0.98] cursor-pointer"
+                      : "bg-gray-200 dark:bg-slate-700 text-gray-500 dark:text-gray-400",
+                  )}
+                >
+                  <Search className="w-4 h-4" />
+                  {t("transactions_report.threshold.apply")}
+                </button>
+              </div>
+            </motion.aside>
+          </>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
