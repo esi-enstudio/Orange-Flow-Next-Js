@@ -126,6 +126,10 @@ function formatDate(dateStr: string | null, lang: string): string {
   return dt.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 }
 
+// Employee types offered by the assisted-code filter (values match
+// `employees.employee_type`).
+const ASSISTED_EMPLOYEE_TYPES = ["rso", "bp"] as const;
+
 // ── Skeletons ──
 
 const SkeletonCard = () => (
@@ -243,6 +247,11 @@ export default function GAQueryPage() {
   const [rsoSelected, setRsoSelected] = useState<string[]>([]);
   const [loadingRso, setLoadingRso] = useState(false);
 
+  // Assisted-code filter: when enabled, only activations whose retailer code is an
+  // employee's assisted code are returned; the type list narrows it to RSO / BP.
+  const [assistedOnly, setAssistedOnly] = useState(false);
+  const [assistedTypes, setAssistedTypes] = useState<string[]>([]);
+
   const [selectedProductCodes, setSelectedProductCodes] = useState<string[]>([]);
 
   const [summary, setSummary] = useState<SummaryData | null>(null);
@@ -344,7 +353,7 @@ export default function GAQueryPage() {
     async (
       retIds: string[],
       page: number = 1,
-      overrides?: { sortBy?: string; sortOrder?: "asc" | "desc"; filters?: Record<string, string> }
+      overrides?: { sortBy?: string; sortOrder?: "asc" | "desc"; filters?: Record<string, string>; search?: string }
     ) => {
       setLoading(true);
       try {
@@ -352,12 +361,17 @@ export default function GAQueryPage() {
           start_date: startDate,
           end_date: endDate,
           page,
-          per_page: 50,
+          per_page: 10,
           sort_order: overrides?.sortOrder ?? sortOrder,
         };
         if (overrides?.sortBy ?? sortBy) params.sort_by = overrides?.sortBy ?? sortBy;
         if (retIds.length > 0) params.retailer_ids = retIds.join(",");
-        if (searchText) params.search = searchText;
+        const searchValue = overrides?.search ?? searchText;
+        if (searchValue) params.search = searchValue;
+        if (assistedOnly) {
+          params.assisted_only = "true";
+          if (assistedTypes.length > 0) params.assisted_types = assistedTypes.join(",");
+        }
 
         const activeFilters = overrides?.filters ?? columnFilters;
         Object.entries(activeFilters).forEach(([key, value]) => {
@@ -378,29 +392,42 @@ export default function GAQueryPage() {
         setLoading(false);
       }
     },
-    [selectedHouseId, startDate, endDate, searchText, sortBy, sortOrder, columnFilters, t]
+    [selectedHouseId, startDate, endDate, searchText, sortBy, sortOrder, columnFilters, assistedOnly, assistedTypes, t]
   );
 
   // ── Fetch summary ──
   const fetchSummary = useCallback(
-    async (retIds: string[]) => {
+    async (
+      retIds: string[],
+      overrides?: { search?: string; filters?: Record<string, string> }
+    ) => {
       try {
         const headers: Record<string, string> = {};
         if (selectedHouseId) headers["X-House-ID"] = selectedHouseId;
-        const res = await apiClient.get("ga-query/summary", {
-          params: {
-            ...(retIds.length > 0 ? { retailer_ids: retIds.join(",") } : {}),
-            start_date: startDate,
-            end_date: endDate,
-          },
-          headers,
+
+        const params: Record<string, string | number> = {
+          ...(retIds.length > 0 ? { retailer_ids: retIds.join(",") } : {}),
+          start_date: startDate,
+          end_date: endDate,
+        };
+        const searchValue = overrides?.search ?? searchText;
+        if (searchValue) params.search = searchValue;
+        const activeFilters = overrides?.filters ?? columnFilters;
+        Object.entries(activeFilters).forEach(([key, value]) => {
+          if (value) params[`f_${key}`] = value;
         });
+        if (assistedOnly) {
+          params.assisted_only = "true";
+          if (assistedTypes.length > 0) params.assisted_types = assistedTypes.join(",");
+        }
+
+        const res = await apiClient.get("ga-query/summary", { params, headers });
         setSummary(res.data || null);
       } catch {
         setSummary(null);
       }
     },
-    [selectedHouseId, startDate, endDate]
+    [selectedHouseId, startDate, endDate, assistedOnly, assistedTypes, searchText, columnFilters]
   );
 
   // ── Apply handler ──
@@ -412,8 +439,13 @@ export default function GAQueryPage() {
     setSearchText("");
     setSortBy("");
     setSortOrder("desc");
-    fetchActivations(selectedRetailerIds, 1, { sortBy: "", sortOrder: "desc", filters: columnFilters });
-    fetchSummary(selectedRetailerIds);
+    fetchActivations(selectedRetailerIds, 1, {
+      sortBy: "",
+      sortOrder: "desc",
+      filters: columnFilters,
+      search: "",
+    });
+    fetchSummary(selectedRetailerIds, { search: "", filters: columnFilters });
     return true;
   };
 
@@ -463,6 +495,12 @@ export default function GAQueryPage() {
           ...(selectedRetailerIds.length > 0 ? { retailer_ids: selectedRetailerIds.join(",") } : {}),
           start_date: startDate,
           end_date: endDate,
+          ...(assistedOnly
+            ? {
+                assisted_only: "true",
+                ...(assistedTypes.length > 0 ? { assisted_types: assistedTypes.join(",") } : {}),
+              }
+            : {}),
         },
         headers,
         responseType: "blob",
@@ -492,6 +530,31 @@ export default function GAQueryPage() {
     setSelectedProductCodes(vals);
     handleColumnFilter("product", vals.join(","));
   };
+
+  // ── Clear every filter back to defaults (house selection is kept) ──
+  const handleClearFilters = () => {
+    const now = new Date();
+    setRetailerSearch("");
+    setSelectedRetailerIds([]);
+    setRetailers([]);
+    setRsoSelected([]);
+    setAssistedOnly(false);
+    setAssistedTypes([]);
+    setSelectedProductCodes([]);
+    setColumnFilters({});
+    setSearchText("");
+    setSortBy("");
+    setSortOrder("desc");
+    setStartDate(toDateStr(new Date(now.getFullYear(), now.getMonth(), 1)));
+    setEndDate(toDateStr(now));
+    setActivations([]);
+    setSummary(null);
+    setPagination(null);
+    setExpandedId(null);
+  };
+
+  const activeFilterCount =
+    Object.values(columnFilters).filter(Boolean).length + (assistedOnly ? 1 : 0);
 
   // ── Render ──
   if (authLoading) {
@@ -565,7 +628,12 @@ export default function GAQueryPage() {
                 </div>
                 <span className="text-xs font-medium text-gray-500 dark:text-gray-400">{t("ga_query.total_activations")}</span>
               </div>
-              <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">{formatNumber(summary.total_activations)}</p>
+              <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">
+                {/* Always the count of the record set currently shown — the
+                    activations query applies every filter (search, employee,
+                    product, assisted, retailer, dates), unlike the summary API. */}
+                {formatNumber(pagination?.total ?? summary.total_activations)}
+              </p>
             </div>
             <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm p-4 sm:p-5">
               <div className="flex items-center gap-2 mb-2">
@@ -629,6 +697,7 @@ export default function GAQueryPage() {
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         fetchActivations(selectedRetailerIds, 1);
+                        fetchSummary(selectedRetailerIds);
                       }
                     }}
                     placeholder={t("ga_query.filter.search_placeholder")}
@@ -647,9 +716,9 @@ export default function GAQueryPage() {
                   className="relative shrink-0 p-2.5 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-600 dark:text-gray-300 hover:border-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 transition-colors duration-200 cursor-pointer"
                 >
                   <SlidersHorizontal className="w-4 h-4" />
-                  {Object.values(columnFilters).filter(Boolean).length > 0 && (
+                  {activeFilterCount > 0 && (
                     <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-primary-600 text-white text-[10px] font-semibold flex items-center justify-center">
-                      {Object.values(columnFilters).filter(Boolean).length}
+                      {activeFilterCount}
                     </span>
                   )}
                 </button>
@@ -827,58 +896,39 @@ export default function GAQueryPage() {
 
           {/* Pagination */}
           {pagination && pagination.total_pages > 1 && (
-            <div className="px-4 sm:px-6 py-3 border-t border-gray-100 dark:border-slate-800 flex items-center justify-between">
-              <span className="text-xs text-gray-500 dark:text-gray-400">
-                Page {pagination.page} of {pagination.total_pages} ({formatNumber(pagination.total)} total)
-              </span>
-              <div className="flex items-center gap-1">
+            <div className="px-4 sm:px-6 py-3 border-t border-gray-100 dark:border-slate-800 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                {t("ga_query.showing_results", {
+                  start:
+                    pagination.total === 0
+                      ? 0
+                      : (pagination.page - 1) * pagination.per_page + 1,
+                  end: Math.min(pagination.page * pagination.per_page, pagination.total),
+                  total: formatNumber(pagination.total),
+                })}
+              </p>
+              <div className="flex items-center gap-2 self-end sm:self-auto">
                 <button
+                  type="button"
                   onClick={() => handlePageChange(pagination.page - 1)}
                   disabled={!pagination.has_prev}
-                  className={cn(
-                    "p-2 rounded-lg transition-colors cursor-pointer",
-                    pagination.has_prev
-                      ? "hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-gray-300"
-                      : "text-gray-300 dark:text-gray-600 cursor-not-allowed"
-                  )}
+                  aria-label={t("ga_query.prev_page")}
+                  className="flex size-11 sm:size-9 items-center justify-center rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-600 dark:text-gray-300 shadow-sm transition-all hover:bg-gray-50 dark:hover:bg-slate-700 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                {Array.from({ length: Math.min(pagination.total_pages, 5) }).map((_, i) => {
-                  let pageNum: number;
-                  if (pagination.total_pages <= 5) {
-                    pageNum = i + 1;
-                  } else if (pagination.page <= 3) {
-                    pageNum = i + 1;
-                  } else if (pagination.page >= pagination.total_pages - 2) {
-                    pageNum = pagination.total_pages - 4 + i;
-                  } else {
-                    pageNum = pagination.page - 2 + i;
-                  }
-                  return (
-                    <button
-                      key={pageNum}
-                      onClick={() => handlePageChange(pageNum)}
-                      className={cn(
-                        "w-8 h-8 rounded-lg text-xs font-medium transition-colors cursor-pointer",
-                        pageNum === pagination.page
-                          ? "bg-primary-600 text-white shadow-sm"
-                          : "hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-gray-300"
-                      )}
-                    >
-                      {pageNum}
-                    </button>
-                  );
-                })}
+                <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                  {t("ga_query.page_info", {
+                    page: pagination.page,
+                    total: pagination.total_pages,
+                  })}
+                </span>
                 <button
+                  type="button"
                   onClick={() => handlePageChange(pagination.page + 1)}
                   disabled={!pagination.has_next}
-                  className={cn(
-                    "p-2 rounded-lg transition-colors cursor-pointer",
-                    pagination.has_next
-                      ? "hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-gray-300"
-                      : "text-gray-300 dark:text-gray-600 cursor-not-allowed"
-                  )}
+                  aria-label={t("ga_query.next_page")}
+                  className="flex size-11 sm:size-9 items-center justify-center rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-600 dark:text-gray-300 shadow-sm transition-all hover:bg-gray-50 dark:hover:bg-slate-700 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -939,6 +989,8 @@ export default function GAQueryPage() {
                       setProductCodes([]);
                       setSelectedProductCodes([]);
                       setRsoSelected([]);
+                      setAssistedOnly(false);
+                      setAssistedTypes([]);
                       setSummary(null);
                       setPagination(null);
                     }}
@@ -1005,6 +1057,43 @@ export default function GAQueryPage() {
                   selectedLabel={t("ga_query.selected")}
                 />
 
+                {/* Assisted-code filter */}
+                <div className="space-y-3 rounded-xl border border-gray-200 bg-gray-50/60 p-3 dark:border-slate-700 dark:bg-slate-800/40">
+                  <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-medium text-gray-700 dark:text-gray-200">
+                    <input
+                      type="checkbox"
+                      checked={assistedOnly}
+                      onChange={(event) => {
+                        setAssistedOnly(event.target.checked);
+                        if (!event.target.checked) setAssistedTypes([]);
+                      }}
+                      className="size-4 cursor-pointer accent-primary-600"
+                    />
+                    {t("ga_query.filter.assisted_only")}
+                  </label>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    {t("ga_query.filter.assisted_only_hint")}
+                  </p>
+                  {assistedOnly && (
+                    <EntitySelector
+                      label={t("ga_query.filter.assisted_type")}
+                      items={ASSISTED_EMPLOYEE_TYPES.map((type) => ({
+                        id: type,
+                        label: t(`ga_query.filter.assisted_type_${type}`),
+                      }))}
+                      selectedIds={assistedTypes}
+                      onChange={(ids) => setAssistedTypes(ids.map(String))}
+                      placeholder={t("ga_query.filter.assisted_type_placeholder")}
+                      searchPlaceholder={t("ga_query.filter.assisted_type_placeholder")}
+                      emptyMessage={t("ga_query.no_assisted_types")}
+                      noResultsMessage={t("ga_query.no_assisted_types")}
+                      selectAllLabel={t("common.select_all")}
+                      clearLabel={t("common.clear")}
+                      selectedLabel={t("ga_query.selected")}
+                    />
+                  )}
+                </div>
+
                 {/* Product Multi-Select */}
                 <EntitySelector
                   label={t("ga_query.table.product")}
@@ -1025,14 +1114,22 @@ export default function GAQueryPage() {
                 />
               </div>
 
-              <div className="px-5 py-4 border-t border-gray-100 dark:border-slate-800">
+              <div className="px-5 py-4 border-t border-gray-100 dark:border-slate-800 flex items-center gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-gray-200 bg-white px-4 py-2.5 text-sm font-medium text-gray-600 transition-all hover:bg-gray-50 disabled:cursor-not-allowed dark:border-slate-700 dark:bg-slate-800 dark:text-gray-300 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  {t("ga_query.clear_filters")}
+                </button>
                 <button
                   onClick={() => {
                     if (handleApply()) setFiltersOpen(false);
                   }}
                   disabled={!selectedHouseId || loading}
                   className={cn(
-                    "w-full inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium transition-all disabled:cursor-not-allowed",
+                    "inline-flex min-h-11 flex-1 items-center justify-center gap-2 px-6 py-2.5 rounded-lg text-sm font-medium transition-all disabled:cursor-not-allowed",
                     selectedHouseId
                       ? "bg-primary-600 text-white hover:bg-primary-700 shadow-sm shadow-primary-600/25 active:scale-[0.98] cursor-pointer"
                       : "bg-gray-200 dark:bg-slate-700 text-gray-500 dark:text-gray-400"

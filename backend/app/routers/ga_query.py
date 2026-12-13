@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import Optional, List
 from datetime import datetime, date
 
@@ -35,6 +36,69 @@ def _parse_ids(raw: Optional[str]) -> Optional[List[int]]:
         return None
     ids = [int(x.strip()) for x in raw.split(",") if x.strip().isdigit()]
     return ids or None
+
+
+# Employee types allowed in `assisted_types` (e.g. "rso", "bp"). The column is a
+# short lower-case slug; anything else is rejected instead of hitting the DB.
+_ASSISTED_TYPE_RE = re.compile(r"^[a-z][a-z_]{0,29}$")
+
+
+def _parse_assisted_types(raw: Optional[str]) -> Optional[List[str]]:
+    """Parse `assisted_types` (comma-separated employee types), de-duplicated.
+
+    Returns None when nothing was given. Raises 400 for malformed values so a
+    typo cannot silently widen the result set.
+    """
+    if not raw:
+        return None
+    values = [v.strip().lower() for v in raw.split(",") if v.strip()]
+    if not values:
+        return None
+    invalid = [v for v in values if not _ASSISTED_TYPE_RE.match(v)]
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid assisted_types value. Use comma-separated employee types such as rso,bp",
+        )
+    return list(dict.fromkeys(values))
+
+
+def _apply_assisted_filter(
+    query,
+    assisted_only: bool,
+    assisted_types: Optional[str],
+    header_house_id: Optional[int],
+    current_user: User,
+):
+    """Restrict activations to retailers that are an employee's assisted code.
+
+    Mirrors the auto-marking rule (see `retailer_marking_auto_service`): only an
+    **Active** employee's non-empty `assisted_retailer_code` counts, and the type
+    can be narrowed to one or more employee types (RSO / BP).
+    """
+    if not assisted_only:
+        return query
+
+    employee_types = _parse_assisted_types(assisted_types)
+
+    assisted_codes = select(Employee.assisted_retailer_code).where(
+        Employee.assisted_retailer_code.isnot(None),
+        Employee.assisted_retailer_code != "",
+        func.lower(func.coalesce(Employee.status, "")) == "active",
+    )
+    if employee_types:
+        assisted_codes = assisted_codes.where(
+            func.lower(func.coalesce(Employee.employee_type, "")).in_(employee_types)
+        )
+
+    if header_house_id:
+        assisted_codes = assisted_codes.where(Employee.house_id == header_house_id)
+    elif not is_admin_user(current_user):
+        user_house_ids = [h.id for h in current_user.houses]
+        if user_house_ids:
+            assisted_codes = assisted_codes.where(Employee.house_id.in_(user_house_ids))
+
+    return query.where(Activation.retailer_code.in_(assisted_codes))
 
 
 @router.get("/retailers")
@@ -99,12 +163,14 @@ async def get_ga_query_activations(
     product_codes: Optional[str] = None,
     search: Optional[str] = None,
     page: int = Query(1, ge=1),
-    per_page: int = Query(50, ge=1, le=200),
+    per_page: int = Query(10, ge=1, le=200),
     sort_by: Optional[str] = Query(None, description="Column to sort by: activation_date, retailer, rso, sim_msisdn, product, selling_price"),
     sort_order: str = Query("desc", description="asc or desc"),
     f_rso: Optional[str] = None,
     f_sim_msisdn: Optional[str] = None,
     f_product: Optional[str] = None,
+    assisted_only: bool = False,
+    assisted_types: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(has_permission("ga_query.view")),
     header_house_id: Optional[int] = Depends(get_house_context),
@@ -207,6 +273,10 @@ async def get_ga_query_activations(
         codes_list = [c.strip() for c in f_product.split(",") if c.strip()]
         if codes_list:
             query = query.where(Activation.product_code.in_(codes_list))
+
+    query = _apply_assisted_filter(
+        query, assisted_only, assisted_types, header_house_id, current_user
+    )
 
     count_query = select(func.count()).select_from(query.subquery())
     total_result = await db.execute(count_query)
@@ -362,6 +432,8 @@ async def export_ga_query(
     end_date: Optional[str] = None,
     product_code: Optional[str] = None,
     product_codes: Optional[str] = None,
+    assisted_only: bool = False,
+    assisted_types: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(has_permission("ga_query.export")),
     header_house_id: Optional[int] = Depends(get_house_context),
@@ -405,6 +477,10 @@ async def export_ga_query(
         if codes_list:
             query = query.where(Activation.product_code.in_(codes_list))
 
+    query = _apply_assisted_filter(
+        query, assisted_only, assisted_types, header_house_id, current_user
+    )
+
     result = await db.execute(query.order_by(Activation.activation_date.desc(), Activation.id.desc()))
     records = result.scalars().unique().all()
 
@@ -433,11 +509,21 @@ async def get_ga_query_summary(
     retailer_ids: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    search: Optional[str] = None,
+    f_rso: Optional[str] = None,
+    f_sim_msisdn: Optional[str] = None,
+    f_product: Optional[str] = None,
+    assisted_only: bool = False,
+    assisted_types: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(has_permission("ga_query.view")),
     header_house_id: Optional[int] = Depends(get_house_context),
 ):
-    """Get summary stats for the query results."""
+    """Get summary stats for the query results.
+
+    Accepts the same search / per-column / assisted filters as `/activations`
+    so the cards always describe the same record set as the table.
+    """
     cache_key = cache_service.cache_key(
         GA_QUERY_CACHE_PREFIX,
         "summary",
@@ -451,7 +537,11 @@ async def get_ga_query_summary(
 
     ids = _parse_ids(retailer_ids)
 
-    base = select(Activation.id, Activation.product_code, Activation.activation_date)
+    base = (
+        select(Activation.id, Activation.product_code, Activation.activation_date)
+        .outerjoin(Activation.retailer)
+        .outerjoin(Retailer.employee)
+    )
     if ids:
         base = base.where(Activation.retailer_id.in_(ids))
     elif retailer_id:
@@ -478,6 +568,43 @@ async def get_ga_query_summary(
             base = base.where(Activation.activation_date <= ed)
         except ValueError:
             pass
+
+    if search:
+        pattern = f"%{search}%"
+        base = base.where(
+            or_(
+                Activation.sim_no.ilike(pattern),
+                Activation.msisdn.ilike(pattern),
+                Activation.product_name.ilike(pattern),
+                Activation.bts_code.ilike(pattern),
+            )
+        )
+
+    if f_rso:
+        rso_values = [v.strip() for v in f_rso.split(",") if v.strip()]
+        if rso_values:
+            base = base.where(
+                or_(
+                    Employee.employee_name.in_(rso_values),
+                    Employee.dms_code.in_(rso_values),
+                    Employee.employee_id.in_(rso_values),
+                )
+            )
+
+    if f_sim_msisdn:
+        pattern = f"%{f_sim_msisdn}%"
+        base = base.where(
+            or_(Activation.sim_no.ilike(pattern), Activation.msisdn.ilike(pattern))
+        )
+
+    if f_product:
+        codes_list = [c.strip() for c in f_product.split(",") if c.strip()]
+        if codes_list:
+            base = base.where(Activation.product_code.in_(codes_list))
+
+    base = _apply_assisted_filter(
+        base, assisted_only, assisted_types, header_house_id, current_user
+    )
 
     sub = base.subquery()
 
