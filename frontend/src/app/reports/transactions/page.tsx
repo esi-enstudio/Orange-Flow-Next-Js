@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, Fragment } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import apiClient from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -10,6 +10,7 @@ import {
   SlidersHorizontal, X, Search, Home, BarChart3,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
@@ -195,7 +196,7 @@ export default function TransactionsReportPage() {
   const [selectedEntity, setSelectedEntity] = useState<string>("");
   const [entitySearch, setEntitySearch] = useState<string>("");
 
-  const [timeMode, setTimeMode] = useState<TimeMode>("month");
+  const [timeMode, setTimeMode] = useState<TimeMode | "">("");
   const [month, setMonth] = useState(today.getMonth() + 1);
   const [year, setYear] = useState(today.getFullYear());
   const [singleDate, setSingleDate] = useState(toDateStr(today));
@@ -219,7 +220,7 @@ export default function TransactionsReportPage() {
   const [data, setData] = useState<ReportData | null>(null);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [detailDate, setDetailDate] = useState<string | null>(null);
 
   const [thrFrom, setThrFrom] = useState(toDateStr(new Date(today.getFullYear(), today.getMonth(), 1)));
   const [thrTo, setThrTo] = useState(toDateStr(today));
@@ -242,8 +243,9 @@ export default function TransactionsReportPage() {
   const [draftThrRsoId, setDraftThrRsoId] = useState<string>("");
 
   const dateRange = useMemo<{ start: string; end: string }>(() => {
+    // No period applied yet (or month mode): the report defaults to the current month.
+    if (!timeMode || timeMode === "month") return monthRange(month, year);
     if (timeMode === "day") return { start: singleDate, end: singleDate };
-    if (timeMode === "month") return monthRange(month, year);
     return { start: startDate, end: endDate };
   }, [timeMode, singleDate, month, year, startDate, endDate]);
 
@@ -411,7 +413,7 @@ export default function TransactionsReportPage() {
 
   const changePage = (p: number) => {
     setPage(p);
-    setExpandedId(null);
+    setDetailDate(null);
   };
 
   const fetchThreshold = useCallback(async (targetPage: number, overrides?: ThresholdQuery) => {
@@ -456,7 +458,7 @@ export default function TransactionsReportPage() {
     setDraftReportType(reportType);
     setDraftEntityType(entityType);
     setDraftEntity(selectedEntity);
-    setDraftTimeMode("");
+    setDraftTimeMode(timeMode);
     setDraftMonth(month);
     setDraftYear(year);
     setDraftSingleDate(singleDate);
@@ -504,7 +506,7 @@ export default function TransactionsReportPage() {
     setStartDate(draftStartDate);
     setEndDate(draftEndDate);
     setPage(1);
-    setExpandedId(null);
+    setDetailDate(null);
     closeFilters();
   };
 
@@ -513,7 +515,7 @@ export default function TransactionsReportPage() {
     setDraftReportType("C2C");
     setDraftEntityType("rso");
     setDraftEntity("");
-    setDraftTimeMode("");
+    setDraftTimeMode("month");
     setDraftMonth(now.getMonth() + 1);
     setDraftYear(now.getFullYear());
     setDraftSingleDate(toDateStr(now));
@@ -631,10 +633,12 @@ export default function TransactionsReportPage() {
     return <AccessDenied />;
   }
 
+  const detailGroup = data?.data.find((g) => g.date === detailDate) ?? null;
+
   const activeFilterCount =
     (reportType !== "C2C" ? 1 : 0) +
     (selectedEntity ? 1 : 0) +
-    (timeMode !== "month" ? 1 : 0) +
+    (timeMode !== "" && timeMode !== "month" ? 1 : 0) +
     (timeMode === "month" && (month !== today.getMonth() + 1 || year !== today.getFullYear()) ? 1 : 0);
 
   // Daily Transactions "Retailers" column shows "active / total enabled" for the
@@ -804,12 +808,11 @@ export default function TransactionsReportPage() {
             {/* Mobile accordion */}
             <div className="lg:hidden divide-y divide-gray-50 dark:divide-slate-800">
               {data.data.map((g) => {
-                const isOpen = expandedId === g.date;
                 return (
                   <div key={g.date}>
                     <button
-                      onClick={() => setExpandedId(isOpen ? null : g.date)}
-                      className="w-full flex items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-gray-50/30 dark:hover:bg-slate-800/30"
+                      onClick={() => setDetailDate(g.date)}
+                      className="w-full flex items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-gray-50/30 dark:hover:bg-slate-800/30 cursor-pointer"
                     >
                       <div className="w-9 h-9 rounded-lg bg-primary-50 dark:bg-primary-500/10 flex items-center justify-center shrink-0">
                         <Calendar className="w-4 h-4 text-primary-500" />
@@ -824,27 +827,13 @@ export default function TransactionsReportPage() {
                         </p>
                       </div>
                       <div className="text-right shrink-0">
-                        <p className="text-sm font-bold text-gray-900 dark:text-gray-100">{formatNumber(g.total_value)}</p>
-                        <p className="text-[10px] text-gray-400">BDT</p>
+                        <p className="text-sm font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">
+                          <span className="text-[10px] font-semibold text-gray-500 dark:text-gray-400 mr-1">BDT</span>
+                          {formatNumber(g.total_value)}
+                        </p>
                       </div>
-                      <ChevronDown className={cn("w-4 h-4 text-gray-400 shrink-0 transition-transform duration-200", isOpen && "rotate-180")} />
+                      <ChevronRight className="w-4 h-4 text-gray-400 shrink-0" />
                     </button>
-                    {isOpen && (
-                      <div className="px-4 pb-4 pt-1 space-y-2">
-                        {g.retailers.map((r) => (
-                          <div key={r.retailer_id} className="flex items-center justify-between py-1.5 border-t border-gray-50 dark:border-slate-800 text-sm">
-                            <div className="min-w-0 pr-3">
-                              <p className="font-semibold text-gray-900 dark:text-gray-100 truncate">{r.retailer_name}</p>
-                              <p className="text-[11px] text-gray-400 font-mono">
-                                {r.retailer_code}
-                                {r.itop_number ? <span> • {r.itop_number}</span> : null}
-                              </p>
-                            </div>
-                            <span className="font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap">{formatNumber(r.value)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 );
               })}
@@ -868,64 +857,41 @@ export default function TransactionsReportPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.data.map((g) => {
-                    const isOpen = expandedId === g.date;
-                    return (
-                      <Fragment key={g.date}>
-                        <tr className="hover:bg-gray-50/30 dark:hover:bg-slate-800/30 transition-colors">
-                          <td className="px-2 py-1 border border-gray-200 dark:border-slate-800">
-                            <p className="font-medium text-gray-900 dark:text-gray-100">{formatDate(g.date, language)}</p>
-                          </td>
-                          <td className="px-2 py-1 border border-gray-200 dark:border-slate-800 text-right">
-                            <p className="font-bold text-gray-900 dark:text-gray-100">{formatNumber(g.total_value)}</p>
-                            <p className="text-[11px] text-gray-500 dark:text-gray-400">BDT</p>
-                          </td>
-                          <td className="px-2 py-1 border border-gray-200 dark:border-slate-800 text-center">
-                            <span className="inline-flex items-center justify-center min-w-[2rem] px-2 py-1 rounded-md bg-gray-100 dark:bg-slate-800 text-xs font-semibold text-gray-600 dark:text-gray-300">
-                              {formatNumber(g.record_count)}
-                            </span>
-                          </td>
-                          <td className="px-2 py-1 border border-gray-200 dark:border-slate-800 text-center">
-                            <span
-                              className="inline-flex items-center justify-center min-w-[2rem] px-2 py-1 rounded-md bg-blue-50 dark:bg-blue-500/10 text-xs font-semibold text-blue-600 dark:text-blue-400"
-                              title={totalEnabledRetailers != null ? t("transactions_report.table.retailers_hint") : undefined}
-                            >
-                              {retailerCountLabel(g.retailer_count)}
-                            </span>
-                          </td>
-                          <td className="px-2 py-1 border border-gray-200 dark:border-slate-800 text-right">
-                            <button
-                              onClick={() => setExpandedId(isOpen ? null : g.date)}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 transition-colors"
-                            >
-                              {isOpen ? t("transactions_report.table.hide_detail") : t("transactions_report.table.view_detail")}
-                              <ChevronDown className={cn("w-3.5 h-3.5 transition-transform", isOpen && "rotate-180")} />
-                            </button>
-                          </td>
-                        </tr>
-                        {isOpen && (
-                          <tr className="bg-gray-50/40 dark:bg-slate-800/30">
-                            <td colSpan={5} className="px-2 py-1 border border-gray-200 dark:border-slate-800">
-                              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
-                                {g.retailers.map((r) => (
-                                  <div key={r.retailer_id} className="flex items-center justify-between px-3 py-2 bg-white dark:bg-slate-900 rounded-lg border border-gray-100 dark:border-slate-800">
-                                    <div className="min-w-0 pr-2">
-                                      <p className="text-xs font-semibold text-gray-900 dark:text-gray-100 truncate">{r.retailer_name}</p>
-                                      <p className="text-[11px] text-gray-400 font-mono">
-                                        {r.retailer_code}
-                                        {r.itop_number ? <span> • {r.itop_number}</span> : null}
-                                      </p>
-                                    </div>
-                                    <span className="text-xs font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">{formatNumber(r.value)}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            </td>
-                          </tr>
-                        )}
-                      </Fragment>
-                    );
-                  })}
+                  {data.data.map((g) => (
+                    <tr key={g.date} className="hover:bg-gray-50/30 dark:hover:bg-slate-800/30 transition-colors">
+                      <td className="px-2 py-1 border border-gray-200 dark:border-slate-800">
+                        <p className="font-medium text-gray-900 dark:text-gray-100">{formatDate(g.date, language)}</p>
+                      </td>
+                      <td className="px-2 py-1 border border-gray-200 dark:border-slate-800 text-right">
+                        <p className="font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">
+                          <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 mr-1">BDT</span>
+                          {formatNumber(g.total_value)}
+                        </p>
+                      </td>
+                      <td className="px-2 py-1 border border-gray-200 dark:border-slate-800 text-center">
+                        <span className="inline-flex items-center justify-center min-w-[2rem] px-2 py-1 rounded-md bg-gray-100 dark:bg-slate-800 text-xs font-semibold text-gray-600 dark:text-gray-300">
+                          {formatNumber(g.record_count)}
+                        </span>
+                      </td>
+                      <td className="px-2 py-1 border border-gray-200 dark:border-slate-800 text-center">
+                        <span
+                          className="inline-flex items-center justify-center min-w-[2rem] px-2 py-1 rounded-md bg-blue-50 dark:bg-blue-500/10 text-xs font-semibold text-blue-600 dark:text-blue-400"
+                          title={totalEnabledRetailers != null ? t("transactions_report.table.retailers_hint") : undefined}
+                        >
+                          {retailerCountLabel(g.retailer_count)}
+                        </span>
+                      </td>
+                      <td className="px-2 py-1 border border-gray-200 dark:border-slate-800 text-right">
+                        <button
+                          onClick={() => setDetailDate(g.date)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 transition-colors cursor-pointer"
+                        >
+                          {t("transactions_report.table.view_detail")}
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
@@ -1597,7 +1563,157 @@ export default function TransactionsReportPage() {
           </>
         )}
       </AnimatePresence>
+
+      {/* Daily transaction drill-down modal */}
+      <AnimatePresence>
+        {detailGroup && (
+          <TransactionDetailModal
+            key={detailGroup.date}
+            group={detailGroup}
+            onClose={() => setDetailDate(null)}
+          />
+        )}
+      </AnimatePresence>
     </div>
+  );
+}
+
+function TransactionDetailTable({ retailers }: { retailers: RetailerDetail[] }) {
+  const { t } = useLanguage();
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left border-collapse border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <thead>
+          <tr className="bg-gray-50/70 dark:bg-slate-800/60 text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest">
+            <th className="px-2 py-2 border border-gray-200 dark:border-slate-800">
+              {t("transactions_report.table.detail.retailer")}
+            </th>
+            <th className="hidden sm:table-cell px-2 py-2 border border-gray-200 dark:border-slate-800">
+              {t("transactions_report.table.detail.code")}
+            </th>
+            <th className="hidden sm:table-cell px-2 py-2 border border-gray-200 dark:border-slate-800">
+              {t("transactions_report.table.detail.itop")}
+            </th>
+            <th className="px-2 py-2 text-right border border-gray-200 dark:border-slate-800">
+              {t("transactions_report.table.detail.amount")}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {retailers.map((r) => (
+            <tr key={r.retailer_id} className="hover:bg-gray-50/30 dark:hover:bg-slate-800/30 transition-colors">
+              <td className="px-2 py-1 border border-gray-200 dark:border-slate-800">
+                <p className="text-xs font-semibold text-gray-900 dark:text-gray-100">{r.retailer_name}</p>
+                <p className="sm:hidden text-[11px] text-gray-500 dark:text-gray-400 font-mono">
+                  {r.retailer_code}
+                  {r.itop_number ? <span> • {r.itop_number}</span> : null}
+                </p>
+              </td>
+              <td className="hidden sm:table-cell px-2 py-1 border border-gray-200 dark:border-slate-800 font-mono text-xs text-gray-600 dark:text-gray-300 whitespace-nowrap">
+                {r.retailer_code}
+              </td>
+              <td className="hidden sm:table-cell px-2 py-1 border border-gray-200 dark:border-slate-800 font-mono text-xs text-gray-600 dark:text-gray-300 whitespace-nowrap">
+                {r.itop_number || "-"}
+              </td>
+              <td className="px-2 py-1 text-right border border-gray-200 dark:border-slate-800 whitespace-nowrap">
+                <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 mr-1">BDT</span>
+                <span className="text-xs font-bold text-gray-900 dark:text-gray-100">{formatNumber(r.value)}</span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function TransactionDetailModal({
+  group,
+  onClose,
+}: {
+  group: DailyGroup;
+  onClose: () => void;
+}) {
+  const { t, language } = useLanguage();
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [onClose]);
+
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.15 }}
+      onClick={onClose}
+      className="fixed inset-0 z-[200] flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-sm"
+    >
+      <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="tx-detail-title"
+        onClick={(event) => event.stopPropagation()}
+        initial={{ scale: 0.96, opacity: 0, y: 12 }}
+        animate={{ scale: 1, opacity: 1, y: 0 }}
+        exit={{ scale: 0.96, opacity: 0, y: 12 }}
+        transition={{ duration: 0.18, ease: "easeOut" }}
+        className="w-full sm:max-w-5xl max-h-[90vh] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-slate-800 flex flex-col overflow-hidden"
+      >
+        <div className="flex items-start justify-between gap-3 px-4 sm:px-6 py-4 border-b border-gray-100 dark:border-slate-800 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-primary-50 dark:bg-primary-500/10 flex items-center justify-center shrink-0">
+              <CalendarDays className="w-5 h-5 text-primary-500" />
+            </div>
+            <div className="min-w-0">
+              <h2
+                id="tx-detail-title"
+                className="text-base sm:text-lg font-bold text-gray-900 dark:text-gray-100 truncate"
+              >
+                {formatDate(group.date, language)}
+              </h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                {t("transactions_report.summary.retailers", { count: group.retailers.length })}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="w-11 h-11 shrink-0 rounded-xl flex items-center justify-center text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-4">
+          <TransactionDetailTable retailers={group.retailers} />
+        </div>
+
+        <div className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-t border-gray-100 dark:border-slate-800 bg-gray-50/60 dark:bg-slate-800/40">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+            {t("transactions_report.summary.total_value")}
+          </span>
+          <span className="text-sm font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">
+            <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 mr-1">BDT</span>
+            {formatNumber(group.total_value)}
+          </span>
+        </div>
+      </motion.div>
+    </motion.div>,
+    document.body,
   );
 }
 
