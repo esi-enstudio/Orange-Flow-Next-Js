@@ -209,7 +209,7 @@ export default function TransactionsReportPage() {
   const [draftReportType, setDraftReportType] = useState<ReportType>("C2C");
   const [draftEntityType, setDraftEntityType] = useState<EntityType>("rso");
   const [draftEntity, setDraftEntity] = useState<string>("");
-  const [draftTimeMode, setDraftTimeMode] = useState<TimeMode>("month");
+  const [draftTimeMode, setDraftTimeMode] = useState<TimeMode | "">("");
   const [draftMonth, setDraftMonth] = useState(today.getMonth() + 1);
   const [draftYear, setDraftYear] = useState(today.getFullYear());
   const [draftSingleDate, setDraftSingleDate] = useState(toDateStr(today));
@@ -248,10 +248,13 @@ export default function TransactionsReportPage() {
   }, [timeMode, singleDate, month, year, startDate, endDate]);
 
   const draftDateRange = useMemo<{ start: string; end: string }>(() => {
+    // No period picked in the drawer yet: keep the applied report's range so the
+    // entity list stays valid instead of falling back to stale range inputs.
+    if (!draftTimeMode) return dateRange;
     if (draftTimeMode === "day") return { start: draftSingleDate, end: draftSingleDate };
     if (draftTimeMode === "month") return monthRange(draftMonth, draftYear);
     return { start: draftStartDate, end: draftEndDate };
-  }, [draftTimeMode, draftSingleDate, draftMonth, draftYear, draftStartDate, draftEndDate]);
+  }, [draftTimeMode, draftSingleDate, draftMonth, draftYear, draftStartDate, draftEndDate, dateRange]);
 
   useEffect(() => {
     if (!authLoading && hasPermission("transactions.view")) {
@@ -453,7 +456,7 @@ export default function TransactionsReportPage() {
     setDraftReportType(reportType);
     setDraftEntityType(entityType);
     setDraftEntity(selectedEntity);
-    setDraftTimeMode(timeMode);
+    setDraftTimeMode("");
     setDraftMonth(month);
     setDraftYear(year);
     setDraftSingleDate(singleDate);
@@ -471,6 +474,10 @@ export default function TransactionsReportPage() {
   const applyFilters = () => {
     if (!draftHouseId) {
       toast.error(t("transactions_report.filters.house_required"));
+      return;
+    }
+    if (!draftTimeMode) {
+      toast.error(t("transactions_report.filters.period_required"));
       return;
     }
     if (draftTimeMode === "range") {
@@ -506,7 +513,7 @@ export default function TransactionsReportPage() {
     setDraftReportType("C2C");
     setDraftEntityType("rso");
     setDraftEntity("");
-    setDraftTimeMode("month");
+    setDraftTimeMode("");
     setDraftMonth(now.getMonth() + 1);
     setDraftYear(now.getFullYear());
     setDraftSingleDate(toDateStr(now));
@@ -1320,29 +1327,29 @@ export default function TransactionsReportPage() {
                 />
 
                 <div className="space-y-1.5">
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  <label
+                    htmlFor="transactions-period"
+                    className="block text-sm font-medium text-gray-700 dark:text-gray-300"
+                  >
                     {t("transactions_report.filters.period")}
                   </label>
-                  <div className="inline-flex w-full items-center gap-1 bg-gray-100 dark:bg-slate-800 rounded-lg p-1">
-                    {(["day", "month", "range"] as TimeMode[]).map((tm) => (
-                      <button
-                        key={tm}
-                        type="button"
-                        onClick={() => setDraftTimeMode(tm)}
-                        className={cn(
-                          "flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-2 rounded-md text-[11px] font-bold transition-all whitespace-nowrap cursor-pointer",
-                          draftTimeMode === tm
-                            ? "bg-white dark:bg-slate-900 text-gray-900 dark:text-gray-100 shadow-sm"
-                            : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300",
-                        )}
-                      >
-                        {tm === "day" && <Calendar className="w-3.5 h-3.5" />}
-                        {tm === "month" && <CalendarDays className="w-3.5 h-3.5" />}
-                        {tm === "range" && <ListFilter className="w-3.5 h-3.5" />}
-                        {tm === "day" ? t("transactions_report.filters.day") : tm === "month" ? t("transactions_report.filters.month") : t("transactions_report.filters.range")}
-                      </button>
-                    ))}
-                  </div>
+                  <select
+                    id="transactions-period"
+                    value={draftTimeMode}
+                    onChange={(e) => setDraftTimeMode(e.target.value as TimeMode | "")}
+                    aria-label={t("transactions_report.filters.period")}
+                    className={cn(
+                      "w-full min-h-11 rounded-xl border border-gray-200 bg-white px-3 text-sm outline-none transition-colors focus:border-primary-500 focus:ring-2 focus:ring-primary-500/40 dark:border-slate-800 dark:bg-slate-900 cursor-pointer",
+                      draftTimeMode
+                        ? "text-gray-900 dark:text-gray-100"
+                        : "text-gray-400 dark:text-gray-500",
+                    )}
+                  >
+                    <option value="">{t("transactions_report.filters.select_period")}</option>
+                    <option value="day">{t("transactions_report.filters.day")}</option>
+                    <option value="month">{t("transactions_report.filters.month")}</option>
+                    <option value="range">{t("transactions_report.filters.range")}</option>
+                  </select>
 
                   {draftTimeMode === "day" && (
                     <div className="pt-1.5">
