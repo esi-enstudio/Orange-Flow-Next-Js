@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Boxes,
@@ -63,6 +63,18 @@ interface CategoryCard {
   assigned: number;
   quarantine: number;
   total: number;
+}
+
+interface ItopupHolder {
+  employee_id: number;
+  name: string | null;
+  dms_code: string | null;
+  balance: number;
+}
+
+interface ItopupData {
+  houseBalance: number | null;
+  holders: ItopupHolder[];
 }
 
 interface BalanceRow {
@@ -133,14 +145,28 @@ function formatQty(value: number): string {
   return value.toLocaleString("en-US");
 }
 
+// Lakh grouping (15,36,256) matches how BDT is written locally; decimals only
+// appear when the stored balance actually carries them.
+function formatBDT(value: number): string {
+  return value.toLocaleString("en-IN", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+}
+
 export default function MotherStockPage() {
   const { t } = useLanguage();
   const { hasPermission, selectedHouse } = useAuth();
   const houseId = selectedHouse?.id;
+  const canViewItopup = hasPermission("itopup_balance.view");
 
   const [loading, setLoading] = useState(true);
   const [summaryLoading, setSummaryLoading] = useState(true);
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [itopup, setItopup] = useState<ItopupData | null>(null);
+  const [itopupLoading, setItopupLoading] = useState(false);
+  const [itopupError, setItopupError] = useState(false);
+  const itopupRequestId = useRef(0);
   const [rows, setRows] = useState<BalanceRow[]>([]);
   const [pagination, setPagination] = useState<PaginationMeta | null>(null);
   const [page, setPage] = useState(1);
@@ -165,6 +191,39 @@ export default function MotherStockPage() {
       setSummaryLoading(false);
     }
   }, [houseId, t]);
+
+  const fetchItopup = useCallback(async () => {
+    if (!houseId || !canViewItopup) {
+      setItopup(null);
+      setItopupLoading(false);
+      setItopupError(false);
+      return;
+    }
+    const requestId = ++itopupRequestId.current;
+    setItopupLoading(true);
+    setItopupError(false);
+    try {
+      const res = await axios.get("/itopup-balance", {
+        headers: houseHeaders(houseId),
+      });
+      if (requestId !== itopupRequestId.current) return;
+      const data = res.data?.data ?? {};
+      const mother = Array.isArray(data.mother)
+        ? data.mother.find((row: { house_id: number }) => row.house_id === houseId)
+        : null;
+      setItopup({
+        houseBalance: mother?.balance ?? 0,
+        holders: Array.isArray(data.rso) ? data.rso : [],
+      });
+    } catch {
+      // Secondary metric: keep the header quiet (—) instead of stacking toasts.
+      if (requestId !== itopupRequestId.current) return;
+      setItopup(null);
+      setItopupError(true);
+    } finally {
+      if (requestId === itopupRequestId.current) setItopupLoading(false);
+    }
+  }, [houseId, canViewItopup]);
 
   const fetchBalances = useCallback(async () => {
     if (!houseId) {
@@ -195,6 +254,10 @@ export default function MotherStockPage() {
   useEffect(() => {
     fetchSummary();
   }, [fetchSummary]);
+
+  useEffect(() => {
+    fetchItopup();
+  }, [fetchItopup]);
 
   // The search box is an immediate filter, so it is debounced.
   useEffect(() => {
@@ -304,6 +367,7 @@ export default function MotherStockPage() {
             onClick={() => {
               fetchBalances();
               fetchSummary();
+              fetchItopup();
             }}
             className="min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center rounded-xl border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
             title={t("inventory.common.refresh")}
