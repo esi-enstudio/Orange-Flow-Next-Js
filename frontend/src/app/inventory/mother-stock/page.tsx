@@ -9,6 +9,7 @@ import {
   Cpu,
   Home,
   Smartphone,
+  Wallet,
   Warehouse,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
@@ -302,27 +303,16 @@ export default function MotherStockPage() {
               </p>
             </div>
           </div>
-          <div className="flex shrink-0 items-center justify-end">
-            {canViewItopup && houseId ? (
-              <div className="min-w-0 text-left sm:text-right">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500 sm:text-[11px]">
-                  {t("inventory.mother_stock.itopup_balance")}
-                </p>
-                {itopupPending ? (
-                  <div className="mt-1 h-5 w-24 animate-pulse rounded-md bg-gray-200 dark:bg-slate-700 sm:ml-auto" />
-                ) : (
-                  <p
-                    className="text-base font-bold font-mono text-gray-900 dark:text-gray-100 sm:text-xl"
-                    title={itopupError ? t("inventory.mother_stock.itopup_unavailable") : undefined}
-                  >
-                    {itopupView?.houseBalance == null
-                      ? "—"
-                      : `BDT ${formatBDT(itopupView.houseBalance)}`}
-                  </p>
-                )}
+          {hasMultipleHouses ? (
+            <div className="flex shrink-0 items-center justify-end">
+              <div className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 rounded-xl border border-gray-200 bg-white pl-3 pr-1 dark:border-slate-800 dark:bg-slate-900">
+                <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
+                  {t("common.house_switcher_label")}
+                </span>
+                <HouseSwitcher />
               </div>
-            ) : null}
-          </div>
+            </div>
+          ) : null}
         </div>
       </header>
 
@@ -334,16 +324,6 @@ export default function MotherStockPage() {
         <>
           {/* Category summary: every card stands on its own, outside any section wrapper. */}
           <div className="space-y-3">
-            {hasMultipleHouses ? (
-              <div className="flex justify-end">
-                <div className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 rounded-xl border border-gray-200 bg-white pl-3 pr-1 dark:border-slate-800 dark:bg-slate-900">
-                  <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
-                    {t("common.house_switcher_label")}
-                  </span>
-                  <HouseSwitcher />
-                </div>
-              </div>
-            ) : null}
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="min-w-0">
                 <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100">
@@ -365,7 +345,7 @@ export default function MotherStockPage() {
 
             {summaryLoading && !summary ? (
               <div className="grid grid-cols-1 sm:grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-3 sm:gap-4">
-                {Array.from({ length: 4 }).map((_, index) => (
+                {Array.from({ length: canViewItopup && houseId ? 5 : 4 }).map((_, index) => (
                   <div
                     key={index}
                     className="rounded-xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 animate-pulse"
@@ -387,17 +367,7 @@ export default function MotherStockPage() {
                   </div>
                 ))}
               </div>
-            ) : categoryCards.length === 0 ? (
-              <div className="rounded-xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-8 text-center">
-                <Warehouse className="w-10 h-10 mx-auto text-gray-300 dark:text-slate-600" />
-                <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
-                  {t("inventory.mother_stock.empty")}
-                </p>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  {t("inventory.mother_stock.empty_desc")}
-                </p>
-              </div>
-            ) : (
+            ) : categoryCards.length > 0 || (canViewItopup && houseId) ? (
               <div className="grid grid-cols-1 sm:grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-3 sm:gap-4">
                 {categoryCards.map((card) => {
                   const { icon: Icon, tone } = categoryStyle(card.category);
@@ -425,6 +395,44 @@ export default function MotherStockPage() {
                     </div>
                   );
                 })}
+                {canViewItopup && houseId ? (
+                  <div className="min-w-0 rounded-xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="p-2 rounded-lg shrink-0 bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
+                        <Wallet className="w-4 h-4" />
+                      </div>
+                    </div>
+                    <p className="mt-3 text-[11px] font-semibold text-gray-500 dark:text-gray-400 truncate">
+                      {t("inventory.mother_stock.itopup_balance")}
+                    </p>
+                    {itopupPending ? (
+                      <div className="mt-1 h-7 w-32 animate-pulse rounded-md bg-gray-200 dark:bg-slate-700" />
+                    ) : (
+                      <p
+                        className="break-words text-2xl font-bold font-mono text-gray-900 dark:text-gray-100"
+                        title={
+                          itopupError
+                            ? t("inventory.mother_stock.itopup_unavailable")
+                            : undefined
+                        }
+                      >
+                        {itopupView?.houseBalance == null
+                          ? "—"
+                          : `BDT ${formatBDT(itopupView.houseBalance)}`}
+                      </p>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-8 text-center">
+                <Warehouse className="w-10 h-10 mx-auto text-gray-300 dark:text-slate-600" />
+                <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
+                  {t("inventory.mother_stock.empty")}
+                </p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  {t("inventory.mother_stock.empty_desc")}
+                </p>
               </div>
             )}
           </div>

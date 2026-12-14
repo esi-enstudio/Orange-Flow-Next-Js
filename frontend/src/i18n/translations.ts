@@ -4493,7 +4493,7 @@ export const translations = {
           features: {
             f1: { title: "Category cards", desc: "One card per product category showing its combined stock quantity." },
             f2: { title: "Product breakdown", desc: "Stock split by product, so every product balance stays separate." },
-            f3: { title: "iTopUp balance", desc: "The house iTopUp (Mother SIM) balance sits beside the page title; employee iTopUp balances and their total are listed beside the product table." },
+            f3: { title: "iTopUp balance", desc: "The house iTopUp (Mother SIM) balance is the last card in the category row; employee iTopUp balances and their total are listed beside the product table." },
           },
           steps_title: "Workflow",
           steps: {
@@ -11726,7 +11726,7 @@ employees: "Employees",
           features: {
             f1: { title: "ক্যাটাগরি কার্ড", desc: "প্রতিটি পণ্য ক্যাটাগরির জন্য একটি কার্ড — সেই ক্যাটাগরির মোট স্টক।" },
             f2: { title: "পণ্যভিত্তিক ভাগ", desc: "প্রতিটি পণ্যের স্টক আলাদা আলাদা দেখা যায়।" },
-            f3: { title: "আইটপআপ ব্যালেন্স", desc: "হাউসের আইটপআপ (মাদার সিম) ব্যালেন্স পেজ টাইটেলের পাশে থাকে; কর্মীদের আইটপআপ ব্যালেন্স ও তাদের মোট প্রোডাক্ট টেবিলের পাশে ছোট করে দেখানো হয়।" },
+            f3: { title: "আইটপআপ ব্যালেন্স", desc: "হাউসের আইটপআপ (মাদার সিম) ব্যালেন্স ক্যাটাগরি কার্ডের সারিতে শেষ কার্ড হিসেবে থাকে; কর্মীদের আইটপআপ ব্যালেন্স ও তাদের মোট প্রোডাক্ট টেবিলের পাশে ছোট করে দেখানো হয়।" },
           },
           steps_title: "ধাপসমূহ",
           steps: {
