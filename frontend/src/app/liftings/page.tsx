@@ -576,6 +576,11 @@ export default function LiftingRecordsPage() {
 
     // Count only drawer filters; the toolbar search is a separate, immediate control.
     const activeFilterCount = [houseId, dateRange.from || dateRange.to ? true : false, statusFilter].filter(Boolean).length;
+    // The summary card is only meaningful once filters are applied and the
+    // response actually carries records: no filter, no data, or an unavailable
+    // summary endpoint means the whole section stays hidden.
+    const summaryHasData = !!summary && summary.total_records > 0;
+    const showSummary = hasSearched && (loading || summaryHasData);
     const appliedHouse = houses.find((h) => h.id === houseId);
     const statusLabel = (status: string) => {
         const key = `liftings.filters.status_values.${status.toLowerCase()}`;
@@ -632,8 +637,8 @@ export default function LiftingRecordsPage() {
                 </div>
             </div>
 
-            {/* Filtered Summary */}
-            {hasSearched && (
+            {/* Filtered Summary — hidden when no filter is applied or no records match */}
+            {showSummary && (
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm overflow-hidden">
                 <div className="px-3.5 py-3 sm:px-5 sm:py-3.5 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -679,15 +684,7 @@ export default function LiftingRecordsPage() {
                             ))}
                         </div>
                     </div>
-                ) : !summary ? (
-                    <p className="px-4 py-8 text-center text-sm text-gray-400 dark:text-gray-500">
-                        {t("liftings.summary.unavailable")}
-                    </p>
-                ) : summary.total_records === 0 ? (
-                    <p className="px-4 py-8 text-center text-sm text-gray-400 dark:text-gray-500">
-                        {t("liftings.summary.no_data")}
-                    </p>
-                ) : (
+                ) : summary ? (
                     <div className="p-3.5 sm:p-5 space-y-4">
                         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-3.5">
                             {[
@@ -760,7 +757,7 @@ export default function LiftingRecordsPage() {
                             </div>
                         )}
                     </div>
-                )}
+                ) : null}
             </div>
             )}
 
@@ -770,7 +767,7 @@ export default function LiftingRecordsPage() {
                 <div className="px-3.5 py-3 sm:px-5 sm:py-3.5 border-b border-gray-100 dark:border-slate-800 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0">
                         <div className="flex items-center gap-2.5">
-                            {hasSearched && summary && (
+                            {summaryHasData && (
                                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300">
                                     {t("liftings.summary.records", { count: summary.total_records })}
                                 </span>
