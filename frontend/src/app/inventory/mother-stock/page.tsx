@@ -346,7 +346,7 @@ export default function MotherStockPage() {
           </ol>
         </nav>
 
-        <div className="flex items-start justify-between gap-2 sm:gap-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex items-start gap-2 sm:gap-3 min-w-0 flex-1">
             <div className="w-10 h-10 rounded-xl bg-green-100 dark:bg-green-500/20 flex items-center justify-center shrink-0">
               <Warehouse className="w-5 h-5 text-green-600" />
@@ -363,10 +363,28 @@ export default function MotherStockPage() {
               </p>
             </div>
           </div>
-          <button
-            onClick={() => {
-              fetchBalances();
-              fetchSummary();
+          <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end">
+            {canViewItopup && houseId ? (
+              <div className="min-w-0 text-left sm:text-right">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500 sm:text-[11px]">
+                  {t("inventory.mother_stock.itopup_balance")}
+                </p>
+                {itopupLoading && !itopup ? (
+                  <div className="mt-1 h-5 w-24 animate-pulse rounded-md bg-gray-200 dark:bg-slate-700 sm:ml-auto" />
+                ) : (
+                  <p
+                    className="text-base font-bold font-mono text-gray-900 dark:text-gray-100 sm:text-xl"
+                    title={itopupError ? t("inventory.mother_stock.itopup_unavailable") : undefined}
+                  >
+                    {itopup?.houseBalance == null ? "—" : `BDT ${formatBDT(itopup.houseBalance)}`}
+                  </p>
+                )}
+              </div>
+            ) : null}
+            <button
+              onClick={() => {
+                fetchBalances();
+                fetchSummary();
               fetchItopup();
             }}
             className="min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center rounded-xl border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
@@ -375,6 +393,7 @@ export default function MotherStockPage() {
           >
             <RefreshCw className="w-4 h-4" />
           </button>
+          </div>
         </div>
       </header>
 
