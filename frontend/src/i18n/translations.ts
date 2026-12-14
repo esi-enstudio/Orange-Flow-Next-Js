@@ -4501,6 +4501,7 @@ export const translations = {
             f1: { title: "Category cards", desc: "One card per product category, showing the combined house and employee total with the house, employee and damaged split underneath." },
             f2: { title: "Product breakdown", desc: "Stock split by product, so every product balance stays separate." },
             f3: { title: "Stock balances", desc: "Browse every product balance and see whether it sits in the house or with an employee." },
+            f4: { title: "iTopUp balance", desc: "The house iTopUp (Mother SIM) balance sits beside the page title; employee iTopUp balances are listed beside the product table." },
           },
           steps_title: "Workflow",
           steps: {
@@ -11742,6 +11743,7 @@ employees: "Employees",
             f1: { title: "ক্যাটাগরি কার্ড", desc: "প্রতিটি পণ্য ক্যাটাগরির জন্য একটি কার্ড — হাউজ ও কর্মীর মোট স্টক, নিচে হাউজ, কর্মী ও নষ্ট ভাগ।" },
             f2: { title: "পণ্যভিত্তিক ভাগ", desc: "প্রতিটি পণ্যের স্টক আলাদা আলাদা দেখা যায়।" },
             f3: { title: "স্টক ব্যালেন্স", desc: "প্রতিটি পণ্যের ব্যালেন্স দেখুন — হাউজে আছে নাকি কর্মীর কাছে।" },
+            f4: { title: "আইটপআপ ব্যালেন্স", desc: "হাউসের আইটপআপ (মাদার সিম) ব্যালেন্স পেজ টাইটেলের পাশে থাকে; কর্মীদের আইটপআপ ব্যালেন্স প্রোডাক্ট টেবিলের পাশে ছোট করে দেখানো হয়।" },
           },
           steps_title: "ধাপসমূহ",
           steps: {

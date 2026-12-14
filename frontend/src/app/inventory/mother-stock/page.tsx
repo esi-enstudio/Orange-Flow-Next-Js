@@ -159,6 +159,8 @@ export default function MotherStockPage() {
     const requestId = ++itopupRequestId.current;
     setItopupLoading(true);
     setItopupError(false);
+    // Never show the previous house's money while the new one loads.
+    setItopup(null);
     try {
       const res = await axios.get("/itopup-balance", {
         headers: houseHeaders(houseId),
