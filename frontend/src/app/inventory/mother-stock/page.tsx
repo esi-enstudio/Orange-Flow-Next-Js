@@ -9,7 +9,6 @@ import {
   Cpu,
   Home,
   RefreshCw,
-  Search,
   Smartphone,
   Warehouse,
 } from "lucide-react";
@@ -22,8 +21,6 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
 import { apiError, houseHeaders } from "@/components/inventory/helpers";
-
-const PER_PAGE = 20;
 
 // Known categories keep a stable, business-first order; anything else follows in
 // alphabetical order after them.
@@ -48,12 +45,6 @@ interface Summary {
     quarantine: number;
   };
   by_product: ProductStock[];
-  by_employee: {
-    employee_id: number;
-    employee_name?: string | null;
-    dms_code?: string | null;
-    assigned: number;
-  }[];
 }
 
 interface CategoryCard {
@@ -75,34 +66,6 @@ interface ItopupHolder {
 interface ItopupData {
   houseBalance: number | null;
   holders: ItopupHolder[];
-}
-
-interface BalanceRow {
-  id: number;
-  product_id: number;
-  product_name?: string | null;
-  product_code?: string | null;
-  category?: string | null;
-  location_key: string;
-  employee_id?: number | null;
-  employee_name?: string | null;
-  dms_code?: string | null;
-  quantity: number;
-}
-
-interface PaginationMeta {
-  page: number;
-  per_page: number;
-  total: number;
-  total_pages: number;
-  has_next: boolean;
-  has_prev: boolean;
-}
-
-function locationLabel(row: BalanceRow): string {
-  if (row.location_key === "house") return "house";
-  if (row.location_key === "quarantine") return "quarantine";
-  return "employee";
 }
 
 // Product categories come from the database; translate the known ones and fall
@@ -160,18 +123,12 @@ export default function MotherStockPage() {
   const houseId = selectedHouse?.id;
   const canViewItopup = hasPermission("itopup_balance.view");
 
-  const [loading, setLoading] = useState(true);
   const [summaryLoading, setSummaryLoading] = useState(true);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [itopup, setItopup] = useState<ItopupData | null>(null);
   const [itopupLoading, setItopupLoading] = useState(false);
   const [itopupError, setItopupError] = useState(false);
   const itopupRequestId = useRef(0);
-  const [rows, setRows] = useState<BalanceRow[]>([]);
-  const [pagination, setPagination] = useState<PaginationMeta | null>(null);
-  const [page, setPage] = useState(1);
-  const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
 
   const fetchSummary = useCallback(async () => {
     if (!houseId) {
@@ -225,32 +182,6 @@ export default function MotherStockPage() {
     }
   }, [houseId, canViewItopup]);
 
-  const fetchBalances = useCallback(async () => {
-    if (!houseId) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const params: Record<string, string | number> = { page, per_page: PER_PAGE };
-      if (search) params.search = search;
-      const res = await axios.get("/v1/inventory/stock-balances", {
-        params,
-        headers: houseHeaders(houseId),
-      });
-      setRows(res.data.data || []);
-      setPagination(res.data.pagination || null);
-    } catch (err) {
-      toast.error(apiError(err, t("inventory.common.error_generic")).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [houseId, page, search, t]);
-
-  useEffect(() => {
-    fetchBalances();
-  }, [fetchBalances]);
-
   useEffect(() => {
     fetchSummary();
   }, [fetchSummary]);
@@ -258,22 +189,6 @@ export default function MotherStockPage() {
   useEffect(() => {
     fetchItopup();
   }, [fetchItopup]);
-
-  // The search box is an immediate filter, so it is debounced.
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setSearch(searchInput.trim());
-      setPage(1);
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [searchInput]);
-
-  // Products belong to a house, so a house switch clears the search.
-  useEffect(() => {
-    setSearchInput("");
-    setSearch("");
-    setPage(1);
-  }, [houseId]);
 
   // Roll every product balance up into one card per product category. The total
   // is the combined house + employee + quarantine quantity, matching the product
@@ -312,6 +227,9 @@ export default function MotherStockPage() {
         a.category.localeCompare(b.category)
     );
   }, [summary]);
+
+  // Employees holding an iTopUp balance; zero rows add noise to the small card.
+  const itopupHolders = (itopup?.holders ?? []).filter((holder) => holder.balance > 0);
 
   if (!hasPermission("inventory.view")) return <AccessDenied />;
 
@@ -383,16 +301,15 @@ export default function MotherStockPage() {
             ) : null}
             <button
               onClick={() => {
-                fetchBalances();
                 fetchSummary();
-              fetchItopup();
-            }}
-            className="min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center rounded-xl border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
-            title={t("inventory.common.refresh")}
-            aria-label={t("inventory.common.refresh")}
-          >
-            <RefreshCw className="w-4 h-4" />
-          </button>
+                fetchItopup();
+              }}
+              className="min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center rounded-xl border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
+              title={t("inventory.common.refresh")}
+              aria-label={t("inventory.common.refresh")}
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
           </div>
         </div>
       </header>
@@ -516,200 +433,129 @@ export default function MotherStockPage() {
             )}
           </div>
 
-          <div className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-            <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100 mb-2">
-              {t("inventory.mother_stock.by_product_title")}
-            </h2>
-            {summary?.by_product?.length ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="text-left text-[11px] uppercase text-gray-500 dark:text-gray-400">
-                    <tr>
-                      <th className="px-2 py-1.5">{t("inventory.common.product")}</th>
-                      <th className="px-2 py-1.5 text-right">{t("inventory.status.available")}</th>
-                      <th className="px-2 py-1.5 text-right">{t("inventory.status.assigned")}</th>
-                      <th className="px-2 py-1.5 text-right">{t("inventory.status.quarantine")}</th>
-                      <th className="px-2 py-1.5 text-right">{t("inventory.common.total")}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-50 dark:divide-slate-800">
-                    {summary.by_product.map((product) => (
-                      <tr key={product.product_id}>
-                        <td className="px-2 py-1">
-                          <p className="font-medium">{product.product_name}</p>
-                          <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                            {product.product_code}
-                          </p>
-                        </td>
-                        <td className="px-2 py-1 text-right font-semibold text-green-600">
-                          {formatQty(product.available)}
-                        </td>
-                        <td className="px-2 py-1 text-right">{formatQty(product.assigned)}</td>
-                        <td className="px-2 py-1 text-right">{formatQty(product.quarantine)}</td>
-                        <td className="px-2 py-1 text-right font-semibold">
-                          {formatQty(product.total)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                {t("inventory.mother_stock.empty")}
-              </p>
-            )}
-          </div>
-
-          {summary?.by_employee?.length ? (
-            <div className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100 mb-2">
-                {t("inventory.mother_stock.by_employee_title")}
+          <div className="grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-3 lg:items-stretch">
+            {/* Stock by product — the page's main block, with a fully bordered table. */}
+            <div
+              className={cn(
+                "min-w-0 rounded-2xl border border-gray-100 bg-white p-4 dark:border-slate-800 dark:bg-slate-900",
+                canViewItopup ? "lg:col-span-2" : "lg:col-span-3"
+              )}
+            >
+              <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                {t("inventory.mother_stock.by_product_title")}
               </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                {summary.by_employee.map((employee) => (
-                  <div
-                    key={employee.employee_id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-gray-100 dark:border-slate-800 px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold truncate">{employee.employee_name}</p>
-                      <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
-                        {employee.dms_code}
-                      </p>
-                    </div>
-                    <p className="text-sm font-bold text-indigo-600">
-                      {formatQty(employee.assigned)}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : null}
-
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-            <input
-              value={searchInput}
-              onChange={(event) => setSearchInput(event.target.value)}
-              placeholder={t("inventory.mother_stock.product_search")}
-              className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-9 pr-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
-            />
-          </div>
-
-          <div className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-            {loading ? (
-              <div className="divide-y divide-gray-50 dark:divide-slate-800">
-                {Array.from({ length: 5 }).map((_, index) => (
-                  <div key={index} className="flex items-center gap-4 px-4 py-4 animate-pulse">
-                    <div className="space-y-2 flex-1">
-                      <div className="h-3 w-36 bg-gray-200 dark:bg-slate-700 rounded-md" />
-                      <div className="h-2.5 w-24 bg-gray-100 dark:bg-slate-800 rounded-md" />
-                    </div>
-                    <div className="h-5 w-16 bg-gray-100 dark:bg-slate-800 rounded-full" />
-                  </div>
-                ))}
-              </div>
-            ) : rows.length === 0 ? (
-              <div className="p-10 text-center">
-                <Warehouse className="w-10 h-10 mx-auto text-gray-300 dark:text-slate-600" />
-                <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
-                  {t("inventory.mother_stock.empty")}
-                </p>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  {t("inventory.mother_stock.empty_desc")}
-                </p>
-              </div>
-            ) : (
-              <>
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead className="bg-gray-50 dark:bg-slate-800/50 text-left text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
+              {summary?.by_product?.length ? (
+                <div className="mt-2 overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
+                  <table className="w-full border-collapse text-sm">
+                    <thead className="bg-gray-50 text-[11px] uppercase text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
                       <tr>
-                        <th className="px-2 py-2">{t("inventory.common.product")}</th>
-                        <th className="px-2 py-2">{t("inventory.common.location")}</th>
-                        <th className="px-2 py-2">{t("inventory.common.employee")}</th>
-                        <th className="px-2 py-2 text-right">{t("inventory.common.quantity")}</th>
+                        <th className="border border-gray-200 px-2 py-2 text-left dark:border-slate-700">
+                          {t("inventory.common.product")}
+                        </th>
+                        <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                          {t("inventory.status.available")}
+                        </th>
+                        <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                          {t("inventory.status.assigned")}
+                        </th>
+                        <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                          {t("inventory.status.quarantine")}
+                        </th>
+                        <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                          {t("inventory.common.total")}
+                        </th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-50 dark:divide-slate-800">
-                      {rows.map((row) => (
-                        <tr key={row.id} className="hover:bg-gray-50/60 dark:hover:bg-slate-800/40">
-                          <td className="px-2 py-1">
-                            <p className="font-medium">{row.product_name}</p>
+                    <tbody>
+                      {summary.by_product.map((product) => (
+                        <tr
+                          key={product.product_id}
+                          className="hover:bg-gray-50/60 dark:hover:bg-slate-800/40"
+                        >
+                          <td className="border border-gray-200 px-2 py-1 dark:border-slate-700">
+                            <p className="font-medium">{product.product_name}</p>
                             <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                              {row.product_code} • {row.category ? categoryLabel(row.category) : "-"}
+                              {product.product_code}
                             </p>
                           </td>
-                          <td className="px-2 py-1">{t(`inventory.location.${locationLabel(row)}`)}</td>
-                          <td className="px-2 py-1">
-                            {row.employee_name ? (
-                              <>
-                                <p>{row.employee_name}</p>
-                                <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                                  {row.dms_code}
-                                </p>
-                              </>
-                            ) : (
-                              "-"
-                            )}
+                          <td className="border border-gray-200 px-2 py-1 text-right font-semibold text-green-600 dark:border-slate-700">
+                            {formatQty(product.available)}
                           </td>
-                          <td className="px-2 py-1 text-right font-semibold">
-                            {formatQty(row.quantity)}
+                          <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                            {formatQty(product.assigned)}
+                          </td>
+                          <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                            {formatQty(product.quarantine)}
+                          </td>
+                          <td className="border border-gray-200 px-2 py-1 text-right font-semibold dark:border-slate-700">
+                            {formatQty(product.total)}
                           </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+              ) : (
+                <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                  {t("inventory.mother_stock.empty")}
+                </p>
+              )}
+            </div>
 
-                <div className="md:hidden divide-y divide-gray-100 dark:divide-slate-800">
-                  {rows.map((row) => (
-                    <div key={row.id} className="px-4 py-3">
-                      <div className="flex items-start justify-between gap-3">
+            {/* Employee iTopUp balances — small companion card. */}
+            {canViewItopup ? (
+              <div className="min-w-0 rounded-2xl border border-gray-100 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                  {t("inventory.mother_stock.itopup_employee_title")}
+                </h2>
+                <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {t("inventory.mother_stock.itopup_employee_desc")}
+                </p>
+                {itopupLoading ? (
+                  <div className="mt-3 space-y-3">
+                    {Array.from({ length: 3 }).map((_, index) => (
+                      <div key={index} className="animate-pulse space-y-1.5">
+                        <div className="h-3 w-28 rounded bg-gray-200 dark:bg-slate-700" />
+                        <div className="h-2.5 w-16 rounded bg-gray-100 dark:bg-slate-800" />
+                      </div>
+                    ))}
+                  </div>
+                ) : itopupError ? (
+                  <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
+                    {t("inventory.mother_stock.itopup_unavailable")}
+                  </p>
+                ) : itopupHolders.length === 0 ? (
+                  <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
+                    {t("inventory.mother_stock.itopup_employee_empty")}
+                  </p>
+                ) : (
+                  <ul className="mt-3 divide-y divide-gray-50 dark:divide-slate-800">
+                    {itopupHolders.map((holder) => (
+                      <li
+                        key={holder.employee_id}
+                        className="flex items-center justify-between gap-2 py-2"
+                      >
                         <div className="min-w-0">
-                          <p className="text-sm font-semibold truncate">{row.product_name}</p>
-                          <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
-                            {row.product_code} • {t(`inventory.location.${locationLabel(row)}`)}
+                          <p className="truncate text-xs font-semibold text-gray-700 dark:text-gray-200">
+                            {holder.name || holder.dms_code || `#${holder.employee_id}`}
                           </p>
-                          {row.employee_name ? (
-                            <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
-                              {row.employee_name}
+                          {holder.dms_code ? (
+                            <p className="truncate text-[10px] text-gray-400 dark:text-gray-500">
+                              {holder.dms_code}
                             </p>
                           ) : null}
                         </div>
-                        <p className="text-sm font-bold shrink-0">{formatQty(row.quantity)}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
+                        <p className="shrink-0 font-mono text-sm font-bold text-gray-900 dark:text-gray-100">
+                          {formatBDT(holder.balance)}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : null}
           </div>
 
-          {pagination && pagination.total_pages > 1 ? (
-            <div className="flex items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
-              <span>
-                {pagination.page} / {pagination.total_pages} • {formatQty(pagination.total)}
-              </span>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setPage((value) => Math.max(1, value - 1))}
-                  disabled={!pagination.has_prev}
-                  className="min-h-11 px-3 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  {t("inventory.common.previous")}
-                </button>
-                <button
-                  onClick={() => setPage((value) => value + 1)}
-                  disabled={!pagination.has_next}
-                  className="min-h-11 px-3 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  {t("inventory.common.next")}
-                </button>
-              </div>
-            </div>
-          ) : null}
         </>
       )}
     </div>
