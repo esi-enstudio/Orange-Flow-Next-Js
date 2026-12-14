@@ -8,7 +8,6 @@ import {
   CreditCard,
   Cpu,
   Home,
-  RefreshCw,
   Smartphone,
   Warehouse,
 } from "lucide-react";
@@ -20,6 +19,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
+import { HouseSwitcher } from "@/components/houses/HouseSwitcher";
 import { apiError, houseHeaders } from "@/components/inventory/helpers";
 
 // Known categories keep a stable, business-first order; anything else follows in
@@ -121,9 +121,10 @@ function formatBDT(value: number): string {
 
 export default function MotherStockPage() {
   const { t } = useLanguage();
-  const { hasPermission, selectedHouse } = useAuth();
+  const { hasPermission, selectedHouse, user } = useAuth();
   const houseId = selectedHouse?.id;
   const canViewItopup = hasPermission("itopup_balance.view");
+  const hasMultipleHouses = (user?.houses?.length ?? 0) > 1;
 
   const [summaryLoading, setSummaryLoading] = useState(true);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -301,14 +302,7 @@ export default function MotherStockPage() {
               </p>
             </div>
           </div>
-          <div
-            className={cn(
-              "flex shrink-0 items-center gap-3",
-              canViewItopup && houseId
-                ? "justify-between sm:justify-end"
-                : "justify-end"
-            )}
-          >
+          <div className="flex shrink-0 items-center justify-end">
             {canViewItopup && houseId ? (
               <div className="min-w-0 text-left sm:text-right">
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500 sm:text-[11px]">
@@ -328,17 +322,6 @@ export default function MotherStockPage() {
                 )}
               </div>
             ) : null}
-            <button
-              onClick={() => {
-                fetchSummary();
-                fetchItopup();
-              }}
-              className="min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center rounded-xl border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
-              title={t("inventory.common.refresh")}
-              aria-label={t("inventory.common.refresh")}
-            >
-              <RefreshCw className="w-4 h-4" />
-            </button>
           </div>
         </div>
       </header>
@@ -351,6 +334,16 @@ export default function MotherStockPage() {
         <>
           {/* Category summary: every card stands on its own, outside any section wrapper. */}
           <div className="space-y-3">
+            {hasMultipleHouses ? (
+              <div className="flex justify-end">
+                <div className="inline-flex min-h-11 items-center gap-1 rounded-xl border border-gray-200 bg-white pl-3 pr-1 dark:border-slate-800 dark:bg-slate-900">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
+                    {t("common.house_switcher_label")}
+                  </span>
+                  <HouseSwitcher />
+                </div>
+              </div>
+            ) : null}
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="min-w-0">
                 <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100">
@@ -444,11 +437,8 @@ export default function MotherStockPage() {
                 canViewItopup ? "lg:col-span-2" : "lg:col-span-3"
               )}
             >
-              <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100">
-                {t("inventory.mother_stock.by_product_title")}
-              </h2>
               {summary?.by_product?.length ? (
-                <div className="mt-2 overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
+                <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
                   <table className="w-full border-collapse text-sm">
                     <thead className="bg-gray-50 text-[11px] uppercase text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
                       <tr>
