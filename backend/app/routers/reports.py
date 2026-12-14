@@ -1287,12 +1287,16 @@ async def truncate_itopup_details(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(has_permission("itopup.import")),
 ):
+    from app.services.transactions_report_cache import invalidate_transactions_report
+
     if house_id:
         await db.execute(ITopUpDetail.__table__.delete().where(ITopUpDetail.house_id == house_id))
         await db.commit()
+        await invalidate_transactions_report([house_id])
         return {"message": f"iTopUp details deleted for house {house_id}"}
     await db.execute(ITopUpDetail.__table__.delete())
     await db.commit()
+    await invalidate_transactions_report()
     return {"message": "All iTopUp details deleted successfully"}
 
 @router.get("/scratch-card")

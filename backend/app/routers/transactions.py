@@ -14,6 +14,11 @@ from app.routers.deps import get_db, has_permission, get_house_context
 from app.models.user import User
 from app.models.house import House
 from app.services.transaction_report_service import TransactionReportService, parse_date, VALID_REPORT_TYPES
+from app.services.transactions_report_cache import (
+    CACHE_TTL as TRANSACTIONS_CACHE_TTL,
+    daily_cache_key,
+)
+from app.services.cache_service import cache_service
 from app.schemas.pagination import PaginationParams
 
 logger = logging.getLogger(__name__)
@@ -106,7 +111,25 @@ async def get_transactions_report(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    if sd and ed and sd > ed:
+        raise HTTPException(status_code=400, detail="start_date cannot be after end_date")
+
     target_house_id = await _resolve_house(db, current_user, q_house_id, header_house_id)
+
+    cache_key = daily_cache_key(
+        house_id=target_house_id,
+        report_type=report_type,
+        start_date=sd,
+        end_date=ed,
+        rso_id=rso_id,
+        retailer_id=retailer_id,
+        page=pagination.page,
+        per_page=pagination.per_page,
+    )
+    cached = await cache_service.get(cache_key)
+    if cached is not None:
+        return cached
+
     service = _build_service(db, target_house_id, report_type, sd, ed, rso_id, retailer_id)
 
     summary = await service.get_summary()
@@ -115,7 +138,7 @@ async def get_transactions_report(
     enabled_retailers = await service.get_enabled_retailer_count()
 
     total_pages = max(1, (total + pagination.per_page - 1) // pagination.per_page)
-    return {
+    payload = {
         "success": True,
         "house_id": target_house_id,
         "summary": summary,
@@ -131,6 +154,8 @@ async def get_transactions_report(
             "has_prev": pagination.page > 1,
         },
     }
+    await cache_service.set(cache_key, payload, ttl=TRANSACTIONS_CACHE_TTL)
+    return payload
 
 
 @router.get("/reports/transactions/entities")

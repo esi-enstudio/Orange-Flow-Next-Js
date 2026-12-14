@@ -12,6 +12,7 @@ from app.models.itopup_detail import ITopUpDetail
 from app.models.house import House
 from app.models.retailer import Retailer
 from app.services.db_service import async_session
+from app.services.transactions_report_cache import invalidate_transactions_report
 
 init(autoreset=True)
 
@@ -124,6 +125,7 @@ async def process_dms_report_excel(file_path, report_type, target_house_id=None,
             total_records = len(records)
             inserted_records = 0
             inserted_count = 0
+            touched_house_ids: set[int] = set()
 
             insert_stmt = insert(ITopUpDetail)
             upsert_stmt = insert_stmt.on_conflict_do_update(
@@ -146,6 +148,7 @@ async def process_dms_report_excel(file_path, report_type, target_house_id=None,
                     })
                 await session.execute(upsert_stmt, batch)
                 inserted_count += len(batch)
+                touched_house_ids.update(int(r['house_id']) for r in batch)
                 pbar.update(len(batch))
 
                 if progress_callback:
@@ -158,6 +161,9 @@ async def process_dms_report_excel(file_path, report_type, target_house_id=None,
 
             await session.commit()
             pbar.close()
+            # Only after the commit is durable: the transaction report must not
+            # serve a cached page that predates this import.
+            await invalidate_transactions_report(touched_house_ids)
             logger.info(f"DMS Report ({report_type}) processed: {inserted_count} records.")
             return inserted_count, None
 

@@ -218,7 +218,10 @@ export default function TransactionsReportPage() {
   const [draftEndDate, setDraftEndDate] = useState(toDateStr(today));
 
   const [data, setData] = useState<ReportData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
+  // The report is empty until the user applies a filter: opening the page must
+  // never run a report with an implicit default period.
+  const [hasAppliedFilters, setHasAppliedFilters] = useState(false);
   const [page, setPage] = useState(1);
   const [detailDate, setDetailDate] = useState<string | null>(null);
 
@@ -243,7 +246,9 @@ export default function TransactionsReportPage() {
   const [draftThrRsoId, setDraftThrRsoId] = useState<string>("");
 
   const dateRange = useMemo<{ start: string; end: string }>(() => {
-    // No period applied yet (or month mode): the report defaults to the current month.
+    // Only used as the default window for the entity picker and as the draft
+    // fallback. The report itself is fetched only after Apply, so this fallback
+    // never decides what the page shows.
     if (!timeMode || timeMode === "month") return monthRange(month, year);
     if (timeMode === "day") return { start: singleDate, end: singleDate };
     return { start: startDate, end: endDate };
@@ -379,6 +384,11 @@ export default function TransactionsReportPage() {
   }, [thrRsoSearch, draftThrRsoId, fetchThrRsoOptions]);
 
   const fetchReport = useCallback(async (targetPage: number) => {
+    if (!hasAppliedFilters) {
+      setData(null);
+      setLoading(false);
+      return;
+    }
     if (!selectedHouseId) {
       setData(null);
       setLoading(false);
@@ -403,13 +413,14 @@ export default function TransactionsReportPage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedHouseId, reportType, entityType, selectedEntity, dateRange.start, dateRange.end, t]);
+  }, [hasAppliedFilters, selectedHouseId, reportType, entityType, selectedEntity, dateRange.start, dateRange.end, t]);
 
   useEffect(() => {
+    if (!hasAppliedFilters) return;
     if (!authLoading && hasPermission("transactions.view")) {
       fetchReport(page);
     }
-  }, [authLoading, hasPermission, selectedHouseId, reportType, entityType, selectedEntity, dateRange.start, dateRange.end, page, fetchReport]);
+  }, [authLoading, hasPermission, hasAppliedFilters, selectedHouseId, reportType, entityType, selectedEntity, dateRange.start, dateRange.end, page, fetchReport]);
 
   const changePage = (p: number) => {
     setPage(p);
@@ -505,6 +516,7 @@ export default function TransactionsReportPage() {
     setSingleDate(draftSingleDate);
     setStartDate(draftStartDate);
     setEndDate(draftEndDate);
+    setHasAppliedFilters(true);
     setPage(1);
     setDetailDate(null);
     closeFilters();
@@ -656,6 +668,11 @@ export default function TransactionsReportPage() {
 
   const s = data?.summary;
 
+  // Nothing is counted until a filter is applied, so the cards show a dash
+  // instead of a misleading zero.
+  const summaryValue = (value: number | undefined): string =>
+    hasAppliedFilters ? formatNumber(value ?? 0) : "—";
+
   return (
     <div className="w-full min-w-0 space-y-3 sm:space-y-6 pb-12">
       {/* Header */}
@@ -725,7 +742,7 @@ export default function TransactionsReportPage() {
           </button>
           <button
             onClick={() => fetchReport(page)}
-            disabled={loading}
+            disabled={loading || !hasAppliedFilters}
             className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-500 text-white rounded-lg text-sm font-bold hover:bg-primary-600 transition-colors shadow-sm disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
           >
             <RotateCcw className={cn("w-4 h-4", loading && "animate-spin")} />
@@ -743,7 +760,7 @@ export default function TransactionsReportPage() {
             <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">{t("transactions_report.summary.total_value")}</span>
           </div>
           <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
-            {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : formatNumber(s?.total_value ?? 0)}
+            {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : summaryValue(s?.total_value)}
           </p>
           <p className="text-[11px] text-gray-400 mt-1">BDT</p>
         </div>
@@ -753,7 +770,7 @@ export default function TransactionsReportPage() {
             <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">{t("transactions_report.summary.transactions")}</span>
           </div>
           <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
-            {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : formatNumber(s?.total_records ?? 0)}
+            {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : summaryValue(s?.total_records)}
           </p>
           <p className="text-[11px] text-gray-400 mt-1">{t("transactions_report.summary.records")}</p>
         </div>
@@ -763,9 +780,11 @@ export default function TransactionsReportPage() {
             <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">{t("transactions_report.summary.active_days")}</span>
           </div>
           <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
-            {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : formatNumber(s?.active_days ?? 0)}
+            {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : summaryValue(s?.active_days)}
           </p>
-          <p className="text-[11px] text-gray-400 mt-1">{t("transactions_report.summary.retailers", { count: s?.active_retailers ?? 0 })}</p>
+          <p className="text-[11px] text-gray-400 mt-1">
+            {hasAppliedFilters ? t("transactions_report.summary.retailers", { count: s?.active_retailers ?? 0 }) : "—"}
+          </p>
         </div>
         <div className="bg-white dark:bg-slate-900 rounded-xl border border-gray-100 dark:border-slate-800 shadow-sm p-4">
           <div className="flex items-center gap-2 mb-2">
@@ -773,7 +792,7 @@ export default function TransactionsReportPage() {
             <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">{t("transactions_report.summary.daily_average")}</span>
           </div>
           <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
-            {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : formatNumber(s?.daily_average ?? 0)}
+            {loading ? <span className="animate-pulse text-gray-300 dark:text-gray-700">---</span> : summaryValue(s?.daily_average)}
           </p>
           <p className="text-[11px] text-gray-400 mt-1">BDT</p>
         </div>
@@ -798,6 +817,11 @@ export default function TransactionsReportPage() {
           <>
             {Array.from({ length: 5 }).map((_, i) => <SkeletonRow key={i} />)}
           </>
+        ) : !hasAppliedFilters ? (
+          <div className="p-10 text-center">
+            <ListFilter className="w-10 h-10 text-gray-200 dark:text-gray-700 mx-auto mb-3" />
+            <p className="text-sm text-gray-400 dark:text-gray-500 font-medium">{t("transactions_report.messages.select_filters")}</p>
+          </div>
         ) : !data || data.data.length === 0 ? (
           <div className="p-10 text-center">
             <Inbox className="w-10 h-10 text-gray-200 dark:text-gray-700 mx-auto mb-3" />
@@ -940,6 +964,11 @@ export default function TransactionsReportPage() {
         </div>
         {loading ? (
           <div className="h-56 animate-pulse bg-gray-100 dark:bg-slate-800 rounded-lg" />
+        ) : !hasAppliedFilters ? (
+          <div className="h-56 flex flex-col items-center justify-center text-center">
+            <ListFilter className="w-10 h-10 text-gray-200 dark:text-gray-700 mb-3" />
+            <p className="text-sm text-gray-400 dark:text-gray-500 font-medium">{t("transactions_report.messages.select_filters")}</p>
+          </div>
         ) : data && data.trend.length > 0 ? (
           <ResponsiveContainer width="100%" height={224}>
             <BarChart data={data.trend} margin={{ top: 5, right: 5, left: 0, bottom: 0 }}>

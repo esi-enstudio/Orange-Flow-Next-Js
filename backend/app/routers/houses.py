@@ -15,6 +15,7 @@ from app.models.house_document import HOUSE_DOCUMENT_TYPES, HouseDocument
 from app.models.user import User
 from app.services import entitlement, house_documents
 from app.services.house_purge import HousePurgeError, purge_house
+from app.services.transactions_report_cache import invalidate_transactions_report
 from app.utils.access_control import is_admin_user, is_super_admin_user
 from app.utils.activity_logger import log_activity
 from config.settings import settings
@@ -286,6 +287,9 @@ async def delete_house(
         logger.warning(
             "Activity log failed for house delete (%s)", house_id, exc_info=True
         )
+
+    # The purge removed the house's itopup_details; drop any cached report pages.
+    await invalidate_transactions_report([house_id])
 
     return {"message": "House deleted successfully", "deleted": deleted}
 
