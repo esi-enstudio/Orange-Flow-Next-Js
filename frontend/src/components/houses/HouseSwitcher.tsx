@@ -54,11 +54,20 @@ export function HouseSwitcher() {
           disabled={pending !== null}
           aria-label={`${t("common.house_switcher_open")}: ${activeName}`}
           title={`${t("common.house_switcher_label")}: ${activeName}`}
-          className="flex min-h-11 max-w-[200px] cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+          className="flex min-h-11 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
         >
           <Building2 className="size-4 shrink-0" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate">
-            {pending !== null ? t("common.house_switcher_switching") : activeName}
+          <span className="min-w-0 flex-1">
+            <span className="block break-words">
+              {pending !== null
+                ? t("common.house_switcher_switching")
+                : activeHouse?.name ?? t("common.house_switcher_no_houses")}
+            </span>
+            {activeHouse?.code ? (
+              <span className="block break-words text-[10px] text-gray-500 dark:text-gray-400">
+                {activeHouse.code}
+              </span>
+            ) : null}
           </span>
           <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
         </button>
@@ -66,7 +75,7 @@ export function HouseSwitcher() {
       <PopoverContent
         align="end"
         sideOffset={6}
-        className="w-56 max-w-[calc(100vw-1rem)] p-1"
+        className="w-64 max-w-[calc(100vw-1rem)] p-1"
       >
         <div className="flex flex-col gap-0.5">
           {houses.map((house) => {
@@ -83,8 +92,13 @@ export function HouseSwitcher() {
                   isActive && "bg-primary/10 font-semibold text-primary"
                 )}
               >
-                <span className="min-w-0 flex-1 truncate">
-                  {displayName(house)}
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="break-words">{house.name}</span>
+                  {house.code ? (
+                    <span className="break-words text-[10px] font-normal text-slate-500 dark:text-gray-400">
+                      {house.code}
+                    </span>
+                  ) : null}
                 </span>
                 {pending === house.id ? (
                   <Loader2 className="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />

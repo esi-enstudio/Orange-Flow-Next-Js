@@ -336,8 +336,8 @@ export default function MotherStockPage() {
           <div className="space-y-3">
             {hasMultipleHouses ? (
               <div className="flex justify-end">
-                <div className="inline-flex min-h-11 items-center gap-1 rounded-xl border border-gray-200 bg-white pl-3 pr-1 dark:border-slate-800 dark:bg-slate-900">
-                  <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
+                <div className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 rounded-xl border border-gray-200 bg-white pl-3 pr-1 dark:border-slate-800 dark:bg-slate-900">
+                  <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
                     {t("common.house_switcher_label")}
                   </span>
                   <HouseSwitcher />
