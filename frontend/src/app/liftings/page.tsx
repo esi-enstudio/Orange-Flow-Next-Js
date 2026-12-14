@@ -215,7 +215,10 @@ export default function LiftingRecordsPage() {
 
     const [records, setRecords] = useState<LiftingRecord[]>([]);
     const [summary, setSummary] = useState<LiftingSummary | null>(null);
-    const [loading, setLoading] = useState(true);
+    // No request is in flight until the user applies filters or searches, so the
+    // initial state must be false — otherwise the drawer's Apply button stays
+    // disabled on first open.
+    const [loading, setLoading] = useState(false);
     const [printing, setPrinting] = useState(false);
 
     const [houses, setHouses] = useState<House[]>([]);
