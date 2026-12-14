@@ -83,8 +83,11 @@ async def itopup_balance_summary(
                 "house_name": b.house.name if b.house else None,
                 "employee_id": emp.id if emp else None,
                 "employee_code": emp.employee_id if emp else None,
-                "name": _emp_name(emp),
+                # The summary card shows the person's own name, so prefer the
+                # employee record over the login/username fallback chain.
+                "name": (emp.employee_name or _emp_name(emp)) if emp else None,
                 "dms_code": emp.dms_code if emp else None,
+                "itop_number": emp.itop_number if emp else None,
                 "balance": float(b.balance),
             })
     rso_rows.sort(key=lambda r: (r["house_name"] or "", r["name"] or ""))

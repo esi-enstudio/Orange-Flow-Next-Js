@@ -60,10 +60,12 @@ interface ItopupHolder {
   employee_id: number;
   name: string | null;
   dms_code: string | null;
+  itop_number: string | null;
   balance: number;
 }
 
 interface ItopupData {
+  houseId: number;
   houseBalance: number | null;
   holders: ItopupHolder[];
 }
@@ -151,6 +153,8 @@ export default function MotherStockPage() {
 
   const fetchItopup = useCallback(async () => {
     if (!houseId || !canViewItopup) {
+      // Invalidate any in-flight request so it cannot land after this state change.
+      itopupRequestId.current++;
       setItopup(null);
       setItopupLoading(false);
       setItopupError(false);
@@ -170,9 +174,15 @@ export default function MotherStockPage() {
       const mother = Array.isArray(data.mother)
         ? data.mother.find((row: { house_id: number }) => row.house_id === houseId)
         : null;
+      const holders = Array.isArray(data.rso)
+        ? data.rso.filter(
+            (row: { house_id?: number }) => row.house_id === houseId
+          )
+        : [];
       setItopup({
+        houseId,
         houseBalance: mother?.balance ?? 0,
-        holders: Array.isArray(data.rso) ? data.rso : [],
+        holders,
       });
     } catch {
       // Secondary metric: keep the header quiet (—) instead of stacking toasts.
@@ -230,8 +240,16 @@ export default function MotherStockPage() {
     );
   }, [summary]);
 
-  // Employees holding an iTopUp balance; zero rows add noise to the small card.
-  const itopupHolders = (itopup?.holders ?? []).filter((holder) => holder.balance > 0);
+  // Only the current house's payload may render; a stale one is dropped even
+  // before the effect clears it, so a switch never paints old money.
+  const itopupView = itopup && itopup.houseId === houseId ? itopup : null;
+  const itopupPending = !itopupError && (itopupLoading || !itopupView);
+
+  // Employees holding a non-zero iTopUp balance; zero rows add noise to the small card.
+  const itopupHolders = (itopupView?.holders ?? []).filter(
+    (holder) => holder.balance !== 0
+  );
+  const itopupHoldersTotal = itopupHolders.reduce((sum, holder) => sum + holder.balance, 0);
 
   if (!hasPermission("inventory.view")) return <AccessDenied />;
 
@@ -283,20 +301,29 @@ export default function MotherStockPage() {
               </p>
             </div>
           </div>
-          <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end">
+          <div
+            className={cn(
+              "flex shrink-0 items-center gap-3",
+              canViewItopup && houseId
+                ? "justify-between sm:justify-end"
+                : "justify-end"
+            )}
+          >
             {canViewItopup && houseId ? (
               <div className="min-w-0 text-left sm:text-right">
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500 sm:text-[11px]">
                   {t("inventory.mother_stock.itopup_balance")}
                 </p>
-                {itopupLoading && !itopup ? (
+                {itopupPending ? (
                   <div className="mt-1 h-5 w-24 animate-pulse rounded-md bg-gray-200 dark:bg-slate-700 sm:ml-auto" />
                 ) : (
                   <p
                     className="text-base font-bold font-mono text-gray-900 dark:text-gray-100 sm:text-xl"
                     title={itopupError ? t("inventory.mother_stock.itopup_unavailable") : undefined}
                   >
-                    {itopup?.houseBalance == null ? "—" : `BDT ${formatBDT(itopup.houseBalance)}`}
+                    {itopupView?.houseBalance == null
+                      ? "—"
+                      : `BDT ${formatBDT(itopupView.houseBalance)}`}
                   </p>
                 )}
               </div>
@@ -402,32 +429,6 @@ export default function MotherStockPage() {
                       <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
                         {formatQty(card.total)}
                       </p>
-                      <dl className="mt-3 grid grid-cols-3 gap-2 border-t border-gray-100 dark:border-slate-800 pt-2.5">
-                        <div className="min-w-0">
-                          <dt className="text-[10px] text-gray-400 dark:text-gray-500 truncate">
-                            {t("inventory.mother_stock.chip_house")}
-                          </dt>
-                          <dd className="text-xs font-bold font-mono text-emerald-600 dark:text-emerald-400">
-                            {formatQty(card.available)}
-                          </dd>
-                        </div>
-                        <div className="min-w-0">
-                          <dt className="text-[10px] text-gray-400 dark:text-gray-500 truncate">
-                            {t("inventory.mother_stock.chip_employee")}
-                          </dt>
-                          <dd className="text-xs font-bold font-mono text-indigo-600 dark:text-indigo-400">
-                            {formatQty(card.assigned)}
-                          </dd>
-                        </div>
-                        <div className="min-w-0">
-                          <dt className="text-[10px] text-gray-400 dark:text-gray-500 truncate">
-                            {t("inventory.mother_stock.chip_damaged")}
-                          </dt>
-                          <dd className="text-xs font-bold font-mono text-rose-600 dark:text-rose-400">
-                            {formatQty(card.quarantine)}
-                          </dd>
-                        </div>
-                      </dl>
                     </div>
                   );
                 })}
@@ -436,10 +437,10 @@ export default function MotherStockPage() {
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-3 lg:items-stretch">
-            {/* Stock by product — the page's main block, with a fully bordered table. */}
+            {/* Stock by product — a bordered table that stands on its own, no section wrapper. */}
             <div
               className={cn(
-                "min-w-0 rounded-2xl border border-gray-100 bg-white p-4 dark:border-slate-800 dark:bg-slate-900",
+                "min-w-0",
                 canViewItopup ? "lg:col-span-2" : "lg:col-span-3"
               )}
             >
@@ -513,7 +514,17 @@ export default function MotherStockPage() {
                 <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
                   {t("inventory.mother_stock.itopup_employee_desc")}
                 </p>
-                {itopupLoading ? (
+                {!itopupError ? (
+                  <div className="mt-2 flex items-baseline justify-between gap-2 rounded-lg bg-gray-50 px-2.5 py-1.5 dark:bg-slate-800/40">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
+                      {t("inventory.mother_stock.itopup_employee_total")}
+                    </span>
+                    <span className="font-mono text-sm font-bold text-gray-900 dark:text-gray-100">
+                      {itopupPending ? "—" : `BDT ${formatBDT(itopupHoldersTotal)}`}
+                    </span>
+                  </div>
+                ) : null}
+                {itopupPending ? (
                   <div className="mt-3 space-y-3">
                     {Array.from({ length: 3 }).map((_, index) => (
                       <div key={index} className="animate-pulse space-y-1.5">
@@ -541,9 +552,9 @@ export default function MotherStockPage() {
                           <p className="truncate text-xs font-semibold text-gray-700 dark:text-gray-200">
                             {holder.name || holder.dms_code || `#${holder.employee_id}`}
                           </p>
-                          {holder.dms_code ? (
+                          {holder.dms_code || holder.itop_number ? (
                             <p className="truncate text-[10px] text-gray-400 dark:text-gray-500">
-                              {holder.dms_code}
+                              {[holder.dms_code, holder.itop_number].filter(Boolean).join(" • ")}
                             </p>
                           ) : null}
                         </div>
