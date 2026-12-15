@@ -58,6 +58,8 @@ async def setup(db):
         house_id=house.id,
         dms_code="RSO-INV-1",
         employee_name="Inventory RSO",
+        itop_number="8801700000001",
+        pool_number="POOL-1001",
         employee_type="rso",
         status="Active",
         employee_id="RSO-INV-1",
@@ -708,6 +710,8 @@ async def test_summary_splits_employee_damaged_and_replacement(db, setup):
 
     summary = await svc.stock_summary(db, house_id=house_id)
     row = next(r for r in summary["by_employee"] if r["employee_id"] == rso_id)
+    assert row["itopup_number"] == "8801700000001"
+    assert row["pool_number"] == "POOL-1001"
     assert (row["assigned"], row["damaged"], row["replacement"]) == (10, 2, 1)
     product_row = row["products"][0]
     assert product_row["good"] == 10

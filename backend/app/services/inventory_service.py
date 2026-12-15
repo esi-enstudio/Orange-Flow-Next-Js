@@ -1016,6 +1016,7 @@ async def stock_summary(
                 "employee_name": None,
                 "dms_code": None,
                 "itopup_number": None,
+                "pool_number": None,
                 "employee_type": None,
                 "assigned": 0,
                 "damaged": 0,
@@ -1093,6 +1094,7 @@ async def stock_summary(
                 item["dms_code"] = emp.dms_code
                 item["employee_type"] = emp.employee_type
                 item["itopup_number"] = getattr(emp, "itop_number", None)
+                item["pool_number"] = getattr(emp, "pool_number", None)
             item["products"] = sorted(
                 employee_products.get(emp_id, {}).values(),
                 key=lambda product: product["product_id"],

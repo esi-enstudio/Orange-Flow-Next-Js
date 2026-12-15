@@ -8,9 +8,11 @@ import {
   CreditCard,
   Cpu,
   Home,
+  Plus,
   Smartphone,
   Wallet,
   Warehouse,
+  X,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 
@@ -59,6 +61,7 @@ interface EmployeeStock {
   employee_name?: string | null;
   dms_code?: string | null;
   itopup_number?: string | null;
+  pool_number?: string | null;
   employee_type?: string | null;
   assigned: number;
   damaged: number;
@@ -157,6 +160,8 @@ export default function MotherStockPage() {
   const { hasPermission, selectedHouse, user } = useAuth();
   const houseId = selectedHouse?.id;
   const canViewItopup = hasPermission("itopup_balance.view");
+  const canReceive = hasPermission("inventory.receive");
+  const canIssue = hasPermission("inventory.issue");
   const hasMultipleHouses = (user?.houses?.length ?? 0) > 1;
 
   const [summaryLoading, setSummaryLoading] = useState(true);
@@ -166,6 +171,7 @@ export default function MotherStockPage() {
   const [itopupError, setItopupError] = useState(false);
   const itopupRequestId = useRef(0);
   const [priceBasis, setPriceBasis] = useState<PriceBasis>("mrp");
+  const [selectedEmployee, setSelectedEmployee] = useState<EmployeeStock | null>(null);
 
   const fetchSummary = useCallback(async () => {
     if (!houseId) {
@@ -236,6 +242,20 @@ export default function MotherStockPage() {
   useEffect(() => {
     fetchItopup();
   }, [fetchItopup]);
+
+  useEffect(() => {
+    if (!selectedEmployee) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelectedEmployee(null);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [selectedEmployee]);
 
   // Roll every product balance up into one card per product category. The total
   // is the combined house + employee + quarantine quantity, matching the product
@@ -339,19 +359,51 @@ export default function MotherStockPage() {
   const primaryProduct = (employee: EmployeeStock) =>
     (employee.products ?? [])[0] ?? null;
 
+  const employeeIdentityText = (employee: EmployeeStock) => {
+    const isRso = (employee.employee_type ?? "").toLowerCase() === "rso";
+    const identifier = isRso
+      ? employee.itopup_number || employee.pool_number
+      : employee.pool_number || employee.itopup_number;
+    return [employee.dms_code, identifier].filter(Boolean).join(" · ");
+  };
+
   const renderEmployeeStock = (title: string, rows: EmployeeStock[]) => (
     <div className="min-w-0 space-y-2">
       <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100">{title}</h2>
-      {rows.length === 0 ? (
-        <p className="text-xs text-gray-500 dark:text-gray-400">
-          {t("inventory.mother_stock.no_employee_stock")}
-        </p>
+      {summaryLoading ? (
+        <div className="animate-pulse rounded-xl border border-gray-200 p-4 dark:border-slate-700">
+          <div className="h-3 w-32 rounded bg-gray-200 dark:bg-slate-700" />
+          <div className="mt-3 h-10 rounded bg-gray-100 dark:bg-slate-800" />
+          <div className="mt-2 hidden h-10 rounded bg-gray-100 dark:bg-slate-800 lg:block" />
+        </div>
+      ) : rows.length === 0 ? (
+        <div className="rounded-xl border border-gray-200 px-4 py-8 text-center dark:border-slate-700">
+          <Boxes className="mx-auto h-8 w-8 text-gray-300 dark:text-slate-600" aria-hidden="true" />
+          <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
+            {t("inventory.mother_stock.no_employee_stock")}
+          </p>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {t("inventory.mother_stock.no_employee_stock_desc")}
+          </p>
+          {canIssue ? (
+            <Link
+              href="/inventory/issues/new"
+              className="mt-3 inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-primary-600 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-primary-700"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              {t("inventory.mother_stock.add_stock")}
+            </Link>
+          ) : null}
+        </div>
       ) : (
         <>
           <div className="hidden overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700 lg:block">
             <table className="w-full border-collapse text-sm">
               <thead className="bg-gray-50 text-[11px] uppercase text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
                 <tr>
+                  <th className="border border-gray-200 px-2 py-2 text-left dark:border-slate-700">
+                    {t("inventory.common.name")}
+                  </th>
                   <th className="border border-gray-200 px-2 py-2 text-left dark:border-slate-700">
                     {t("inventory.common.product")}
                   </th>
@@ -383,20 +435,32 @@ export default function MotherStockPage() {
                     >
                       <td className="border border-gray-200 px-2 py-1 dark:border-slate-700">
                         <p className="font-medium">
+                          {employee.employee_name || `#${employee.employee_id}`}
+                        </p>
+                        {employeeIdentityText(employee) ? (
+                          <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                            {employeeIdentityText(employee)}
+                          </p>
+                        ) : null}
+                      </td>
+                      <td className="border border-gray-200 px-2 py-1 dark:border-slate-700">
+                        <p className="font-medium">
                           {product?.product_name ?? "—"}
                         </p>
                         <p className="text-[11px] text-gray-500 dark:text-gray-400">
                           {product?.product_code ?? ""}
-                          {more > 0
-                            ? ` · ${t("inventory.mother_stock.more_products", {
-                                count: more,
-                              })}`
-                            : ""}
-                        </p>
-                        <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                          {[employee.employee_name, employee.dms_code]
-                            .filter(Boolean)
-                            .join(" • ")}
+                          {more > 0 ? (
+                            <>
+                              {" · "}
+                              <button
+                                type="button"
+                                onClick={() => setSelectedEmployee(employee)}
+                                className="cursor-pointer font-semibold text-primary-600 hover:text-primary-700 dark:text-primary-400"
+                              >
+                                {t("inventory.mother_stock.more_products", { count: more })}
+                              </button>
+                            </>
+                          ) : null}
                         </p>
                       </td>
                       <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
@@ -435,14 +499,24 @@ export default function MotherStockPage() {
                         {employee.employee_name || employee.dms_code || `#${employee.employee_id}`}
                       </p>
                       <p className="truncate text-[11px] text-gray-500 dark:text-gray-400">
+                        {employeeIdentityText(employee)}
+                      </p>
+                      <p className="truncate text-[11px] text-gray-500 dark:text-gray-400">
                         {[product?.product_name, product?.product_code]
                           .filter(Boolean)
                           .join(" • ")}
-                        {more > 0
-                          ? ` · ${t("inventory.mother_stock.more_products", {
-                              count: more,
-                            })}`
-                          : ""}
+                        {more > 0 ? (
+                          <>
+                            {" · "}
+                            <button
+                              type="button"
+                              onClick={() => setSelectedEmployee(employee)}
+                              className="cursor-pointer font-semibold text-primary-600 hover:text-primary-700 dark:text-primary-400"
+                            >
+                              {t("inventory.mother_stock.more_products", { count: more })}
+                            </button>
+                          </>
+                        ) : null}
                       </p>
                     </div>
                     <p className="shrink-0 whitespace-nowrap text-xs font-semibold text-gray-900 dark:text-gray-100">
@@ -658,7 +732,32 @@ export default function MotherStockPage() {
                 canViewItopup ? "lg:col-span-2" : "lg:col-span-3"
               )}
             >
-              {summary?.by_product?.length ? (
+              {summaryLoading ? (
+                <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
+                  <table className="w-full border-collapse text-sm">
+                    <thead className="bg-gray-50 text-[11px] uppercase text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
+                      <tr>
+                        {Array.from({ length: 6 }).map((_, index) => (
+                          <th key={index} className="border border-gray-200 px-2 py-2 dark:border-slate-700">
+                            <div className="h-3 w-full animate-pulse rounded bg-gray-200 dark:bg-slate-700" />
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Array.from({ length: 4 }).map((_, rowIndex) => (
+                        <tr key={rowIndex}>
+                          {Array.from({ length: 6 }).map((__, columnIndex) => (
+                            <td key={columnIndex} className="border border-gray-200 px-2 py-3 dark:border-slate-700">
+                              <div className="h-3 w-full animate-pulse rounded bg-gray-100 dark:bg-slate-800" />
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : summary?.by_product?.length ? (
                 <>
                   <div className="mb-2 flex flex-col gap-1 rounded-xl border border-gray-200 px-2 py-1 sm:flex-row sm:items-center sm:justify-between dark:border-slate-700">
                     <div className="flex flex-wrap items-center gap-x-3">
@@ -760,9 +859,24 @@ export default function MotherStockPage() {
                   </div>
                 </>
               ) : (
-                <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                  {t("inventory.mother_stock.empty")}
-                </p>
+                <div className="rounded-xl border border-gray-200 px-4 py-10 text-center dark:border-slate-700">
+                  <Warehouse className="mx-auto h-9 w-9 text-gray-300 dark:text-slate-600" aria-hidden="true" />
+                  <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
+                    {t("inventory.mother_stock.empty")}
+                  </p>
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {t("inventory.mother_stock.empty_desc")}
+                  </p>
+                  {canReceive ? (
+                    <Link
+                      href="/inventory/receiving"
+                      className="mt-3 inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-primary-600 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-primary-700"
+                    >
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                      {t("inventory.mother_stock.add_house_stock")}
+                    </Link>
+                  ) : null}
+                </div>
               )}
             </div>
 
@@ -830,13 +944,173 @@ export default function MotherStockPage() {
             ) : null}
           </div>
 
-          <div className="space-y-4">
-            {renderEmployeeStock(t("inventory.mother_stock.rso_stock_title"), rsoEmployees)}
-            {renderEmployeeStock(t("inventory.mother_stock.bp_stock_title"), bpEmployees)}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+            <div
+              className={cn(
+                "space-y-4",
+                canViewItopup ? "lg:col-span-2" : "lg:col-span-3"
+              )}
+            >
+              {renderEmployeeStock(t("inventory.mother_stock.rso_stock_title"), rsoEmployees)}
+              {renderEmployeeStock(t("inventory.mother_stock.bp_stock_title"), bpEmployees)}
+            </div>
           </div>
 
         </>
       )}
+      {selectedEmployee ? (
+        <div
+          className="fixed inset-0 z-[110] flex items-end justify-center sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="employee-stock-modal-title"
+        >
+          <button
+            type="button"
+            className="absolute inset-0 cursor-pointer bg-black/40 backdrop-blur-sm"
+            onClick={() => setSelectedEmployee(null)}
+            aria-label={t("inventory.common.close")}
+          />
+          <div className="relative max-h-[92vh] w-full overflow-y-auto rounded-t-2xl border border-gray-100 bg-white p-4 shadow-2xl sm:max-w-3xl sm:rounded-2xl sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2
+                  id="employee-stock-modal-title"
+                  className="text-lg font-bold text-gray-900 dark:text-gray-100"
+                >
+                  {t("inventory.mother_stock.employee_stock_details")}
+                </h2>
+                <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {selectedEmployee.employee_name || `#${selectedEmployee.employee_id}`}
+                  {employeeIdentityText(selectedEmployee)
+                    ? ` · ${employeeIdentityText(selectedEmployee)}`
+                    : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedEmployee(null)}
+                className="min-h-11 min-w-11 shrink-0 cursor-pointer rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800"
+                aria-label={t("inventory.common.close")}
+              >
+                <X className="mx-auto h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 hidden overflow-x-auto rounded-xl border border-gray-200 lg:block dark:border-slate-700">
+              <table className="w-full border-collapse text-sm">
+                <thead className="bg-gray-50 text-[11px] uppercase text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
+                  <tr>
+                    <th className="border border-gray-200 px-2 py-2 text-left dark:border-slate-700">
+                      {t("inventory.common.product")}
+                    </th>
+                    <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                      {t("inventory.common.quantity")}
+                    </th>
+                    <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                      {t("inventory.mother_stock.damaged")}
+                    </th>
+                    <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                      {t("inventory.mother_stock.replacement")}
+                    </th>
+                    <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                      {t("inventory.common.total")}
+                    </th>
+                    <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                      {t("inventory.mother_stock.amount")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedEmployee.products.map((product) => {
+                    const total = product.good + product.damaged;
+                    const amount = total * employeePriceFor(product);
+                    return (
+                      <tr key={product.product_id}>
+                        <td className="border border-gray-200 px-2 py-1 dark:border-slate-700">
+                          <p className="font-medium">{product.product_name || `#${product.product_id}`}</p>
+                          {product.product_code ? (
+                            <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                              {product.product_code}
+                            </p>
+                          ) : null}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                          {formatQty(product.good)}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                          {formatQty(product.damaged)}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                          {formatQty(product.replacement)}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 text-right font-semibold dark:border-slate-700">
+                          {formatQty(total)}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 text-right font-semibold whitespace-nowrap dark:border-slate-700">
+                          {`BDT ${formatBDT(amount)}`}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="mt-1 space-y-2 lg:hidden">
+              {selectedEmployee.products.map((product) => {
+                const total = product.good + product.damaged;
+                const amount = total * employeePriceFor(product);
+                return (
+                  <div
+                    key={product.product_id}
+                    className="rounded-xl border border-gray-200 p-3 dark:border-slate-700"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold">{product.product_name || `#${product.product_id}`}</p>
+                        {product.product_code ? (
+                          <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                            {product.product_code}
+                          </p>
+                        ) : null}
+                      </div>
+                      <p className="shrink-0 text-xs font-semibold">{`BDT ${formatBDT(amount)}`}</p>
+                    </div>
+                    <div className="mt-2 grid grid-cols-4 gap-2 border-t border-gray-100 pt-2 text-[11px] dark:border-slate-800">
+                      <div>
+                        <p className="text-gray-500 dark:text-gray-400">{t("inventory.common.quantity")}</p>
+                        <p className="font-semibold">{formatQty(product.good)}</p>
+                      </div>
+                      <div>
+                        <p className="text-gray-500 dark:text-gray-400">{t("inventory.mother_stock.damaged")}</p>
+                        <p className="font-semibold">{formatQty(product.damaged)}</p>
+                      </div>
+                      <div>
+                        <p className="text-gray-500 dark:text-gray-400">{t("inventory.mother_stock.replacement")}</p>
+                        <p className="font-semibold">{formatQty(product.replacement)}</p>
+                      </div>
+                      <div>
+                        <p className="text-gray-500 dark:text-gray-400">{t("inventory.common.total")}</p>
+                        <p className="font-semibold">{formatQty(total)}</p>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 flex items-center justify-between gap-3 border-t border-gray-100 pt-3 dark:border-slate-800">
+              <p className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                {t("inventory.common.total")}
+              </p>
+              <p className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                {`BDT ${formatBDT(employeeAmount(selectedEmployee))}`}
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
