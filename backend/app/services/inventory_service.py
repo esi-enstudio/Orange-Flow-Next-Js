@@ -902,6 +902,8 @@ async def stock_summary(
                 "product_name": products[pid].product_name if pid in products else None,
                 "product_code": products[pid].product_code if pid in products else None,
                 "category": products[pid].category if pid in products else None,
+                "mrp": products[pid].mrp if pid in products else None,
+                "dd_lifting_price": products[pid].dd_lifting_price if pid in products else None,
                 "available": 0,
                 "assigned": 0,
                 "quarantine": 0,

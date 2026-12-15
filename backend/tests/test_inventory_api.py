@@ -661,3 +661,60 @@ async def test_stock_balances_endpoint_is_house_scoped_and_quantity_only(api, db
     # Serial browsing endpoints are gone; quantity balances replace them.
     removed = await client.get("/api/v1/inventory/serials", headers=headers)
     assert removed.status_code == 404
+
+
+async def test_stock_summary_carries_mrp_and_dd_lifting_price(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(
+        data["house"], ("inventory.view", "inventory.receive")
+    )
+    headers = {"X-House-ID": str(data["house"].id)}
+
+    data["product"].mrp = 120.5
+    data["product"].dd_lifting_price = 98.25
+    await db.commit()
+
+    created = await client.post(
+        "/api/v1/inventory/receipts",
+        headers=headers,
+        json={
+            "product_id": data["product"].id,
+            "supplier": "Banglalink",
+            "invoice_number": "INV-MRP-1",
+            "expected_quantity": 3,
+            "quantity": 3,
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    summary = await client.get("/api/v1/inventory/summary", headers=headers)
+    assert summary.status_code == 200, summary.text
+    row = summary.json()["data"]["by_product"][0]
+    assert row["mrp"] == 120.5
+    assert row["dd_lifting_price"] == 98.25
+
+
+async def test_stock_summary_prices_are_zero_when_unset(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(
+        data["house"], ("inventory.view", "inventory.receive")
+    )
+    headers = {"X-House-ID": str(data["house"].id)}
+
+    created = await client.post(
+        "/api/v1/inventory/receipts",
+        headers=headers,
+        json={
+            "product_id": data["product"].id,
+            "supplier": "Banglalink",
+            "invoice_number": "INV-MRP-2",
+            "expected_quantity": 1,
+            "quantity": 1,
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    summary = await client.get("/api/v1/inventory/summary", headers=headers)
+    row = summary.json()["data"]["by_product"][0]
+    assert row["mrp"] == 0.0
+    assert row["dd_lifting_price"] == 0.0
