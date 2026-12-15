@@ -21,6 +21,7 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
 import { HouseSwitcher } from "@/components/houses/HouseSwitcher";
+import { Switch } from "@/components/ui/Switch";
 import { apiError, houseHeaders } from "@/components/inventory/helpers";
 
 // Known categories keep a stable, business-first order; anything else follows in
@@ -37,6 +38,8 @@ interface ProductStock {
   quarantine: number;
   sold?: number;
   total: number;
+  mrp?: number | null;
+  dd_lifting_price?: number | null;
 }
 
 interface Summary {
@@ -120,6 +123,10 @@ function formatBDT(value: number): string {
   });
 }
 
+// Amount is a derived, display-only figure: total quantity × the price basis the
+// user picks below the table. MRP is the default.
+type PriceBasis = "mrp" | "dd";
+
 export default function MotherStockPage() {
   const { t } = useLanguage();
   const { hasPermission, selectedHouse, user } = useAuth();
@@ -133,6 +140,7 @@ export default function MotherStockPage() {
   const [itopupLoading, setItopupLoading] = useState(false);
   const [itopupError, setItopupError] = useState(false);
   const itopupRequestId = useRef(0);
+  const [priceBasis, setPriceBasis] = useState<PriceBasis>("mrp");
 
   const fetchSummary = useCallback(async () => {
     if (!houseId) {
@@ -256,6 +264,9 @@ export default function MotherStockPage() {
   if (!hasPermission("inventory.view")) return <AccessDenied />;
 
   const totalQuantity = categoryCards.reduce((sum, card) => sum + card.total, 0);
+
+  const priceFor = (product: ProductStock) =>
+    priceBasis === "mrp" ? product.mrp ?? 0 : product.dd_lifting_price ?? 0;
 
   const categoryLabel = (category: string) => {
     const key = `inventory.mother_stock.categories.${categoryLabelKey(category)}`;
@@ -446,56 +457,84 @@ export default function MotherStockPage() {
               )}
             >
               {summary?.by_product?.length ? (
-                <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
-                  <table className="w-full border-collapse text-sm">
-                    <thead className="bg-gray-50 text-[11px] uppercase text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
-                      <tr>
-                        <th className="border border-gray-200 px-2 py-2 text-left dark:border-slate-700">
-                          {t("inventory.common.product")}
-                        </th>
-                        <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
-                          {t("inventory.status.available")}
-                        </th>
-                        <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
-                          {t("inventory.status.assigned")}
-                        </th>
-                        <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
-                          {t("inventory.status.quarantine")}
-                        </th>
-                        <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
-                          {t("inventory.common.total")}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {summary.by_product.map((product) => (
-                        <tr
-                          key={product.product_id}
-                          className="hover:bg-gray-50/60 dark:hover:bg-slate-800/40"
-                        >
-                          <td className="border border-gray-200 px-2 py-1 dark:border-slate-700">
-                            <p className="font-medium">{product.product_name}</p>
-                            <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                              {product.product_code}
-                            </p>
-                          </td>
-                          <td className="border border-gray-200 px-2 py-1 text-right font-semibold text-green-600 dark:border-slate-700">
-                            {formatQty(product.available)}
-                          </td>
-                          <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
-                            {formatQty(product.assigned)}
-                          </td>
-                          <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
-                            {formatQty(product.quarantine)}
-                          </td>
-                          <td className="border border-gray-200 px-2 py-1 text-right font-semibold dark:border-slate-700">
-                            {formatQty(product.total)}
-                          </td>
+                <>
+                  <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
+                    <table className="w-full border-collapse text-sm">
+                      <thead className="bg-gray-50 text-[11px] uppercase text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
+                        <tr>
+                          <th className="border border-gray-200 px-2 py-2 text-left dark:border-slate-700">
+                            {t("inventory.common.product")}
+                          </th>
+                          <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                            {t("inventory.status.available")}
+                          </th>
+                          <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                            {t("inventory.status.assigned")}
+                          </th>
+                          <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                            {t("inventory.mother_stock.damaged")}
+                          </th>
+                          <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                            {t("inventory.common.total")}
+                          </th>
+                          <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                            {t("inventory.mother_stock.amount")}
+                          </th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {summary.by_product.map((product) => (
+                          <tr
+                            key={product.product_id}
+                            className="hover:bg-gray-50/60 dark:hover:bg-slate-800/40"
+                          >
+                            <td className="border border-gray-200 px-2 py-1 dark:border-slate-700">
+                              <p className="font-medium">{product.product_name}</p>
+                              <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                                {product.product_code}
+                              </p>
+                            </td>
+                            <td className="border border-gray-200 px-2 py-1 text-right font-semibold text-green-600 dark:border-slate-700">
+                              {formatQty(product.available)}
+                            </td>
+                            <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                              {formatQty(product.assigned)}
+                            </td>
+                            <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                              {formatQty(product.quarantine)}
+                            </td>
+                            <td className="border border-gray-200 px-2 py-1 text-right font-semibold dark:border-slate-700">
+                              {formatQty(product.total)}
+                            </td>
+                            <td className="border border-gray-200 px-2 py-1 text-right whitespace-nowrap dark:border-slate-700">
+                              {`BDT ${formatBDT(product.total * priceFor(product))}`}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="mt-2 flex flex-col gap-1 rounded-xl border border-gray-200 px-2 py-1 sm:flex-row sm:items-center sm:justify-between dark:border-slate-700">
+                    <div className="flex flex-wrap items-center gap-x-3">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                        {t("inventory.mother_stock.price_basis_label")}
+                      </span>
+                      <Switch
+                        checked={priceBasis === "mrp"}
+                        onCheckedChange={() => setPriceBasis("mrp")}
+                        label={t("inventory.mother_stock.price_basis_mrp")}
+                      />
+                      <Switch
+                        checked={priceBasis === "dd"}
+                        onCheckedChange={() => setPriceBasis("dd")}
+                        label={t("inventory.mother_stock.price_basis_dd")}
+                      />
+                    </div>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                      {t("inventory.mother_stock.amount_note")}
+                    </p>
+                  </div>
+                </>
               ) : (
                 <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
                   {t("inventory.mother_stock.empty")}
