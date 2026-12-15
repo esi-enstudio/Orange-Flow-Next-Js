@@ -210,7 +210,7 @@ export default function TransactionsReportPage() {
   const [draftReportType, setDraftReportType] = useState<ReportType>("C2C");
   const [draftEntityType, setDraftEntityType] = useState<EntityType>("rso");
   const [draftEntity, setDraftEntity] = useState<string>("");
-  const [draftTimeMode, setDraftTimeMode] = useState<TimeMode | "">("");
+  const [draftTimeMode, setDraftTimeMode] = useState<TimeMode | "">("month");
   const [draftMonth, setDraftMonth] = useState(today.getMonth() + 1);
   const [draftYear, setDraftYear] = useState(today.getFullYear());
   const [draftSingleDate, setDraftSingleDate] = useState(toDateStr(today));
@@ -469,7 +469,7 @@ export default function TransactionsReportPage() {
     setDraftReportType(reportType);
     setDraftEntityType(entityType);
     setDraftEntity(selectedEntity);
-    setDraftTimeMode(timeMode);
+    setDraftTimeMode(timeMode || "month");
     setDraftMonth(month);
     setDraftYear(year);
     setDraftSingleDate(singleDate);
