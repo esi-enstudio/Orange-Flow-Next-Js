@@ -1,6 +1,6 @@
 from datetime import date
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -77,6 +77,7 @@ class ReturnCreate(BaseModel):
     reason: Optional[str] = Field(None, max_length=255)
     notes: Optional[str] = Field(None, max_length=2000)
     idempotency_key: Optional[str] = Field(None, max_length=120)
+    return_kind: Literal["good", "damaged"] = "good"
 
 
 class ReturnVerifyLine(BaseModel):

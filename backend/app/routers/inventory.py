@@ -24,6 +24,7 @@ from app.models.stock import InventoryLedger, StockBalance, StockDocument, Stock
 from app.models.user import User
 from app.routers.deps import (
     get_db,
+    has_any_permission,
     has_permission,
     require_house_context,
 )
@@ -246,6 +247,7 @@ def _doc_out(doc: StockDocument) -> dict:
         "id": doc.id,
         "document_no": doc.document_no,
         "document_type": doc.document_type,
+        "return_kind": getattr(doc, "return_kind", "good"),
         "status": doc.status,
         "business_date": doc.business_date.isoformat() if doc.business_date else None,
         "employee_id": doc.employee_id,
@@ -894,9 +896,27 @@ async def create_return(
     request: Request,
     house_id: int = Depends(require_house_context),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(RETURN),
+    current_user: User = Depends(
+        has_any_permission(["inventory.return", "inventory.damaged.return"])
+    ),
 ):
-    doc = await svc.create_return(db, house_id=house_id, user_id=current_user.id, data=payload)
+    needed = (
+        "inventory.damaged.return"
+        if payload.return_kind == "damaged"
+        else "inventory.return"
+    )
+    if not user_has_permission(current_user, needed):
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to perform this action.",
+        )
+    doc = await svc.create_return(
+        db,
+        house_id=house_id,
+        user_id=current_user.id,
+        data=payload,
+        return_kind=payload.return_kind,
+    )
     await db.commit()
     await log_activity(
         db,
@@ -924,8 +944,23 @@ async def verify_return(
     request: Request,
     house_id: int = Depends(require_house_context),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(VERIFY),
+    current_user: User = Depends(
+        has_any_permission(["inventory.verify", "inventory.damaged.verify"])
+    ),
 ):
+    existing = await svc.document_detail(db, house_id=house_id, doc_id=doc_id)
+    if existing.document_type != "return":
+        raise HTTPException(status_code=404, detail="Document not found")
+    needed = (
+        "inventory.damaged.verify"
+        if (existing.return_kind or "good") == "damaged"
+        else "inventory.verify"
+    )
+    if not user_has_permission(current_user, needed):
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to perform this action.",
+        )
     doc = await svc.verify_return(
         db,
         house_id=house_id,

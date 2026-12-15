@@ -50,6 +50,7 @@ from app.models.invoice import Invoice
 from app.models.payment import Payment, Refund
 from app.models.payment_method import PaymentMethod
 from app.models.subscription_change_log import SubscriptionChangeLog
+from app.models.retailer_replacement import RetailerReplacementRequest
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

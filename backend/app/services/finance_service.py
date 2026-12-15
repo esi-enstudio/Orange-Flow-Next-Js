@@ -642,24 +642,43 @@ async def _snapshots(db: AsyncSession, house_id: int) -> Tuple[dict, list, list]
     stock = {"available": 0, "assigned": 0, "quarantine": 0}
     for location_key, quantity in balance_rows:
         quantity = int(quantity or 0)
-        if location_key == "house":
+        key = str(location_key or "")
+        if key == "house":
             stock["available"] += quantity
-        elif location_key == "quarantine":
+        elif key == "quarantine":
             stock["quarantine"] += quantity
-        elif str(location_key).startswith("employee:"):
+        elif key.startswith("employee:"):
             stock["assigned"] += quantity
 
     employee_rows = (
         await db.execute(
-            select(StockBalance.employee_id, func.sum(StockBalance.quantity))
+            select(
+                StockBalance.employee_id,
+                StockBalance.location_key,
+                func.sum(StockBalance.quantity),
+            )
             .where(
                 StockBalance.house_id == house_id,
                 StockBalance.employee_id.is_not(None),
             )
-            .group_by(StockBalance.employee_id)
+            .group_by(StockBalance.employee_id, StockBalance.location_key)
         )
     ).all()
-    employee_ids = [row[0] for row in employee_rows]
+    by_employee: dict[int, dict] = {}
+    for emp_id, location_key, quantity in employee_rows:
+        quantity = int(quantity or 0)
+        key = str(location_key or "")
+        row = by_employee.setdefault(
+            emp_id,
+            {"employee_id": emp_id, "assigned": 0, "damaged": 0, "replacement": 0},
+        )
+        if key.startswith("employee_damaged:"):
+            row["damaged"] += quantity
+        elif key.startswith("employee_replacement:"):
+            row["replacement"] += quantity
+        elif key.startswith("employee:"):
+            row["assigned"] += quantity
+    employee_ids = list(by_employee.keys())
     employees = {}
     if employee_ids:
         employees = {
@@ -670,11 +689,13 @@ async def _snapshots(db: AsyncSession, house_id: int) -> Tuple[dict, list, list]
         }
     employee_snapshot = [
         {
-            "employee_id": emp_id,
-            "employee_name": employees.get(emp_id),
-            "assigned": int(count or 0),
+            "employee_id": row["employee_id"],
+            "employee_name": employees.get(row["employee_id"]),
+            "assigned": row["assigned"],
+            "damaged": row["damaged"],
+            "replacement": row["replacement"],
         }
-        for emp_id, count in employee_rows
+        for row in by_employee.values()
     ]
 
     topup_rows = (

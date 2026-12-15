@@ -34,7 +34,14 @@ from app.services.itopup_service import (
 )
 from app.utils.timezone import now_naive
 
-DOC_PREFIX = {"receipt": "GRN", "issue": "ISS", "return": "RET", "adjustment": "ADJ"}
+DOC_PREFIX = {
+    "receipt": "GRN",
+    "issue": "ISS",
+    "return": "RET",
+    "adjustment": "ADJ",
+    "damage": "DMG",
+    "replacement": "RPL",
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -610,7 +617,21 @@ async def issue_stock(db: AsyncSession, *, house_id: int, user_id: Optional[int]
 # --------------------------------------------------------------------------- #
 # returns
 # --------------------------------------------------------------------------- #
-async def create_return(db: AsyncSession, *, house_id: int, user_id: Optional[int], data) -> StockDocument:
+async def create_return(
+    db: AsyncSession,
+    *,
+    house_id: int,
+    user_id: Optional[int],
+    data,
+    return_kind: str = "good",
+) -> StockDocument:
+    if return_kind not in ("good", "damaged"):
+        _error(
+            400,
+            "VALIDATION_ERROR",
+            "Invalid return kind",
+            {"return_kind": "Return kind must be good or damaged"},
+        )
     existing = await _idempotent_document(db, house_id, "return", data.idempotency_key)
     if existing:
         return existing
@@ -621,7 +642,11 @@ async def create_return(db: AsyncSession, *, house_id: int, user_id: Optional[in
     if quantity <= 0:
         _error(400, "VALIDATION_ERROR", "Quantity must be greater than zero", {"quantity": "Quantity must be greater than zero"})
 
-    emp_key = f"employee:{employee.id}"
+    emp_key = (
+        f"employee_damaged:{employee.id}"
+        if return_kind == "damaged"
+        else f"employee:{employee.id}"
+    )
     balance = await get_stock_balance(
         db, house_id, product.id, emp_key, employee_id=employee.id, for_update=True
     )
@@ -638,6 +663,7 @@ async def create_return(db: AsyncSession, *, house_id: int, user_id: Optional[in
     doc = StockDocument(
         house_id=house_id,
         document_type="return",
+        return_kind=return_kind,
         status="submitted",
         employee_id=employee.id,
         business_date=business_date,
@@ -695,7 +721,11 @@ async def verify_return(
     if missing:
         _error(400, "VALIDATION_ERROR", "All return lines must be decided")
 
+    return_kind = getattr(doc, "return_kind", None) or "good"
     emp_key = f"employee:{doc.employee_id}" if doc.employee_id else None
+    emp_damaged_key = (
+        f"employee_damaged:{doc.employee_id}" if doc.employee_id else None
+    )
     now = now_naive()
 
     for line in doc.lines:
@@ -715,6 +745,72 @@ async def verify_return(
             )
 
         note = getattr(decision, "note", None)
+        if return_kind == "damaged":
+            if damaged > 0:
+                _error(
+                    400,
+                    "VALIDATION_ERROR",
+                    "Damaged quantity is not allowed for a damaged return",
+                    {"lines": f"Line {line.id} cannot split a damaged return into damaged"},
+                )
+            if accepted:
+                if emp_damaged_key:
+                    await adjust_stock_balance(
+                        db,
+                        house_id,
+                        line.product_id,
+                        emp_damaged_key,
+                        -accepted,
+                        employee_id=doc.employee_id,
+                    )
+                await adjust_stock_balance(
+                    db, house_id, line.product_id, "quarantine", accepted, employee_id=None
+                )
+                db.add(
+                    _ledger_row(
+                        house_id=house_id,
+                        product_id=line.product_id,
+                        doc=doc,
+                        movement_type="damaged_return_out",
+                        quantity=-accepted,
+                        location_key=emp_damaged_key,
+                        employee_id=doc.employee_id,
+                        user_id=user_id,
+                        note=note,
+                        created_at=now,
+                    )
+                )
+                db.add(
+                    _ledger_row(
+                        house_id=house_id,
+                        product_id=line.product_id,
+                        doc=doc,
+                        movement_type="damaged_return_in",
+                        quantity=accepted,
+                        location_key="quarantine",
+                        employee_id=None,
+                        user_id=user_id,
+                        note=note,
+                        created_at=now,
+                    )
+                )
+            if rejected:
+                db.add(
+                    _ledger_row(
+                        house_id=house_id,
+                        product_id=line.product_id,
+                        doc=doc,
+                        movement_type="damaged_return_reject",
+                        quantity=rejected,
+                        location_key=emp_damaged_key,
+                        employee_id=doc.employee_id,
+                        user_id=user_id,
+                        note=note,
+                        created_at=now,
+                    )
+                )
+            continue
+
         if accepted:
             if emp_key:
                 await adjust_stock_balance(
@@ -742,9 +838,15 @@ async def verify_return(
                 await adjust_stock_balance(
                     db, house_id, line.product_id, emp_key, -damaged, employee_id=doc.employee_id
                 )
-            await adjust_stock_balance(
-                db, house_id, line.product_id, "quarantine", damaged, employee_id=None
-            )
+            if emp_damaged_key:
+                await adjust_stock_balance(
+                    db,
+                    house_id,
+                    line.product_id,
+                    emp_damaged_key,
+                    damaged,
+                    employee_id=doc.employee_id,
+                )
             db.add(
                 _ledger_row(
                     house_id=house_id,
@@ -752,8 +854,8 @@ async def verify_return(
                     doc=doc,
                     movement_type="return_damaged",
                     quantity=damaged,
-                    location_key="quarantine",
-                    employee_id=None,
+                    location_key=emp_damaged_key or "quarantine",
+                    employee_id=doc.employee_id,
                     user_id=user_id,
                     note=note,
                     created_at=now,
@@ -891,50 +993,89 @@ async def stock_summary(
     house = {"available": 0, "assigned": 0, "quarantine": 0}
     by_product: dict[int, dict] = {}
     by_employee: dict[int, dict] = {}
+    employee_products: dict[int, dict[int, dict]] = {}
     employee_ids: set[int] = set()
+
+    def _product_meta(pid: int) -> dict:
+        product = products.get(pid)
+        return {
+            "product_id": pid,
+            "product_name": product.product_name if product else None,
+            "product_code": product.product_code if product else None,
+            "category": product.category if product else None,
+            "mrp": product.mrp if product else None,
+            "dd_lifting_price": product.dd_lifting_price if product else None,
+        }
+
+    def _employee_entry(emp_id: int) -> dict:
+        employee_ids.add(emp_id)
+        return by_employee.setdefault(
+            emp_id,
+            {
+                "employee_id": emp_id,
+                "employee_name": None,
+                "dms_code": None,
+                "itopup_number": None,
+                "employee_type": None,
+                "assigned": 0,
+                "damaged": 0,
+                "replacement": 0,
+                "products": [],
+            },
+        )
+
+    def _employee_product(emp_id: int, pid: int) -> dict:
+        bucket = employee_products.setdefault(emp_id, {})
+        if pid not in bucket:
+            meta = _product_meta(pid)
+            bucket[pid] = {
+                "product_id": pid,
+                "product_name": meta["product_name"],
+                "product_code": meta["product_code"],
+                "good": 0,
+                "damaged": 0,
+                "replacement": 0,
+                "total": 0,
+                "mrp": meta["mrp"],
+                "dd_lifting_price": meta["dd_lifting_price"],
+            }
+        return bucket[pid]
 
     for pid, location_key, emp_id, qty in rows:
         qty = int(qty or 0)
-        entry = by_product.setdefault(
-            pid,
-            {
-                "product_id": pid,
-                "product_name": products[pid].product_name if pid in products else None,
-                "product_code": products[pid].product_code if pid in products else None,
-                "category": products[pid].category if pid in products else None,
-                "mrp": products[pid].mrp if pid in products else None,
-                "dd_lifting_price": products[pid].dd_lifting_price if pid in products else None,
-                "available": 0,
-                "assigned": 0,
-                "quarantine": 0,
-                "total": 0,
-            },
-        )
-        if location_key == "house":
+        key = str(location_key or "")
+        entry = by_product.setdefault(pid, {**_product_meta(pid), "available": 0, "assigned": 0, "quarantine": 0, "total": 0})
+        if key == "house":
             house["available"] += qty
             entry["available"] += qty
             entry["total"] += qty
-        elif location_key == "quarantine":
+        elif key == "quarantine":
             house["quarantine"] += qty
             entry["quarantine"] += qty
             entry["total"] += qty
-        elif str(location_key).startswith("employee:"):
+        elif key.startswith("employee:"):
             house["assigned"] += qty
             entry["assigned"] += qty
             entry["total"] += qty
             if emp_id is not None:
-                employee_ids.add(emp_id)
-                emp = by_employee.setdefault(
-                    emp_id,
-                    {
-                        "employee_id": emp_id,
-                        "employee_name": None,
-                        "dms_code": None,
-                        "employee_type": None,
-                        "assigned": 0,
-                    },
-                )
+                emp = _employee_entry(emp_id)
                 emp["assigned"] += qty
+                product_row = _employee_product(emp_id, pid)
+                product_row["good"] += qty
+                product_row["total"] += qty
+        elif key.startswith("employee_damaged:"):
+            if emp_id is not None:
+                emp = _employee_entry(emp_id)
+                emp["damaged"] += qty
+                product_row = _employee_product(emp_id, pid)
+                product_row["damaged"] += qty
+                product_row["total"] += qty
+        elif key.startswith("employee_replacement:"):
+            if emp_id is not None:
+                emp = _employee_entry(emp_id)
+                emp["replacement"] += qty
+                product_row = _employee_product(emp_id, pid)
+                product_row["replacement"] += qty
 
     if employee_ids:
         employees = {
@@ -951,6 +1092,11 @@ async def stock_summary(
                 item["employee_name"] = emp.employee_name
                 item["dms_code"] = emp.dms_code
                 item["employee_type"] = emp.employee_type
+                item["itopup_number"] = getattr(emp, "itop_number", None)
+            item["products"] = sorted(
+                employee_products.get(emp_id, {}).values(),
+                key=lambda product: product["product_id"],
+            )
 
     return {
         "house": house,
@@ -1016,6 +1162,7 @@ async def list_documents(
     per_page: int,
     search: Optional[str] = None,
     status: Optional[str] = None,
+    return_kind: Optional[str] = None,
     employee_id: Optional[int] = None,
     product_id: Optional[int] = None,
     date_from: Optional[date] = None,
@@ -1028,6 +1175,8 @@ async def list_documents(
         StockDocument.document_type == document_type,
         StockDocument.is_deleted.is_(False),
     ]
+    if return_kind:
+        filters.append(StockDocument.return_kind == return_kind)
     if search:
         pattern = f"%{search.strip()}%"
         filters.append(

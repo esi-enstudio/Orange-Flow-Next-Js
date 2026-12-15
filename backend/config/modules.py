@@ -125,6 +125,9 @@ PATH_TO_MODULE: List[Tuple[str, Optional[str]]] = [
     ("/api/scratch-card", "reports"),
     ("/api/sim-issues", "reports"),
 
+    # The damaged-stock report page belongs to the reports module even though
+    # its endpoint lives under the inventory router prefix.
+    ("/api/v1/inventory/damaged/report", "reports"),
     ("/api/v1/inventory", "inventory"),
     ("/api/v1/adjustments", "inventory"),
     ("/api/v1/sales", "field_sales"),
@@ -208,6 +211,7 @@ MODULE_LEAF_ROUTES: dict = {
         "/reports/ga-query",
         "/reports/scratch-card",
         "/reports/sim-issues",
+        "/reports/damaged-stock",
     ),
     "report_builder": ("/reports/builder",),
     "sim_management": ("/sim-inventory", "/sim-replacement"),
@@ -216,6 +220,9 @@ MODULE_LEAF_ROUTES: dict = {
         "/inventory/mother-stock",
         "/inventory/issues",
         "/inventory/returns",
+        "/inventory/damaged",
+        "/inventory/damaged/verification",
+        "/inventory/replacements",
     ),
     "field_sales": ("/sales", "/sales/my-stock"),
     "finance": (
@@ -320,6 +327,7 @@ LEAF_TO_API_PREFIXES: dict = {
     "/reports/ga-query": ("/api/ga-query",),
     "/reports/scratch-card": ("/api/scratch-card",),
     "/reports/sim-issues": ("/api/sim-issues",),
+    "/reports/damaged-stock": ("/api/v1/inventory/damaged/report",),
     "/reports/builder": ("/api/v1/report-builder",),
 
     # ---- inventory ----
@@ -327,6 +335,15 @@ LEAF_TO_API_PREFIXES: dict = {
     "/inventory/mother-stock": ("/api/v1/inventory/serials", "/api/v1/inventory/summary"),
     "/inventory/issues": ("/api/v1/inventory/issues",),
     "/inventory/returns": ("/api/v1/inventory/returns",),
+    "/inventory/damaged": (
+        "/api/v1/inventory/damages",
+        "/api/v1/inventory/damaged/returns",
+    ),
+    "/inventory/damaged/verification": (
+        "/api/v1/inventory/damaged/returns",
+        "/api/v1/inventory/replacements",
+    ),
+    "/inventory/replacements": ("/api/v1/inventory/replacements",),
 
     # ---- field_sales ----
     # both pages share the same router; the page guard decides visibility.
@@ -393,6 +410,7 @@ MODULE_SHARED_API_PREFIXES: dict = {
         "/api/v1/inventory/products",
         "/api/v1/inventory/employees",
         "/api/v1/inventory/ledger",
+        "/api/v1/inventory/summary",
     ),
     "finance": (
         "/api/v1/finance/employees",

@@ -2860,6 +2860,22 @@ async def _migrate_itopup_daily_cycle(db_engine=None):
     )
 
 
+async def _migrate_damaged_stock(db_engine=None):
+    """Apply the damaged-stock / retailer-replacement revision on boot.
+
+    Adds ``stock_documents.return_kind`` and the new
+    ``retailer_replacement_requests`` table. The revision is always invoked;
+    its per-object guards make replay safe.
+    """
+    await _ensure_boot_column(
+        db_engine=db_engine,
+        table="stock_documents",
+        column="return_kind",
+        migration_filename="2026_12_15_damaged_stock.py",
+        module_name="damaged_stock_migration",
+    )
+
+
 _INVENTORY_COST_TABLES = (
     "product_batches",
     "serial_units",
@@ -3381,6 +3397,7 @@ async def init_db():
         await _migrate_inventory_indexes()
         await _migrate_qty_only_stock_sales()
         await _migrate_itopup_daily_cycle()
+        await _migrate_damaged_stock()
         await _migrate_billing_fail_closed()
         await _migrate_subscriptions_off_deleted_plans()
         await _migrate_bts_own_plan_module()

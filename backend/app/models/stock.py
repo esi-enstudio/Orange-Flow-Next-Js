@@ -24,7 +24,11 @@ from sqlalchemy.orm import relationship
 from app.models.base import Base
 from app.utils.timezone import now_naive
 
-DOCUMENT_TYPES = ("receipt", "issue", "return", "adjustment")
+DOCUMENT_TYPES = ("receipt", "issue", "return", "adjustment", "damage", "replacement")
+
+# Return vouchers are either good stock coming back, or damaged stock the
+# employee carried and is handing over to the house.
+RETURN_KINDS = ("good", "damaged")
 
 DOCUMENT_STATUSES = ("draft", "posted", "submitted", "verified", "rejected", "cancelled")
 
@@ -80,6 +84,7 @@ class StockDocument(Base):
     document_no = Column(String(40), unique=True, nullable=True, index=True)
     document_type = Column(String(20), nullable=False, index=True)
     status = Column(String(20), nullable=False, default="draft", index=True)
+    return_kind = Column(String(12), nullable=False, default="good", server_default="good")
     employee_id = Column(Integer, ForeignKey("employees.id"), nullable=True, index=True)
     supplier = Column(String(200), nullable=True)
     purchase_reference = Column(String(100), nullable=True)

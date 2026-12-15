@@ -665,10 +665,57 @@ async def test_return_verify_quantity_split_moves_balances_correctly(db, setup):
     employee = await _balance(
         db, house_id, sim_id, f"employee:{rso_id}", employee_id=rso_id
     )
+    damaged = await _balance(
+        db, house_id, sim_id, f"employee_damaged:{rso_id}", employee_id=rso_id
+    )
     assert verified.status == "verified"
     assert house.quantity == 3
-    assert quarantine.quantity == 1
+    assert quarantine is None or quarantine.quantity == 0
+    assert damaged.quantity == 1
     assert employee.quantity == 1
+
+
+async def test_summary_splits_employee_damaged_and_replacement(db, setup):
+    house_id = setup["house"].id
+    rso_id = setup["rso"].id
+    sim_id = setup["sim"].id
+    db.add_all(
+        [
+            StockBalance(
+                house_id=house_id,
+                product_id=sim_id,
+                location_key=f"employee:{rso_id}",
+                employee_id=rso_id,
+                quantity=10,
+            ),
+            StockBalance(
+                house_id=house_id,
+                product_id=sim_id,
+                location_key=f"employee_damaged:{rso_id}",
+                employee_id=rso_id,
+                quantity=2,
+            ),
+            StockBalance(
+                house_id=house_id,
+                product_id=sim_id,
+                location_key=f"employee_replacement:{rso_id}",
+                employee_id=rso_id,
+                quantity=1,
+            ),
+        ]
+    )
+    await db.commit()
+
+    summary = await svc.stock_summary(db, house_id=house_id)
+    row = next(r for r in summary["by_employee"] if r["employee_id"] == rso_id)
+    assert (row["assigned"], row["damaged"], row["replacement"]) == (10, 2, 1)
+    product_row = row["products"][0]
+    assert product_row["good"] == 10
+    assert product_row["damaged"] == 2
+    assert product_row["replacement"] == 1
+    assert product_row["total"] == 12
+    assert summary["house"]["quarantine"] == 0
+    assert summary["house"]["assigned"] == 10
 
 
 async def test_balance_queries_are_house_scoped(db, setup):

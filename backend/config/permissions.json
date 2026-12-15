@@ -382,7 +382,15 @@
         "inventory.issue",
         "inventory.return",
         "inventory.verify",
-        "inventory.delete.permanent"
+        "inventory.delete.permanent",
+        "inventory.damaged.view",
+        "inventory.damaged.mark",
+        "inventory.damaged.return",
+        "inventory.damaged.verify",
+        "inventory.replacement.view",
+        "inventory.replacement.create",
+        "inventory.replacement.verify",
+        "inventory.replacement.deliver"
       ]
     },
     "field_sales": {

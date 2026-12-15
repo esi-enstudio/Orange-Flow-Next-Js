@@ -231,6 +231,7 @@ export const navItems: NavItem[] = [
       { title: "GA Query", translationKey: "nav.report_ga_query", href: "/reports/ga-query", permission: "ga_query.view" },
       { title: "Scratch Card Issues", translationKey: "nav.report_scratch_card", href: "/reports/scratch-card", permissions: ["reports.view", "scratch_card.view"] },
       { title: "SIM Issues", translationKey: "nav.report_sim_issue", href: "/reports/sim-issues", permissions: ["reports.view", "sim_issues.view"] },
+      { title: "Damaged Stock", translationKey: "nav.report_damaged_stock", href: "/reports/damaged-stock", permission: "inventory.damaged.view" },
       {
         title: "Legacy",
         translationKey: "nav.report_legacy",
@@ -269,6 +270,9 @@ export const navItems: NavItem[] = [
       { title: "Mother Stock", translationKey: "nav.inventory_mother_stock", href: "/inventory/mother-stock", permission: "inventory.view" },
       { title: "Stock Issue", translationKey: "nav.inventory_issues", href: "/inventory/issues", permission: "inventory.view" },
       { title: "Stock Returns", translationKey: "nav.inventory_returns", href: "/inventory/returns", permission: "inventory.view" },
+      { title: "Damaged Stock", translationKey: "nav.inventory_damaged", href: "/inventory/damaged", permission: "inventory.damaged.view" },
+      { title: "Damaged Verification", translationKey: "nav.inventory_damaged_verification", href: "/inventory/damaged/verification", permissions: ["inventory.damaged.verify", "inventory.replacement.verify"] },
+      { title: "Replacements", translationKey: "nav.inventory_replacements", href: "/inventory/replacements", permission: "inventory.replacement.view" },
     ],
   },
   {
