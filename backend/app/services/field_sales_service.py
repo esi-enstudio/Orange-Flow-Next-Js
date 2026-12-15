@@ -25,6 +25,7 @@ from app.models.employee import Employee
 from app.models.field_sales import Sale, SaleLine
 from app.models.product import Product
 from app.models.retailer import Retailer
+from app.models.route import EmployeeRoute, Route
 from app.models.stock import InventoryLedger, StockBalance
 from app.services.inventory_service import (
     adjust_stock_balance,
@@ -722,6 +723,35 @@ async def sale_employees(db: AsyncSession, *, house_id: int) -> List[dict]:
         .scalars()
         .all()
     )
+    employee_ids = [employee.id for employee in employees]
+    routes_by_employee: dict[int, list[dict]] = {
+        employee_id: [] for employee_id in employee_ids
+    }
+    if employee_ids:
+        route_rows = (
+            await db.execute(
+                select(EmployeeRoute.employee_id, Route)
+                .join(Route, Route.id == EmployeeRoute.route_id)
+                .where(
+                    EmployeeRoute.house_id == house_id,
+                    EmployeeRoute.employee_id.in_(employee_ids),
+                    EmployeeRoute.status == "active",
+                    Route.house_id == house_id,
+                    Route.is_deleted.is_(False),
+                    Route.is_active.is_(True),
+                )
+                .order_by(Route.code)
+            )
+        ).all()
+        for employee_id, route in route_rows:
+            routes_by_employee[employee_id].append(
+                {
+                    "id": route.id,
+                    "code": route.code,
+                    "name": route.name,
+                    "visit_days": route.visit_days or [],
+                }
+            )
     counts = {
         row[0]: int(row[1] or 0)
         for row in (
@@ -742,7 +772,10 @@ async def sale_employees(db: AsyncSession, *, house_id: int) -> List[dict]:
             "dms_code": employee.dms_code,
             "employee_id": employee.employee_id,
             "employee_type": employee.employee_type,
+            "itop_number": employee.itop_number,
+            "pool_number": employee.pool_number,
             "assigned_count": counts.get(employee.id, 0),
+            "routes": routes_by_employee.get(employee.id, []),
         }
         for employee in employees
     ]

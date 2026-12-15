@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
   ChevronDown,
@@ -97,21 +98,8 @@ interface PaginationMeta {
   has_prev: boolean;
 }
 
-const emptyForm = {
-  employee_id: "",
-  product_id: "",
-  retailer_id: "",
-  route: "",
-  business_date: TODAY,
-  unit_price: "",
-  paid_amount: "",
-  payment_status: "cash",
-  notes: "",
-  itopup_sold: "",
-  itopup_returned: "",
-};
-
 export default function DailySalesPage() {
+  const router = useRouter();
   const { t } = useLanguage();
   const { hasPermission, selectedHouse } = useAuth();
   const houseId = selectedHouse?.id;
@@ -124,25 +112,34 @@ export default function DailySalesPage() {
   const [statusFilter, setStatusFilter] = useState("");
   const [employeeFilter, setEmployeeFilter] = useState("");
   const [expandedId, setExpandedId] = useState<number | null>(null);
-
-  const [products, setProducts] = useState<ProductOption[]>([]);
-  const [employees, setEmployees] = useState<EmployeeOption[]>([]);
-
   const [showForm, setShowForm] = useState(false);
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [form, setForm] = useState({ ...emptyForm });
+  const [employees] = useState<EmployeeOption[]>([]);
+  const [products] = useState<ProductOption[]>([]);
+  const [form, setForm] = useState({
+    employee_id: "",
+    product_id: "",
+    retailer_id: "",
+    route: "",
+    business_date: TODAY,
+    unit_price: "",
+    paid_amount: "",
+    payment_status: "cash",
+    notes: "",
+    itopup_sold: "",
+    itopup_returned: "",
+  });
   const [quantity, setQuantity] = useState("");
-  const [holderITopUp, setHolderITopUp] = useState<number | null>(null);
-  const [returnedTouched, setReturnedTouched] = useState(false);
+  const [holderITopUp] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-
   const [retailerQuery, setRetailerQuery] = useState("");
-  const [retailerOptions, setRetailerOptions] = useState<RetailerOption[]>([]);
+  const [retailerOptions] = useState<RetailerOption[]>([]);
   const [retailerOpen, setRetailerOpen] = useState(false);
-  const [retailerLoading, setRetailerLoading] = useState(false);
+  const [retailerLoading] = useState(false);
   const [selectedRetailer, setSelectedRetailer] = useState<RetailerOption | null>(null);
+  const [returnedTouched, setReturnedTouched] = useState(false);
+
 
   const [detail, setDetail] = useState<SaleRow | null>(null);
   const [approveTarget, setApproveTarget] = useState<SaleRow | null>(null);
@@ -151,14 +148,12 @@ export default function DailySalesPage() {
   const [actionLoading, setActionLoading] = useState(false);
 
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const retailerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   const canCreate = hasPermission("field_sales.create");
   const canEdit = hasPermission("field_sales.edit");
-  const canSubmit = hasPermission("field_sales.submit");
   const canApprove = hasPermission("field_sales.approve");
   const canCreateITopUp = hasPermission("itopup_balance.create");
   const canViewITopUp = hasPermission("itopup_balance.view");
+  const canSubmit = hasPermission("field_sales.submit");
   const canReject = hasPermission("field_sales.reject");
 
   const quantityValue = Number(quantity || 0);
@@ -201,227 +196,22 @@ export default function DailySalesPage() {
     fetchSales();
   }, [fetchSales]);
 
-  useEffect(() => {
-    if (!houseId) return;
-    axios
-      .get("/v1/sales/products", { headers: houseHeaders(houseId) })
-      .then((res) => setProducts(res.data.data || []))
-      .catch(() => setProducts([]));
-    axios
-      .get("/v1/sales/employees", { headers: houseHeaders(houseId) })
-      .then((res) => setEmployees(res.data.data || []))
-      .catch(() => setEmployees([]));
-  }, [houseId]);
-
-  useEffect(() => {
-    if (!showForm || !houseId) return;
-    setRetailerLoading(true);
-    if (retailerTimer.current) clearTimeout(retailerTimer.current);
-    retailerTimer.current = setTimeout(() => {
-      axios
-        .get("/v1/sales/retailers", {
-          params: { search: retailerQuery || undefined },
-          headers: houseHeaders(houseId),
-        })
-        .then((res) => setRetailerOptions(res.data.data || []))
-        .catch(() => setRetailerOptions([]))
-        .finally(() => setRetailerLoading(false));
-    }, 300);
-  }, [retailerQuery, showForm, houseId]);
-
-  useEffect(() => {
-    if (!showForm || !houseId || !canViewITopUp || !form.employee_id) {
-      setHolderITopUp(null);
-      return;
-    }
-    let cancelled = false;
-    setHolderITopUp(null);
-    axios
-      .get("/v1/finance/itopup/balances", { headers: houseHeaders(houseId) })
-      .then((res) => {
-        if (cancelled) return;
-        const rows: { employee_id: number | null; balance: number }[] =
-          res.data?.data || [];
-        const holder = rows.find(
-          (row) => row.employee_id === Number(form.employee_id)
-        );
-        const balance = holder ? Number(holder.balance) : 0;
-        setHolderITopUp(balance);
-        setForm((current) => ({
-          ...current,
-          itopup_returned: returnedTouched
-            ? current.itopup_returned
-            : String(Math.max(balance - Number(current.itopup_sold || 0), 0)),
-        }));
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setHolderITopUp(null);
-          toast.error(
-            apiError(err, t("field_sales.common.error_generic")).message
-          );
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [showForm, houseId, canViewITopUp, form.employee_id, returnedTouched, t]);
-
-  const resetForm = () => {
-    setForm({ ...emptyForm });
-    setQuantity("");
-    setHolderITopUp(null);
-    setReturnedTouched(false);
-    setRetailerQuery("");
-    setSelectedRetailer(null);
-    setEditingId(null);
-    setFormError(null);
-    setFieldErrors({});
-  };
-
-  const onSoldChange = (value: string) => {
-    const nextSold = Number(value || 0);
-    const remaining =
-      holderITopUp === null ? null : Math.max(holderITopUp - nextSold, 0);
-    setForm((current) => ({
-      ...current,
-      itopup_sold: value,
-      itopup_returned:
-        returnedTouched || remaining === null
-          ? current.itopup_returned
-          : String(remaining),
-    }));
-    setFieldErrors((current) => ({
-      ...current,
-      itopup_sold: "",
-      itopup_returned: "",
-    }));
-  };
-
   const openCreate = () => {
-    resetForm();
-    setShowForm(true);
+    router.push("/sales/new");
   };
 
   const openEdit = (sale: SaleRow) => {
-    const line = sale.lines[0];
-    setEditingId(sale.id);
-    setForm({
-      employee_id: String(sale.employee_id),
-      product_id: line ? String(line.product_id) : "",
-      retailer_id: sale.retailer_id ? String(sale.retailer_id) : "",
-      route: sale.route || "",
-      business_date: sale.business_date || TODAY,
-      unit_price: line ? String(line.unit_price) : "",
-      paid_amount: String(sale.paid_amount ?? ""),
-      payment_status: sale.payment_status || "cash",
-      notes: sale.notes || "",
-      itopup_sold: String(sale.itopup_sold || ""),
-      itopup_returned: String(sale.itopup_returned || ""),
-    });
-    setReturnedTouched(true);
-    setQuantity(line ? String(line.quantity) : "");
-    setSelectedRetailer(
-      sale.retailer_id && sale.retailer_name
-        ? {
-            id: sale.retailer_id,
-            name: sale.retailer_name,
-            retailer_code: sale.retailer_code,
-            route: sale.route,
-          }
-        : null
-    );
-    setRetailerQuery(sale.retailer_name || "");
-    setFormError(null);
-    setFieldErrors({});
-    setShowForm(true);
+    router.push(`/sales/new?id=${sale.id}`);
   };
 
-  const submitForm = async (submit: boolean) => {
-    setFormError(null);
-    const errors: Record<string, string> = {};
-    if (!form.employee_id) errors.employee_id = t("field_sales.common.required_field");
-    const sold = Number(form.itopup_sold || 0);
-    const returned = Number(form.itopup_returned || 0);
-    if (!form.product_id && sold <= 0 && returned <= 0) {
-      errors.product_id = t("field_sales.common.itopup_item_required");
-    }
-    if (form.product_id && (!quantity.trim() || !Number.isInteger(quantityValue) || quantityValue <= 0)) {
-      errors.quantity = t("inventory.common.invalid_quantity");
-    }
-    if (
-      !Number.isFinite(sold) ||
-      !Number.isFinite(returned) ||
-      sold < 0 ||
-      returned < 0
-    ) {
-      errors.itopup_sold = t("field_sales.common.itopup_invalid");
-    } else if (
-      canViewITopUp &&
-      holderITopUp !== null &&
-      sold > holderITopUp
-    ) {
-      errors.itopup_sold = t("field_sales.common.itopup_exceeds", {
-        available: money(holderITopUp),
-      });
-    } else if (
-      canViewITopUp &&
-      itopupRemaining !== null &&
-      returned > itopupRemaining
-    ) {
-      errors.itopup_returned = t("field_sales.common.itopup_exceeds", {
-        available: money(itopupRemaining),
-      });
-    }
-    if (Object.keys(errors).length) {
-      setFieldErrors(errors);
-      return;
-    }
-
-    setSaving(true);
-    try {
-      const payload = {
-        employee_id: Number(form.employee_id),
-        retailer_id: form.retailer_id ? Number(form.retailer_id) : null,
-        route: form.route || null,
-        business_date: form.business_date || null,
-        payment_status: form.payment_status,
-        paid_amount: form.paid_amount === "" ? null : Number(form.paid_amount),
-        notes: form.notes || null,
-        itopup_sold: sold,
-        itopup_returned: returned,
-        submit,
-        items: form.product_id
-          ? [{
-            product_id: Number(form.product_id),
-            quantity: quantityValue,
-            unit_price: unitPrice,
-          }]
-          : [],
-      };
-
-      if (editingId) {
-        await axios.patch(`/v1/sales/${editingId}`, payload, {
-          headers: houseHeaders(houseId),
-        });
-      } else {
-        await axios.post("/v1/sales", payload, { headers: houseHeaders(houseId) });
-      }
-
-      toast.success(
-        submit ? t("field_sales.common.submitted_toast") : t("field_sales.common.created_toast")
-      );
-      setShowForm(false);
-      resetForm();
-      await fetchSales();
-    } catch (err) {
-      const { message, fields } = apiError(err, t("field_sales.common.error_generic"));
-      setFormError(message);
-      if (fields) setFieldErrors(fields);
-    } finally {
-      setSaving(false);
-    }
+  const onSoldChange = (value: string) => {
+    setForm((current) => ({
+      ...current,
+      itopup_sold: value,
+    }));
   };
+
+  const submitForm = (_submit: boolean) => {};
 
   const approveSale = async () => {
     if (!approveTarget) return;
@@ -766,7 +556,7 @@ export default function DailySalesPage() {
         </>
       )}
 
-      {showForm ? (
+      {false ? (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
           <div className="fixed inset-0 bg-black/40" onClick={() => !saving && setShowForm(false)} />
           <div className="relative w-full sm:max-w-2xl max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl shadow-2xl border border-gray-100 dark:border-slate-800 p-4 sm:p-6">
@@ -891,7 +681,7 @@ export default function DailySalesPage() {
                 ) : null}
                 {selectedRetailer ? (
                   <p className="text-[11px] text-green-600 dark:text-green-400 mt-1">
-                    {selectedRetailer.retailer_code}
+                    {selectedRetailer?.retailer_code ?? ""}
                   </p>
                 ) : null}
               </div>

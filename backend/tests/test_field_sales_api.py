@@ -11,6 +11,7 @@ from app.models.employee import Employee
 from app.models.house import House
 from app.models.product import Product
 from app.models.retailer import Retailer
+from app.models.route import EmployeeRoute, Route
 from app.models.stock import StockBalance
 from app.routers.deps import get_current_user, get_db
 from app.routers.field_sales import router
@@ -74,11 +75,32 @@ async def data(db):
         house_id=house.id,
         dms_code="FS-RSO-1",
         employee_name="FS RSO",
+        itop_number="8801700000001",
+        pool_number="POOL-1001",
         employee_type="rso",
         status="Active",
         employee_id="FS-RSO-1",
     )
+    route = Route(
+        house_id=house.id,
+        code="FS-H1_ROUTE001",
+        name="Friday Route",
+        is_active=True,
+        is_deleted=False,
+        visit_days=["saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday"],
+    )
     db.add_all([product, retailer, employee])
+    await db.flush()
+    db.add(route)
+    await db.flush()
+    db.add(
+        EmployeeRoute(
+            house_id=house.id,
+            employee_id=employee.id,
+            route_id=route.id,
+            status="active",
+        )
+    )
     await db.commit()
 
     receipt = await inv.create_receipt(
@@ -106,6 +128,7 @@ async def data(db):
         "product": product,
         "retailer": retailer,
         "employee": employee,
+        "route": route,
     }
 
 
@@ -137,6 +160,35 @@ async def _employee_quantity(db, data):
         ).scalar_one()
         or 0
     )
+
+
+async def test_sales_employees_include_identifiers_and_routes(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    headers = {"X-House-ID": str(data["house"].id)}
+
+    response = await client.get("/api/v1/sales/employees", headers=headers)
+
+    assert response.status_code == 200
+    employee = next(row for row in response.json()["data"] if row["id"] == data["employee"].id)
+    assert employee["itop_number"] == "8801700000001"
+    assert employee["pool_number"] == "POOL-1001"
+    assert employee["routes"] == [
+        {
+            "id": data["route"].id,
+            "code": "FS-H1_ROUTE001",
+            "name": "Friday Route",
+            "visit_days": [
+                "saturday",
+                "sunday",
+                "monday",
+                "tuesday",
+                "wednesday",
+                "thursday",
+                "friday",
+            ],
+        }
+    ]
 
 
 async def test_sale_create_submit_approve_over_http(api, db, data):
