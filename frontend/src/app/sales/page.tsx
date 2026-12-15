@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
@@ -100,6 +100,7 @@ interface PaginationMeta {
 
 export default function DailySalesPage() {
   const router = useRouter();
+  const [isNavigating, startNavigation] = useTransition();
   const { t } = useLanguage();
   const { hasPermission, selectedHouse } = useAuth();
   const houseId = selectedHouse?.id;
@@ -197,7 +198,7 @@ export default function DailySalesPage() {
   }, [fetchSales]);
 
   const openCreate = () => {
-    router.push("/sales/new");
+    startNavigation(() => router.push("/sales/new"));
   };
 
   const openEdit = (sale: SaleRow) => {
@@ -292,9 +293,15 @@ export default function DailySalesPage() {
           {canCreate ? (
             <button
               onClick={openCreate}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-sm font-semibold cursor-pointer"
+              disabled={isNavigating}
+              aria-busy={isNavigating}
+              className="inline-flex min-h-11 items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-sm font-semibold cursor-pointer disabled:cursor-not-allowed disabled:opacity-70"
             >
-              <Plus className="w-4 h-4" />
+              {isNavigating ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Plus className="w-4 h-4" />
+              )}
               {t("field_sales.common.new_sale")}
             </button>
           ) : null}

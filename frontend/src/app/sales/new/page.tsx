@@ -360,11 +360,44 @@ export default function NewFieldSalePage() {
         </div>
       ) : (
         <div className="rounded-2xl border border-gray-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
-          {formError ? (
-            <p className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600 dark:bg-red-500/10 dark:text-red-400">
-              {formError}
-            </p>
-          ) : null}
+          {loading ? (
+            <div className="space-y-4 animate-pulse" aria-hidden="true">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {Array.from({ length: 10 }).map((_, index) => (
+                  <div
+                    key={index}
+                    className={
+                      index === 2 || index === 3 || index === 9
+                        ? "space-y-2 md:col-span-2"
+                        : "space-y-2"
+                    }
+                  >
+                    <div className="h-3 w-24 rounded-md bg-gray-200 dark:bg-slate-700" />
+                    <div className="h-11 rounded-xl bg-gray-100 dark:bg-slate-800" />
+                  </div>
+                ))}
+              </div>
+              {canCreateITopUp ? (
+                <div className="space-y-3 rounded-2xl border border-gray-100 p-4 dark:border-slate-800">
+                  <div className="h-4 w-32 rounded-md bg-gray-200 dark:bg-slate-700" />
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="h-16 rounded-xl bg-gray-100 dark:bg-slate-800" />
+                    <div className="h-16 rounded-xl bg-gray-100 dark:bg-slate-800" />
+                  </div>
+                </div>
+              ) : null}
+              <div className="flex justify-end gap-2">
+                <div className="h-11 w-28 rounded-xl bg-gray-100 dark:bg-slate-800" />
+                <div className="h-11 w-32 rounded-xl bg-gray-200 dark:bg-slate-700" />
+              </div>
+            </div>
+          ) : (
+            <>
+              {formError ? (
+                <p className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600 dark:bg-red-500/10 dark:text-red-400">
+                  {formError}
+                </p>
+              ) : null}
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <EntitySelector
@@ -643,6 +676,8 @@ export default function NewFieldSalePage() {
               </button>
             ) : null}
           </div>
+            </>
+          )}
         </div>
       )}
     </div>
