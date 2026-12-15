@@ -458,6 +458,26 @@ export default function MotherStockPage() {
             >
               {summary?.by_product?.length ? (
                 <>
+                  <div className="mb-2 flex flex-col gap-1 rounded-xl border border-gray-200 px-2 py-1 sm:flex-row sm:items-center sm:justify-between dark:border-slate-700">
+                    <div className="flex flex-wrap items-center gap-x-3">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                        {t("inventory.mother_stock.price_basis_label")}
+                      </span>
+                      <Switch
+                        checked={priceBasis === "mrp"}
+                        onCheckedChange={() => setPriceBasis("mrp")}
+                        label={t("inventory.mother_stock.price_basis_mrp")}
+                      />
+                      <Switch
+                        checked={priceBasis === "dd"}
+                        onCheckedChange={() => setPriceBasis("dd")}
+                        label={t("inventory.mother_stock.price_basis_dd")}
+                      />
+                    </div>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                      {t("inventory.mother_stock.amount_note")}
+                    </p>
+                  </div>
                   <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
                     <table className="w-full border-collapse text-sm">
                       <thead className="bg-gray-50 text-[11px] uppercase text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
@@ -513,26 +533,6 @@ export default function MotherStockPage() {
                         ))}
                       </tbody>
                     </table>
-                  </div>
-                  <div className="mt-2 flex flex-col gap-1 rounded-xl border border-gray-200 px-2 py-1 sm:flex-row sm:items-center sm:justify-between dark:border-slate-700">
-                    <div className="flex flex-wrap items-center gap-x-3">
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                        {t("inventory.mother_stock.price_basis_label")}
-                      </span>
-                      <Switch
-                        checked={priceBasis === "mrp"}
-                        onCheckedChange={() => setPriceBasis("mrp")}
-                        label={t("inventory.mother_stock.price_basis_mrp")}
-                      />
-                      <Switch
-                        checked={priceBasis === "dd"}
-                        onCheckedChange={() => setPriceBasis("dd")}
-                        label={t("inventory.mother_stock.price_basis_dd")}
-                      />
-                    </div>
-                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      {t("inventory.mother_stock.amount_note")}
-                    </p>
                   </div>
                 </>
               ) : (
