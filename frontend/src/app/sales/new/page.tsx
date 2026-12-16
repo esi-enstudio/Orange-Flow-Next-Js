@@ -21,7 +21,13 @@ import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 import { DatePicker } from "@/components/date-picker";
-import { FieldError, inputClass, labelClass, money } from "@/components/finance/ui";
+import {
+  FieldError,
+  inputClass,
+  labelClass,
+  money,
+  selectClass,
+} from "@/components/finance/ui";
 import { apiError, houseHeaders } from "@/components/inventory/helpers";
 
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -108,6 +114,19 @@ function newLineDraft(): SaleLineDraft {
 function parsedQuantity(raw: string): number {
   const quantity = Number(raw);
   return Number.isInteger(quantity) && quantity > 0 ? quantity : 0;
+}
+
+/**
+ * Money rounding must match backend `_money()` (Decimal ROUND_HALF_UP, 2dp).
+ * We round the parsed number with a sign-aware epsilon to avoid binary float
+ * artifacts (e.g. 149.95*3) while keeping half-up behavior for .005.
+ */
+function roundMoney(value: number | string): number {
+  const n = typeof value === "number" ? value : Number(value || 0);
+  if (!Number.isFinite(n)) return 0;
+  const factor = 100;
+  const sign = n < 0 ? -1 : 1;
+  return (Math.round(Math.abs(n) * factor + 1e-8) / factor) * sign;
 }
 
 function lineAmount(line: SaleLineDraft): number {
@@ -470,19 +489,35 @@ export default function NewFieldSalePage() {
    * mother SIM.
    */
   const itopupSoldValue = Number(itopupSold || 0);
+  const itopupSoldMoney = roundMoney(itopupSoldValue);
   const derivedItopupReturned =
-    holderITopUp == null || itopupSoldValue <= 0
+    holderITopUp == null || itopupSoldMoney <= 0
       ? ""
-      : Math.max(holderITopUp - itopupSoldValue, 0).toFixed(2);
+      : Math.max(roundMoney(holderITopUp) - itopupSoldMoney, 0).toFixed(2);
+  const itopupBalanceExhausted =
+    canCreateITopUp && holderITopUp != null && holderITopUp <= 0;
+
+  // A holder can run out of balance while the form is open (employee switch,
+  // house switch or an edit of an older sale). Never keep a stale amount that
+  // the backend would have to refuse.
+  useEffect(() => {
+    if (!itopupBalanceExhausted) return;
+    setItopupSold("");
+    setFieldErrors((current) => ({ ...current, itopup_sold: "" }));
+  }, [itopupBalanceExhausted]);
 
   /**
    * The collected cash follows the business rule:
    * products total + iTopUp sold after the service charge.
+   * The service charge applies to iTopUp sold only; product lines already use
+   * the retailer lifting price and are never charged again.
+   * Rounding mirrors backend `_money()` / `_itopup_net()` (ROUND_HALF_UP, 2dp)
+   * so the submitted paid amount matches the server-side collectable limit.
    */
   const derivedPaidAmount = useMemo(() => {
-    const itopupNet =
-      itopupSoldValue > 0 ? itopupSoldValue * (1 - serviceChargeRate) : 0;
-    return Number((totalAmount + itopupNet).toFixed(2));
+    const roundedSold = roundMoney(itopupSoldValue);
+    const itopupNet = roundedSold > 0 ? roundMoney(roundedSold * (1 - serviceChargeRate)) : 0;
+    return roundMoney(roundMoney(totalAmount) + itopupNet);
   }, [totalAmount, itopupSoldValue, serviceChargeRate]);
 
   // Switching house invalidates the employee, every product line and the iTopUp
@@ -627,7 +662,7 @@ export default function NewFieldSalePage() {
       // Only send the iTopUp block when the user may settle iTopUp; otherwise an
       // unrelated edit (e.g. a note) would zero a value they cannot see.
       if (canCreateITopUp) {
-        payload.itopup_sold = itopupSoldValue;
+        payload.itopup_sold = roundMoney(itopupSoldValue);
         payload.itopup_returned = Number(derivedItopupReturned || 0);
       }
       // `items` is omitted when no line is filled: creation then relies on the
@@ -856,37 +891,44 @@ export default function NewFieldSalePage() {
               <FieldError error={fieldErrors.business_date} />
             </div>
 
-            <EntitySelector
-              label={t("field_sales.common.employee_type")}
-              items={typeItems}
-              selectedIds={saleType ? [saleType] : []}
-              onChange={(ids) => {
-                setSaleType(ids[0] != null ? String(ids[0]) : "");
-                setEmployeeId("");
-                setRouteCode("");
-                setRouteName("");
-                // Every employee holds a different stock, so the previous
-                // product lines cannot carry over.
-                setLines([newLineDraft()]);
-                setLineErrors({});
-                setFieldErrors((current) => ({
-                  ...current,
-                  sale_type: "",
-                  employee_id: "",
-                  route: "",
-                }));
-              }}
-              placeholder={t("field_sales.common.select_employee_type")}
-              searchPlaceholder={t("field_sales.common.select_employee_type")}
-              emptyMessage={t("field_sales.common.no_employee_types")}
-              noResultsMessage={t("field_sales.common.no_employee_types")}
-              clearLabel={t("common.clear")}
-              selectedLabel={t("common.selected")}
-              single
-              required
-              error={fieldErrors.sale_type}
-              disabled={loading || saving}
-            />
+            <div>
+              <label className={labelClass} htmlFor="sale-type">
+                {t("field_sales.common.employee_type")}
+              </label>
+              <select
+                id="sale-type"
+                value={saleType}
+                onChange={(event) => {
+                  setSaleType(event.target.value);
+                  setEmployeeId("");
+                  setRouteCode("");
+                  setRouteName("");
+                  // Every employee holds a different stock, so the previous
+                  // product lines cannot carry over.
+                  setLines([newLineDraft()]);
+                  setLineErrors({});
+                  setFieldErrors((current) => ({
+                    ...current,
+                    sale_type: "",
+                    employee_id: "",
+                    route: "",
+                  }));
+                }}
+                required
+                disabled={loading || saving}
+                className={selectClass}
+              >
+                <option value="">
+                  {t("field_sales.common.select_employee_type")}
+                </option>
+                {typeItems.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+              <FieldError error={fieldErrors.sale_type} />
+            </div>
 
             <EntitySelector
               label={t("field_sales.common.employee")}
@@ -1129,33 +1171,23 @@ export default function NewFieldSalePage() {
                           </td>
 
                           <td className={SALE_TABLE_CELL_CLASS}>
-                            <EntitySelector
-                              label={t("field_sales.common.payment_status")}
-                              items={paymentItems}
-                              selectedIds={[line.payment_status]}
-                              onChange={(ids) =>
+                            <select
+                              aria-label={t("field_sales.common.payment_status")}
+                              value={line.payment_status}
+                              onChange={(event) =>
                                 updateLine(line.key, {
-                                  payment_status:
-                                    ids[0] != null ? String(ids[0]) : "cash",
+                                  payment_status: event.target.value,
                                 })
                               }
-                              placeholder={t("field_sales.common.payment_status")}
-                              searchPlaceholder={t(
-                                "field_sales.common.search_payments"
-                              )}
-                              emptyMessage={t(
-                                "field_sales.common.payment_status"
-                              )}
-                              noResultsMessage={t(
-                                "field_sales.common.payment_status"
-                              )}
-                              clearLabel={t("common.clear")}
-                              selectedLabel={t("common.selected")}
-                              single
                               disabled={loading || saving}
-                              hideLabel
-                              portal
-                            />
+                              className={`${SALE_TABLE_INPUT_CLASS} cursor-pointer disabled:cursor-not-allowed`}
+                            >
+                              {paymentItems.map((item) => (
+                                <option key={item.id} value={item.id}>
+                                  {item.label}
+                                </option>
+                              ))}
+                            </select>
                           </td>
 
                           <td className={`${SALE_TABLE_CELL_CLASS} text-center`}>
@@ -1216,15 +1248,27 @@ export default function NewFieldSalePage() {
                           itopup_sold: "",
                         }));
                       }}
-                      className={`${inputClass} min-h-11`}
+                      disabled={itopupBalanceExhausted || saving}
+                      aria-describedby={
+                        canViewITopUp ? "sale-itopup-sold-hint" : undefined
+                      }
+                      className={`${inputClass} min-h-11 disabled:cursor-not-allowed disabled:bg-gray-100 dark:disabled:bg-slate-800/60`}
                     />
                     <FieldError error={fieldErrors.itopup_sold} />
                     {canViewITopUp ? (
-                      <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      <p
+                        id="sale-itopup-sold-hint"
+                        className="mt-1 text-xs text-gray-500 dark:text-gray-400"
+                      >
                         {t("field_sales.common.itopup_balance")}:{" "}
                         <span className="font-semibold text-gray-700 dark:text-gray-200">
                           {holderITopUp == null ? "—" : money(holderITopUp)}
                         </span>
+                        {itopupBalanceExhausted ? (
+                          <span className="block text-red-600 dark:text-red-400">
+                            {t("field_sales.common.itopup_no_balance")}
+                          </span>
+                        ) : null}
                       </p>
                     ) : null}
                   </div>

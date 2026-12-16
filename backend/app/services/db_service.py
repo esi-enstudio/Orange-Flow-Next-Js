@@ -2876,6 +2876,41 @@ async def _migrate_damaged_stock(db_engine=None):
     )
 
 
+async def _migrate_sale_line_payment_status(db_engine=None):
+    """Apply the per-line payment-status revision on boot.
+
+    ``create_all`` adds no columns to an existing ``sale_lines`` table, so a
+    deployment created before this revision still cannot insert a line: the ORM
+    selects ``payment_status`` and PostgreSQL raises ``UndefinedColumnError``
+    on every sale submit. The revision is always invoked; its guards make
+    replay safe.
+    """
+    await _ensure_boot_column(
+        db_engine=db_engine,
+        table="sale_lines",
+        column="payment_status",
+        migration_filename="2026_12_16_sale_line_payment_status.py",
+        module_name="sale_line_payment_status_migration",
+    )
+
+
+async def _migrate_sale_line_unit_price_precision(db_engine=None):
+    """Widen ``sale_lines.unit_price`` to keep four-decimal lifting prices.
+
+    ``create_all`` cannot alter the existing ``Numeric(14, 2)`` column, which
+    silently rounded lifting prices (28.2025 -> 28.20) before multiplying by
+    quantity and made the backend total differ from the sale form. The revision
+    is always invoked; its guards make replay safe.
+    """
+    await _ensure_boot_column(
+        db_engine=db_engine,
+        table="sale_lines",
+        column="unit_price",
+        migration_filename="2026_12_16_sale_line_unit_price_precision.py",
+        module_name="sale_line_unit_price_precision_migration",
+    )
+
+
 _INVENTORY_COST_TABLES = (
     "product_batches",
     "serial_units",
@@ -3398,6 +3433,8 @@ async def init_db():
         await _migrate_qty_only_stock_sales()
         await _migrate_itopup_daily_cycle()
         await _migrate_damaged_stock()
+        await _migrate_sale_line_payment_status()
+        await _migrate_sale_line_unit_price_precision()
         await _migrate_billing_fail_closed()
         await _migrate_subscriptions_off_deleted_plans()
         await _migrate_bts_own_plan_module()

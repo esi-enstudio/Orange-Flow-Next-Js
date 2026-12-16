@@ -321,6 +321,7 @@ async def test_issue_itopup_requires_itopup_create_permission(api, db, data):
 async def test_itopup_only_sale_is_created_and_submitted(api, db, data):
     app, client = api
     app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    await _issue(api, data, 120)
     response = await client.post(
         "/api/v1/sales",
         headers={"X-House-ID": str(data["house"].id)},
@@ -339,7 +340,7 @@ async def test_itopup_only_sale_is_created_and_submitted(api, db, data):
     assert body["itopup_returned"] == 30.0
     assert body["total_amount"] == 0.0
     assert body["lines"] == []
-    assert await _holder_balance(db, data["house"].id, data["employee"].id) == Decimal("0.00")
+    assert await _holder_balance(db, data["house"].id, data["employee"].id) == Decimal("120.00")
 
 
 async def test_sale_without_items_or_itopup_is_rejected(api, db, data):
@@ -480,9 +481,19 @@ async def test_sold_above_balance_is_rejected(api, db, data):
     employee_id = data["employee"].id
     app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
     await _issue(api, data, 100)
-    sale = await _sale(api, data, sold=300, returned=0)
+    # A sale submitted before a balance drop must still be refused on approval.
+    sale = Sale(
+        house_id=house_id,
+        employee_id=employee_id,
+        business_date=TODAY,
+        status="submitted",
+        itopup_sold=Decimal("300.00"),
+        itopup_returned=Decimal("0.00"),
+    )
+    db.add(sale)
+    await db.commit()
     response = await client.post(
-        f"/api/v1/sales/{sale['id']}/approve",
+        f"/api/v1/sales/{sale.id}/approve",
         headers={"X-House-ID": str(house_id)},
     )
     assert response.status_code == 400, response.text

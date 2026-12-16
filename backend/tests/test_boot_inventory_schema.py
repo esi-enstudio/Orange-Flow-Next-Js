@@ -1,12 +1,16 @@
 """Boot migrations that repair the inventory schema on existing databases.
 
-Alembic is not part of the container boot path. These tests cover the two
-inventory steps that must keep an upgraded database queryable:
+Alembic is not part of the container boot path. These tests cover the steps
+that must keep an upgraded database queryable:
 
 * dropping the obsolete per-receipt cost columns without poisoning the
   transaction when a table was already removed by the qty-only migration;
 * applying the iTopUp daily-cycle revision, which adds columns ``create_all``
-  cannot add to an existing table.
+  cannot add to an existing table;
+* applying the per-line payment-status revision, without which a sale submit
+  fails with ``UndefinedColumnError`` on ``sale_lines.payment_status``;
+* widening ``sale_lines.unit_price`` so four-decimal lifting prices are not
+  rounded before the sale total is computed.
 """
 
 import pytest
@@ -190,3 +194,148 @@ async def test_itopup_boot_migration_repairs_missing_columns():
         assert {"itopup_sold", "itopup_returned"}.issubset(sale_columns)
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_sale_line_payment_status_boot_migration_dispatches_revision(monkeypatch):
+    """Boot must reuse the checked-in revision, not duplicate its DDL."""
+    applied: list[tuple[str, str]] = []
+
+    def fake_apply(filename, module_name, connection):
+        applied.append((filename, module_name))
+
+    monkeypatch.setattr(db_service, "_apply_alembic_revision", fake_apply)
+    connection = _AbortingConnection(set())
+    db_service.STARTUP_FATAL_ERRORS.clear()
+
+    await db_service._migrate_sale_line_payment_status(db_engine=_FakeEngine(connection))
+
+    assert applied == [
+        ("2026_12_16_sale_line_payment_status.py", "sale_line_payment_status_migration")
+    ]
+    assert db_service.STARTUP_FATAL_ERRORS == []
+
+
+@pytest.mark.asyncio
+async def test_sale_line_payment_status_boot_migration_repairs_existing_database():
+    """An old sale_lines table gets the column with existing rows backfilled."""
+    engine = _fresh_engine()
+    try:
+        await _create_schema(engine)
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO sales (id, house_id, status, employee_id, business_date, "
+                    "payment_status, total_quantity, total_amount, paid_amount, "
+                    "itopup_sold, itopup_returned, is_deleted) "
+                    "VALUES (1, 1, 'draft', 1, '2026-12-16', 'cash', 1, 10.00, 10.00, 0, 0, 0)"
+                )
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO sale_lines (id, sale_id, product_id, quantity, "
+                    "unit_price, total_amount, payment_status) "
+                    "VALUES (1, 1, 1, 1, 10.00, 10.00, 'due')"
+                )
+            )
+            await conn.execute(
+                text("ALTER TABLE sale_lines DROP COLUMN payment_status")
+            )
+
+        await db_service._migrate_sale_line_payment_status(db_engine=engine)
+        # Replaying on every boot must be safe.
+        await db_service._migrate_sale_line_payment_status(db_engine=engine)
+
+        async with engine.begin() as conn:
+            columns = await conn.run_sync(_column_names, "sale_lines")
+            status = (
+                await conn.execute(
+                    text("SELECT payment_status FROM sale_lines WHERE id = 1")
+                )
+            ).scalar_one()
+        assert "payment_status" in columns
+        assert status == "cash"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_sale_line_unit_price_precision_boot_migration_dispatches_revision(
+    monkeypatch,
+):
+    """Boot must reuse the checked-in revision, not duplicate its DDL."""
+    applied: list[tuple[str, str]] = []
+
+    def fake_apply(filename, module_name, connection):
+        applied.append((filename, module_name))
+
+    monkeypatch.setattr(db_service, "_apply_alembic_revision", fake_apply)
+    connection = _AbortingConnection(set())
+    db_service.STARTUP_FATAL_ERRORS.clear()
+
+    await db_service._migrate_sale_line_unit_price_precision(
+        db_engine=_FakeEngine(connection)
+    )
+
+    assert applied == [
+        (
+            "2026_12_16_sale_line_unit_price_precision.py",
+            "sale_line_unit_price_precision_migration",
+        )
+    ]
+    assert db_service.STARTUP_FATAL_ERRORS == []
+
+
+@pytest.mark.asyncio
+async def test_init_db_registers_sale_line_payment_status_boot_step(monkeypatch):
+    """A deploy without the init_db call keeps serving the incompatible schema."""
+    import app.services.database_backup_service as backup_service
+    import app.services.employee_documents as employee_documents
+    import app.services.house_documents as house_documents
+    import app.services.permission_sync as permission_sync
+
+    called: list[str] = []
+
+    async def noop(*args, **kwargs):
+        return None
+
+    def noop_sync(*args, **kwargs):
+        return None
+
+    for name in dir(db_service):
+        if name.startswith(("_migrate_", "_drop_", "_sync_")):
+            monkeypatch.setattr(db_service, name, noop)
+
+    async def record_step():
+        called.append("sale_line_payment_status")
+
+    monkeypatch.setattr(db_service, "_migrate_sale_line_payment_status", record_step)
+    monkeypatch.setattr(employee_documents, "ensure_storage_dirs", noop_sync)
+    monkeypatch.setattr(employee_documents, "cleanup_stale_staging_files", noop_sync)
+    monkeypatch.setattr(house_documents, "ensure_storage_dir", noop_sync)
+    monkeypatch.setattr(permission_sync, "sync_permissions_from_config", noop)
+    monkeypatch.setattr(backup_service, "reconcile_running_backups", lambda *a, **k: 0)
+
+    class _SessionContext:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def commit(self):
+            return None
+
+    monkeypatch.setattr(db_service, "async_session", _SessionContext)
+
+    class _Connection:
+        async def run_sync(self, fn, *args, **kwargs):
+            return None
+
+    monkeypatch.setattr(db_service, "engine", _FakeEngine(_Connection()))
+    db_service.STARTUP_FATAL_ERRORS.clear()
+
+    await db_service.init_db()
+
+    assert called == ["sale_line_payment_status"]
+    assert db_service.STARTUP_FATAL_ERRORS == []

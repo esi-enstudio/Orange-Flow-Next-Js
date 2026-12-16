@@ -10,6 +10,7 @@ from app.models.itopup_detail import ITopUpDetail
 from app.models.retailer import Retailer
 from app.models.employee import Employee
 from app.models.house import House
+from app.models.route import RetailerRoute, Route
 from app.models.user import User
 
 logger = logging.getLogger("app.services.TransactionReport")
@@ -178,15 +179,21 @@ class TransactionReportService:
             detail_res = await self.db.execute(detail_query)
             detail_rows = detail_res.all()
 
+            retailer_ids = sorted({r_id for _, r_id, *_ in detail_rows if r_id is not None})
+            route_map = await self._get_active_routes_for_retailers(retailer_ids)
+
             detail_map: dict = {}
             for d_date, r_id, r_code, r_name, itop, value in detail_rows:
                 key = d_date.isoformat()
+                route = route_map.get(r_id) or {}
                 detail_map.setdefault(key, []).append(
                     {
                         "retailer_id": r_id,
                         "retailer_code": r_code or "",
                         "retailer_name": r_name or "",
                         "itop_number": itop or "",
+                        "route_code": route.get("code", ""),
+                        "route_name": route.get("name", ""),
                         "value": float(value or 0),
                     }
                 )
@@ -228,6 +235,45 @@ class TransactionReportService:
             }
             for r in res.all()
         ]
+
+    async def _get_active_routes_for_retailers(self, retailer_ids: list[int]) -> dict[int, dict[str, str]]:
+        """Return the primary active route (code/name) per retailer.
+
+        A retailer may have multiple active route links; we prefer the primary one,
+        then fall back to the lowest route code for deterministic display.
+        """
+        if not retailer_ids:
+            return {}
+
+        query = (
+            select(
+                RetailerRoute.retailer_id,
+                Route.code,
+                Route.name,
+                RetailerRoute.is_primary,
+            )
+            .join(Route, RetailerRoute.route_id == Route.id)
+            .where(
+                RetailerRoute.retailer_id.in_(retailer_ids),
+                RetailerRoute.status == "active",
+                Route.is_deleted.is_(False),
+            )
+            .order_by(
+                RetailerRoute.retailer_id.asc(),
+                RetailerRoute.is_primary.desc(),
+                Route.code.asc(),
+            )
+        )
+        res = await self.db.execute(query)
+        route_map: dict[int, dict[str, str]] = {}
+        for retailer_id, code, name, _is_primary in res.all():
+            if retailer_id in route_map:
+                continue
+            route_map[int(retailer_id)] = {
+                "code": code or "",
+                "name": name or "",
+            }
+        return route_map
 
     async def get_entities(self, entity_type: str, search: Optional[str], limit: int = 50) -> list[dict]:
         p = f"%{search}%" if search else None

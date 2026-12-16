@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from app.models.employee import Employee
 from app.models.field_sales import Sale
 from app.models.house import House
+from app.models.itopup_balance import ITopUpBalance
 from app.models.product import Product
 from app.models.retailer import Retailer
 from app.models.stock import InventoryLedger, StockBalance
@@ -125,6 +126,30 @@ async def _employee_balance(db, setup, employee=None):
         )
     ).scalar_one_or_none()
     return int(row.quantity or 0) if row else 0
+
+
+async def _set_itopup_balance(db, setup, amount, employee=None):
+    employee = employee or setup["rso"]
+    from sqlalchemy import select
+    existing = (
+        await db.execute(
+            select(ITopUpBalance).where(
+                ITopUpBalance.house_id == setup["house"].id,
+                ITopUpBalance.employee_id == employee.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing:
+        existing.balance = Decimal(str(amount))
+    else:
+        db.add(
+            ITopUpBalance(
+                house_id=setup["house"].id,
+                employee_id=employee.id,
+                balance=Decimal(str(amount)),
+            )
+        )
+    await db.commit()
 
 
 def _sale(setup, quantity, **overrides):
@@ -504,8 +529,47 @@ async def test_update_replaces_line_payment_status_and_resyncs_sale(db, setup):
     assert updated.payment_status == "cash"
 
 
+async def test_create_sale_with_itopup_sold_is_rejected_when_balance_is_zero(db, setup):
+    """A forced itopup_sold cannot be written for a holder with no balance."""
+    await _assign_quantity(db, setup, 1)
+
+    with pytest.raises(HTTPException) as exc:
+        await fs.create_sale(
+            db,
+            house_id=setup["house"].id,
+            user_id=1,
+            data=_sale(setup, 1, itopup_sold=Decimal("50")),
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail["code"] == "INSUFFICIENT_ITOPUP"
+    assert "itopup_sold" in exc.value.detail["fields"]
+
+
+async def test_update_sale_cannot_add_itopup_sold_when_balance_is_zero(db, setup):
+    await _assign_quantity(db, setup, 1)
+    sale = await fs.create_sale(
+        db, house_id=setup["house"].id, user_id=1, data=_sale(setup, 1)
+    )
+    await db.commit()
+
+    with pytest.raises(HTTPException) as exc:
+        await fs.update_sale(
+            db,
+            house_id=setup["house"].id,
+            sale_id=sale.id,
+            data=SaleUpdate(itopup_sold=Decimal("50")),
+            scope_employee_id=None,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail["code"] == "INSUFFICIENT_ITOPUP"
+    assert "itopup_sold" in exc.value.detail["fields"]
+
+
 async def test_cash_paid_amount_includes_itopup_net_of_service_charge(db, setup):
     await _assign_quantity(db, setup, 1)
+    await _set_itopup_balance(db, setup, 100)
     sale = await fs.create_sale(
         db,
         house_id=setup["house"].id,
@@ -527,6 +591,7 @@ async def test_cash_paid_amount_includes_itopup_net_of_service_charge(db, setup)
 
 async def test_paid_amount_may_include_itopup_net_but_not_exceed_it(db, setup):
     await _assign_quantity(db, setup, 1)
+    await _set_itopup_balance(db, setup, 200)
     sale = await fs.create_sale(
         db,
         house_id=setup["house"].id,
@@ -555,6 +620,221 @@ async def test_paid_amount_may_include_itopup_net_but_not_exceed_it(db, setup):
             ),
         )
     assert exc.value.status_code == 400
+    assert exc.value.detail["code"] == "VALIDATION_ERROR"
+    assert exc.value.detail["fields"]["max_paid_amount"] == "147.25"
+    assert "147.25" in exc.value.detail["fields"]["paid_amount"]
+
+
+async def test_paid_amount_normal_product_sale_without_itopup(db, setup):
+    await _assign_quantity(db, setup, 1)
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=_sale(setup, 1, payment_status="cash", paid_amount=Decimal("50.00")),
+    )
+    await db.commit()
+    assert sale.total_amount == Decimal("50.00")
+    assert sale.paid_amount == Decimal("50.00")
+
+
+async def test_paid_amount_product_sale_rejects_one_paisa_over(db, setup):
+    await _assign_quantity(db, setup, 1)
+    with pytest.raises(HTTPException) as exc:
+        await fs.create_sale(
+            db,
+            house_id=setup["house"].id,
+            user_id=1,
+            data=_sale(setup, 1, paid_amount=Decimal("50.01")),
+        )
+    assert exc.value.status_code == 400
+    assert exc.value.detail["fields"]["max_paid_amount"] == "50.00"
+
+
+async def test_paid_amount_itopup_only_sale_uses_service_charge_net(db, setup):
+    await _set_itopup_balance(db, setup, 100)
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=SaleCreate(
+            employee_id=setup["rso"].id,
+            payment_status="cash",
+            paid_amount=Decimal("97.25"),
+            itopup_sold=Decimal("100"),
+            items=[],
+        ),
+    )
+    await db.commit()
+    assert sale.total_amount == Decimal("0.00")
+    assert sale.paid_amount == Decimal("97.25")
+
+
+async def test_paid_amount_itopup_only_rejects_one_paisa_over(db, setup):
+    await _set_itopup_balance(db, setup, 100)
+    with pytest.raises(HTTPException) as exc:
+        await fs.create_sale(
+            db,
+            house_id=setup["house"].id,
+            user_id=1,
+            data=SaleCreate(
+                employee_id=setup["rso"].id,
+                paid_amount=Decimal("97.26"),
+                itopup_sold=Decimal("100"),
+                items=[],
+            ),
+        )
+    assert exc.value.status_code == 400
+    assert exc.value.detail["fields"]["max_paid_amount"] == "97.25"
+
+
+async def test_paid_amount_fractional_itopup_rounds_half_up_like_backend(db, setup):
+    await _assign_quantity(db, setup, 1)
+    await _set_itopup_balance(db, setup, 200)
+    # 33.33 * 0.9725 = 32.413425 -> 32.41 net (ROUND_HALF_UP at 2dp)
+    # total collectable = 50.00 + 32.41 = 82.41
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=_sale(
+            setup,
+            1,
+            payment_status="cash",
+            paid_amount=Decimal("82.41"),
+            itopup_sold=Decimal("33.33"),
+        ),
+    )
+    await db.commit()
+    assert sale.paid_amount == Decimal("82.41")
+
+    await _assign_quantity(db, setup, 1)
+    with pytest.raises(HTTPException) as exc:
+        await fs.create_sale(
+            db,
+            house_id=setup["house"].id,
+            user_id=1,
+            data=_sale(
+                setup,
+                1,
+                paid_amount=Decimal("82.42"),
+                itopup_sold=Decimal("33.33"),
+            ),
+        )
+    assert exc.value.status_code == 400
+    assert exc.value.detail["fields"]["max_paid_amount"] == "82.41"
+
+
+async def test_paid_amount_rounds_sold_to_money_before_net(db, setup):
+    """A sold amount with >2 decimals is normalized to money before netting.
+
+    This is the mismatch case: raw 100.994 would JS-round to a 98.22 paid amount,
+    but the authoritative sold is money-rounded to 100.99 => net 98.21.
+    """
+    await _set_itopup_balance(db, setup, 200)
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=SaleCreate(
+            employee_id=setup["rso"].id,
+            payment_status="cash",
+            paid_amount=Decimal("98.21"),
+            itopup_sold=Decimal("100.994"),
+            items=[],
+        ),
+    )
+    await db.commit()
+    assert sale.itopup_sold == Decimal("100.99")
+    assert sale.paid_amount == Decimal("98.21")
+
+    await _set_itopup_balance(db, setup, 200)
+    with pytest.raises(HTTPException) as exc:
+        await fs.create_sale(
+            db,
+            house_id=setup["house"].id,
+            user_id=1,
+            data=SaleCreate(
+                employee_id=setup["rso"].id,
+                paid_amount=Decimal("98.22"),
+                itopup_sold=Decimal("100.994"),
+                items=[],
+            ),
+        )
+    assert exc.value.status_code == 400
+    assert exc.value.detail["fields"]["max_paid_amount"] == "98.21"
+
+
+async def test_fractional_lifting_price_is_not_rounded_before_totals(db, setup):
+    """A four-decimal lifting price keeps its precision in the sale total."""
+    setup["sim"].ret_lifting_price = 28.2025
+    await db.commit()
+    await _assign_quantity(db, setup, 100)
+
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=_sale(setup, 100, payment_status="cash", paid_amount=Decimal("2820.25")),
+    )
+    await db.commit()
+
+    assert sale.total_amount == Decimal("2820.25")
+    assert sale.paid_amount == Decimal("2820.25")
+    assert sale.lines[0].unit_price == Decimal("28.2025")
+    assert sale.lines[0].total_amount == Decimal("2820.25")
+
+    with pytest.raises(HTTPException) as exc:
+        await fs.create_sale(
+            db,
+            house_id=setup["house"].id,
+            user_id=1,
+            data=_sale(setup, 100, paid_amount=Decimal("2820.26")),
+        )
+    assert exc.value.status_code == 400
+    assert exc.value.detail["fields"]["max_paid_amount"] == "2820.25"
+
+
+async def test_service_charge_applies_only_to_itopup_sold(db, setup):
+    """Product total keeps its exact lifting price; only iTopUp sold is netted."""
+    setup["sim"].ret_lifting_price = 28.2025
+    await db.commit()
+    await _assign_quantity(db, setup, 100)
+    await _set_itopup_balance(db, setup, 200)
+
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=_sale(
+            setup,
+            100,
+            payment_status="cash",
+            paid_amount=Decimal("2917.50"),
+            itopup_sold=Decimal("100"),
+        ),
+    )
+    await db.commit()
+
+    # 2820.25 products (no service charge on products) + 97.25 iTopUp net.
+    assert sale.total_amount == Decimal("2820.25")
+    assert sale.paid_amount == Decimal("2917.50")
+
+    await _assign_quantity(db, setup, 100)
+    with pytest.raises(HTTPException) as exc:
+        await fs.create_sale(
+            db,
+            house_id=setup["house"].id,
+            user_id=1,
+            data=_sale(
+                setup,
+                100,
+                paid_amount=Decimal("2917.51"),
+                itopup_sold=Decimal("100"),
+            ),
+        )
+    assert exc.value.status_code == 400
+    assert exc.value.detail["fields"]["max_paid_amount"] == "2917.50"
 
 
 async def test_unit_price_is_always_the_retailer_lifting_price(db, setup):

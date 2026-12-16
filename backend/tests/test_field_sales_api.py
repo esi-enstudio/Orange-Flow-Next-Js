@@ -8,7 +8,9 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
 from app.models.employee import Employee
+from app.models.field_sales import Sale
 from app.models.house import House
+from app.models.itopup_balance import ITopUpBalance
 from app.models.product import Product
 from app.models.retailer import Retailer
 from app.models.route import EmployeeRoute, Route
@@ -235,6 +237,23 @@ async def test_products_endpoint_lists_only_employee_available_stock(api, db, da
     )
     assert exhausted.status_code == 200, exhausted.text
     assert exhausted.json()["data"] == []
+
+
+async def test_forced_itopup_sold_with_zero_balance_writes_no_sale(api, db, data):
+    """A caller bypassing the disabled UI cannot inject an iTopUp amount."""
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    headers = {"X-House-ID": str(data["house"].id)}
+    payload = {**_payload(data, quantity=1), "itopup_sold": 100}
+
+    response = await client.post("/api/v1/sales", headers=headers, json=payload)
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"]["code"] == "INSUFFICIENT_ITOPUP"
+    assert "itopup_sold" in response.json()["detail"]["fields"]
+    assert (
+        await db.execute(select(func.count(Sale.id)))
+    ).scalar_one() == 0
 
 
 async def test_sales_settings_exposes_itopup_service_charge(api, db, data):

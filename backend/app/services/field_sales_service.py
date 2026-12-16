@@ -52,6 +52,44 @@ def _money(value) -> Decimal:
     return Decimal(str(value or 0)).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
 
 
+def _price(value) -> Decimal:
+    """Exact unit price with its sub-paisa precision.
+
+    Retailer lifting prices are MRP minus the service charge and carry four
+    decimals (29 Tk card -> 28.2025). The unit price must not be rounded before
+    multiplying by quantity, otherwise a 100-piece line loses 0.25 and the
+    server total disagrees with the form. Only money totals are rounded.
+    """
+    return Decimal(str(value or 0))
+
+
+async def _assert_itopup_sold_available(
+    db: AsyncSession, *, house_id: int, employee_id: int, amount: Decimal
+) -> None:
+    """Reject iTopUp settlement above the holder's current balance.
+
+    The form disables the field when the balance is zero, but a direct API
+    caller can still post a value. This is the authoritative server-side guard.
+    """
+    sold = _money(amount)
+    if sold <= 0:
+        return
+    # Imported lazily: this module and the iTopUp service import each other.
+    from app.services.itopup_service import get_itopup_balance
+
+    holder = await get_itopup_balance(
+        db, house_id=house_id, employee_id=employee_id, for_update=True
+    )
+    available = _money(holder.balance) if holder else Decimal("0.00")
+    if available < sold:
+        _error(
+            400,
+            "INSUFFICIENT_ITOPUP",
+            "Insufficient iTopUp balance",
+            {"itopup_sold": f"Available {available}"},
+        )
+
+
 async def get_sale(db: AsyncSession, house_id: int, sale_id: int, *, for_update: bool = False) -> Sale:
     query = (
         select(Sale)
@@ -201,7 +239,7 @@ async def _line_prices(db: AsyncSession, items: Sequence) -> Dict[int, Decimal]:
         await db.execute(select(Product).where(Product.id.in_(product_ids)))
     ).scalars().all()
     return {
-        product.id: _money(product.ret_lifting_price or 0) for product in products
+        product.id: _price(product.ret_lifting_price or 0) for product in products
     }
 
 
@@ -210,7 +248,7 @@ def _line_unit_price(item, prices: Dict[int, Decimal]) -> Decimal:
     lifting = prices.get(int(item.product_id))
     if lifting is not None and lifting > 0:
         return lifting
-    return _money(item.unit_price)
+    return _price(item.unit_price)
 
 
 async def _write_lines(
@@ -225,7 +263,7 @@ async def _write_lines(
                 product_id=item.product_id,
                 quantity=quantity,
                 unit_price=unit_price,
-                total_amount=(unit_price * quantity).quantize(TWO_PLACES),
+                total_amount=_money(unit_price * quantity),
                 payment_status=getattr(item, "payment_status", None) or "cash",
                 notes=getattr(item, "notes", None),
             )
@@ -258,11 +296,15 @@ def _totals(items: Sequence, prices: Dict[int, Decimal]) -> Tuple[int, Decimal]:
         item_quantity = int(item.quantity)
         quantity += item_quantity
         amount += _line_unit_price(item, prices) * item_quantity
-    return quantity, amount.quantize(TWO_PLACES)
+    return quantity, _money(amount)
 
 
 def _itopup_net(sold) -> Decimal:
-    """iTopUp cash collected after the service charge is taken out."""
+    """iTopUp cash collected after the service charge is taken out.
+
+    The service charge applies to iTopUp sold only; product totals already use
+    the retailer lifting price and are added untouched.
+    """
     gross = _money(sold)
     if gross <= 0:
         return Decimal("0.00")
@@ -285,7 +327,10 @@ async def _apply_payment(sale: Sale, payment_status: str, paid_amount) -> None:
             400,
             "VALIDATION_ERROR",
             "Paid amount cannot exceed the collectable total",
-            {"paid_amount": "Paid amount cannot exceed the sale total and iTopUp"},
+            {
+                "paid_amount": f"Paid amount cannot exceed the collectable total ({limit})",
+                "max_paid_amount": str(limit),
+            },
         )
     sale.payment_status = payment_status
     sale.paid_amount = paid
@@ -309,6 +354,12 @@ async def create_sale(
         return existing
 
     employee = await _resolve_employee(db, house_id, data.employee_id, scope_employee_id)
+    await _assert_itopup_sold_available(
+        db,
+        house_id=house_id,
+        employee_id=employee.id,
+        amount=data.itopup_sold,
+    )
     retailer = await _resolve_retailer(db, house_id, data.retailer_id)
     items = data.items or []
     for item in items:
@@ -372,11 +423,20 @@ async def update_sale(
     if sale.status not in ("draft", "rejected"):
         _error(400, "INVALID_STATUS", "Only a draft or rejected sale can be edited")
 
-    if data.employee_id is not None and data.employee_id != sale.employee_id:
+    employee_changed = data.employee_id is not None and data.employee_id != sale.employee_id
+    if employee_changed:
         if scope_employee_id:
             _error(403, "FORBIDDEN", "You can only create sales for yourself")
         employee = await get_active_employee(db, house_id, data.employee_id)
         sale.employee_id = employee.id
+
+    if data.itopup_sold is not None or employee_changed:
+        await _assert_itopup_sold_available(
+            db,
+            house_id=house_id,
+            employee_id=sale.employee_id,
+            amount=data.itopup_sold if data.itopup_sold is not None else sale.itopup_sold,
+        )
 
     if "retailer_id" in getattr(data, "model_fields_set", set()):
         retailer = await _resolve_retailer(db, house_id, data.retailer_id)

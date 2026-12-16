@@ -80,7 +80,9 @@ class SaleLine(Base):
     )
     product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
     quantity = Column(Integer, nullable=False, default=0)
-    unit_price = Column(Numeric(14, 2), nullable=False, default=0)
+    # Lifting prices carry four decimals (e.g. 29 Tk card -> 28.2025); money
+    # totals stay at two decimals on total_amount/paid_amount.
+    unit_price = Column(Numeric(14, 4), nullable=False, default=0)
     total_amount = Column(Numeric(14, 2), nullable=False, default=0)
     # Payment status is captured per product line; the sale-level status is
     # derived from these (see field_sales_service._derive_payment_status).
