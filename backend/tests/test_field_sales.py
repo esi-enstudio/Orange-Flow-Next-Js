@@ -30,9 +30,17 @@ async def setup(db):
         product_code="SIM-SALE-1",
         category="SIM",
         product_name="Sales SIM",
+        mrp=60,
+        ret_lifting_price=50,
         status="Active",
     )
-    db.add(sim)
+    sim2 = Product(
+        product_code="SIM-SALE-2",
+        category="SIM",
+        product_name="Sales SIM 2",
+        status="Active",
+    )
+    db.add_all([sim, sim2])
     await db.flush()
 
     rso = Employee(
@@ -67,20 +75,22 @@ async def setup(db):
         "house": house,
         "other": other_house,
         "sim": sim,
+        "sim2": sim2,
         "rso": rso,
         "colleague": colleague,
         "retailer": retailer,
     }
 
 
-async def _assign_quantity(db, setup, quantity, employee=None):
+async def _assign_quantity(db, setup, quantity, employee=None, product=None):
     employee = employee or setup["rso"]
+    product = product or setup["sim"]
     receipt = await inv.create_receipt(
         db,
         house_id=setup["house"].id,
         user_id=1,
         data=ReceiptCreate(
-            product_id=setup["sim"].id,
+            product_id=product.id,
             supplier="Banglalink",
             quantity=quantity,
         ),
@@ -96,7 +106,7 @@ async def _assign_quantity(db, setup, quantity, employee=None):
         user_id=1,
         data=IssueCreate(
             employee_id=employee.id,
-            product_id=setup["sim"].id,
+            product_id=product.id,
             quantity=quantity,
         ),
     )
@@ -285,7 +295,7 @@ async def test_rejected_sale_can_be_corrected_before_resubmission(db, setup):
                 SaleItem(
                     product_id=setup["sim"].id,
                     quantity=2,
-                    unit_price=Decimal("60"),
+                    unit_price=Decimal("50"),
                 )
             ],
             submit=True,
@@ -296,7 +306,7 @@ async def test_rejected_sale_can_be_corrected_before_resubmission(db, setup):
 
     assert updated.status == "submitted"
     assert updated.total_quantity == 2
-    assert updated.total_amount == Decimal("120.00")
+    assert updated.total_amount == Decimal("100.00")
     assert len(updated.lines) == 1
 
 
@@ -384,3 +394,214 @@ async def test_employee_dashboard_reports_own_stock_and_sales(db, setup):
     )
     assert house_dashboard["scope"] == "house"
     assert house_dashboard["today"]["pending_submissions"] == 0
+
+
+async def test_line_payment_status_drives_sale_status_and_paid_amount(db, setup):
+    await _assign_quantity(db, setup, 2)
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=_sale(
+            setup,
+            1,
+            payment_status="cash",
+            paid_amount=None,
+            items=[
+                SaleItem(
+                    product_id=setup["sim"].id,
+                    quantity=1,
+                    unit_price=Decimal("50"),
+                    payment_status="due",
+                )
+            ],
+        ),
+    )
+    await db.commit()
+
+    assert sale.lines[0].payment_status == "due"
+    # The sale-level status is derived from the lines, never from the payload.
+    assert sale.payment_status == "due"
+    assert sale.paid_amount == Decimal("0.00")
+
+
+async def test_mixed_line_payment_status_derives_partial(db, setup):
+    await _assign_quantity(db, setup, 1, product=setup["sim"])
+    await _assign_quantity(db, setup, 1, product=setup["sim2"])
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=_sale(
+            setup,
+            1,
+            payment_status="due",
+            paid_amount=None,
+            items=[
+                SaleItem(
+                    product_id=setup["sim"].id,
+                    quantity=1,
+                    unit_price=Decimal("50"),
+                    payment_status="cash",
+                ),
+                SaleItem(
+                    product_id=setup["sim2"].id,
+                    quantity=1,
+                    unit_price=Decimal("70"),
+                    payment_status="due",
+                ),
+            ],
+        ),
+    )
+    await db.commit()
+
+    assert {line.payment_status for line in sale.lines} == {"cash", "due"}
+    assert sale.payment_status == "partial"
+    assert sale.total_amount == Decimal("120.00")
+    assert sale.paid_amount == Decimal("0.00")
+
+
+async def test_update_replaces_line_payment_status_and_resyncs_sale(db, setup):
+    await _assign_quantity(db, setup, 2)
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=_sale(
+            setup,
+            1,
+            items=[
+                SaleItem(
+                    product_id=setup["sim"].id,
+                    quantity=1,
+                    unit_price=Decimal("50"),
+                    payment_status="due",
+                )
+            ],
+        ),
+    )
+    await db.commit()
+
+    updated = await fs.update_sale(
+        db,
+        house_id=setup["house"].id,
+        sale_id=sale.id,
+        data=SaleUpdate(
+            items=[
+                SaleItem(
+                    product_id=setup["sim"].id,
+                    quantity=1,
+                    unit_price=Decimal("50"),
+                    payment_status="cash",
+                )
+            ]
+        ),
+        scope_employee_id=None,
+    )
+    await db.commit()
+
+    assert updated.lines[0].payment_status == "cash"
+    assert updated.payment_status == "cash"
+
+
+async def test_cash_paid_amount_includes_itopup_net_of_service_charge(db, setup):
+    await _assign_quantity(db, setup, 1)
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=_sale(
+            setup,
+            1,
+            payment_status="cash",
+            paid_amount=None,
+            itopup_sold=Decimal("100"),
+        ),
+    )
+    await db.commit()
+
+    # 50 products + 100 iTopUp less the 2.75% service charge.
+    assert sale.total_amount == Decimal("50.00")
+    assert sale.paid_amount == Decimal("147.25")
+
+
+async def test_paid_amount_may_include_itopup_net_but_not_exceed_it(db, setup):
+    await _assign_quantity(db, setup, 1)
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=_sale(
+            setup,
+            1,
+            paid_amount=Decimal("147.25"),
+            itopup_sold=Decimal("100"),
+        ),
+    )
+    await db.commit()
+    assert sale.paid_amount == Decimal("147.25")
+
+    await _assign_quantity(db, setup, 1)
+    with pytest.raises(HTTPException) as exc:
+        await fs.create_sale(
+            db,
+            house_id=setup["house"].id,
+            user_id=1,
+            data=_sale(
+                setup,
+                1,
+                paid_amount=Decimal("147.26"),
+                itopup_sold=Decimal("100"),
+            ),
+        )
+    assert exc.value.status_code == 400
+
+
+async def test_unit_price_is_always_the_retailer_lifting_price(db, setup):
+    """The client cannot pick a price; the retailer lifting price wins."""
+    await _assign_quantity(db, setup, 2)
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=_sale(
+            setup,
+            1,
+            items=[
+                SaleItem(
+                    product_id=setup["sim"].id,
+                    quantity=2,
+                    unit_price=Decimal("999"),
+                )
+            ],
+        ),
+    )
+    await db.commit()
+
+    assert sale.total_amount == Decimal("100.00")
+    assert [line.unit_price for line in sale.lines] == [Decimal("50.00")]
+
+
+async def test_unit_price_falls_back_to_submitted_when_no_lifting_price(db, setup):
+    """Products imported before lifting prices keep the submitted price."""
+    await _assign_quantity(db, setup, 1, product=setup["sim2"])
+    sale = await fs.create_sale(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=_sale(
+            setup,
+            1,
+            items=[
+                SaleItem(
+                    product_id=setup["sim2"].id,
+                    quantity=1,
+                    unit_price=Decimal("70"),
+                )
+            ],
+        ),
+    )
+    await db.commit()
+
+    assert sale.total_amount == Decimal("70.00")
+    assert sale.lines[0].unit_price == Decimal("70.00")

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
+import { PAGE_PROGRESS_START_EVENT } from "@/lib/page-progress";
 
 export default function PageProgressIndicator() {
   const pathname = usePathname();
@@ -11,18 +12,33 @@ export default function PageProgressIndicator() {
   const [progress, setProgress] = useState(0);
   const elRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  const visibleRef = useRef(false);
+  const completeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const startProgress = useCallback(() => {
+    if (completeTimer.current) {
+      clearTimeout(completeTimer.current);
+      completeTimer.current = null;
+    }
+    visibleRef.current = true;
     setVisible(true);
     setProgress(10);
   }, []);
 
   const completeProgress = useCallback(() => {
     setProgress(100);
-    setTimeout(() => {
+    completeTimer.current = setTimeout(() => {
+      completeTimer.current = null;
+      visibleRef.current = false;
       setVisible(false);
       setProgress(0);
     }, 350);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (completeTimer.current) clearTimeout(completeTimer.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -40,8 +56,8 @@ export default function PageProgressIndicator() {
   }, [visible, progress]);
 
   useEffect(() => {
-    if (visible) completeProgress();
-  }, [pathname, searchParams]);
+    if (visibleRef.current) completeProgress();
+  }, [pathname, searchParams, completeProgress]);
 
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
@@ -60,7 +76,12 @@ export default function PageProgressIndicator() {
       }
     };
     document.addEventListener("click", handleClick);
-    return () => document.removeEventListener("click", handleClick);
+    const handleProgrammaticStart = () => startProgress();
+    window.addEventListener(PAGE_PROGRESS_START_EVENT, handleProgrammaticStart);
+    return () => {
+      document.removeEventListener("click", handleClick);
+      window.removeEventListener(PAGE_PROGRESS_START_EVENT, handleProgrammaticStart);
+    };
   }, [pathname, startProgress]);
 
   return (

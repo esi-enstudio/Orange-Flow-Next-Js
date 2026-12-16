@@ -11,6 +11,7 @@ class SaleItem(BaseModel):
     product_id: int
     quantity: int = Field(..., gt=0)
     unit_price: Decimal = Field(default=Decimal("0"), ge=0)
+    payment_status: PaymentStatus = "cash"
     notes: Optional[str] = Field(None, max_length=500)
 
 

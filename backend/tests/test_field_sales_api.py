@@ -68,7 +68,15 @@ async def data(db):
     await db.flush()
 
     product = Product(
-        product_code="SIM-FS-1", category="SIM", product_name="FS SIM", status="Active"
+        product_code="SIM-FS-1",
+        category="SIM",
+        product_name="FS SIM",
+        mrp=60,
+        ret_lifting_price=55,
+        status="Active",
+    )
+    unstocked = Product(
+        product_code="SIM-FS-2", category="SIM", product_name="FS SIM 2", status="Active"
     )
     retailer = Retailer(house_id=house.id, retailer_code="R-FS-1", name="FS Retailer")
     employee = Employee(
@@ -89,7 +97,7 @@ async def data(db):
         is_deleted=False,
         visit_days=["saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday"],
     )
-    db.add_all([product, retailer, employee])
+    db.add_all([product, unstocked, retailer, employee])
     await db.flush()
     db.add(route)
     await db.flush()
@@ -126,6 +134,7 @@ async def data(db):
         "house": house,
         "other": other,
         "product": product,
+        "unstocked": unstocked,
         "retailer": retailer,
         "employee": employee,
         "route": route,
@@ -191,6 +200,54 @@ async def test_sales_employees_include_identifiers_and_routes(api, db, data):
     ]
 
 
+async def test_products_endpoint_lists_only_employee_available_stock(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    headers = {"X-House-ID": str(data["house"].id)}
+
+    catalog = await client.get("/api/v1/sales/products", headers=headers)
+    assert catalog.status_code == 200, catalog.text
+    assert {row["id"] for row in catalog.json()["data"]} == {
+        data["product"].id,
+        data["unstocked"].id,
+    }
+
+    listed = await client.get(
+        "/api/v1/sales/products",
+        headers=headers,
+        params={"employee_id": data["employee"].id},
+    )
+    assert listed.status_code == 200, listed.text
+    rows = listed.json()["data"]
+    assert [row["id"] for row in rows] == [data["product"].id]
+    assert rows[0]["available_quantity"] == 2
+    assert rows[0]["ret_lifting_price"] == 55.0
+
+    created = await client.post(
+        "/api/v1/sales", headers=headers, json=_payload(data, quantity=2)
+    )
+    assert created.status_code == 201, created.text
+
+    exhausted = await client.get(
+        "/api/v1/sales/products",
+        headers=headers,
+        params={"employee_id": data["employee"].id},
+    )
+    assert exhausted.status_code == 200, exhausted.text
+    assert exhausted.json()["data"] == []
+
+
+async def test_sales_settings_exposes_itopup_service_charge(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+
+    response = await client.get(
+        "/api/v1/sales/settings", headers={"X-House-ID": str(data["house"].id)}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["itopup_service_charge_rate"] == 0.0275
+
+
 async def test_sale_create_submit_approve_over_http(api, db, data):
     app, client = api
     app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
@@ -204,6 +261,7 @@ async def test_sale_create_submit_approve_over_http(api, db, data):
     assert sale["total_quantity"] == 1
     assert sale["total_amount"] == 55.0
     assert sale["lines"][0]["quantity"] == 1
+    assert sale["lines"][0]["payment_status"] == "cash"
     assert "serials" not in sale["lines"][0]
     assert await _employee_quantity(db, data) == 2
 
@@ -222,6 +280,22 @@ async def test_sale_create_submit_approve_over_http(api, db, data):
     assert dashboard.status_code == 200
     assert dashboard.json()["data"]["scope"] == "house"
     assert dashboard.json()["data"]["today"]["sold_units"] == 1
+
+
+async def test_sale_lines_carry_payment_status_over_http(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    headers = {"X-House-ID": str(data["house"].id)}
+    payload = _payload(data, submit=False)
+    payload.pop("payment_status")
+    payload["items"][0]["payment_status"] = "due"
+
+    created = await client.post("/api/v1/sales", headers=headers, json=payload)
+    assert created.status_code == 201, created.text
+    sale = created.json()["data"]
+    assert sale["lines"][0]["payment_status"] == "due"
+    assert sale["payment_status"] == "due"
+    assert sale["paid_amount"] == 0.0
 
 
 async def test_sale_payload_rejects_serial_field(api, db, data):

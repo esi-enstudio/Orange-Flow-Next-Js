@@ -1,19 +1,23 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   ClipboardList,
   Eye,
+  Home,
   Loader2,
   Pencil,
   Plus,
   RefreshCw,
   Search,
-  Send,
+  SlidersHorizontal,
   X,
   XCircle,
 } from "lucide-react";
@@ -27,16 +31,12 @@ import PageGuideModal from "@/components/PageGuideModal";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
 import { money } from "@/components/finance/ui";
+import { DateRangePicker } from "@/components/date-picker";
+import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
+import { startPageProgress } from "@/lib/page-progress";
 
 const PER_PAGE = 20;
-const TODAY = new Date().toISOString().slice(0, 10);
-
-interface ProductOption {
-  id: number;
-  product_name: string;
-  category: string;
-  mrp?: number;
-}
+const SALE_STATUSES = ["draft", "submitted", "approved", "rejected"] as const;
 
 interface EmployeeOption {
   id: number;
@@ -46,15 +46,6 @@ interface EmployeeOption {
   assigned_count: number;
 }
 
-interface RetailerOption {
-  id: number;
-  name: string;
-  retailer_code?: string | null;
-  route?: string | null;
-  thana?: string | null;
-  itop_number?: string | null;
-}
-
 interface SaleLine {
   id: number;
   product_id: number;
@@ -62,6 +53,7 @@ interface SaleLine {
   quantity: number;
   unit_price: number;
   total_amount: number;
+  payment_status?: string | null;
 }
 
 interface SaleRow {
@@ -109,38 +101,22 @@ export default function DailySalesPage() {
   const [rows, setRows] = useState<SaleRow[]>([]);
   const [pagination, setPagination] = useState<PaginationMeta | null>(null);
   const [page, setPage] = useState(1);
+  const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [employeeFilter, setEmployeeFilter] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [showForm, setShowForm] = useState(false);
-  const [employees] = useState<EmployeeOption[]>([]);
-  const [products] = useState<ProductOption[]>([]);
-  const [form, setForm] = useState({
-    employee_id: "",
-    product_id: "",
-    retailer_id: "",
-    route: "",
-    business_date: TODAY,
-    unit_price: "",
-    paid_amount: "",
-    payment_status: "cash",
-    notes: "",
-    itopup_sold: "",
-    itopup_returned: "",
-  });
-  const [quantity, setQuantity] = useState("");
-  const [holderITopUp] = useState<number | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [retailerQuery, setRetailerQuery] = useState("");
-  const [retailerOptions] = useState<RetailerOption[]>([]);
-  const [retailerOpen, setRetailerOpen] = useState(false);
-  const [retailerLoading] = useState(false);
-  const [selectedRetailer, setSelectedRetailer] = useState<RetailerOption | null>(null);
-  const [returnedTouched, setReturnedTouched] = useState(false);
 
+  const [employees, setEmployees] = useState<EmployeeOption[]>([]);
+  const [employeesLoading, setEmployeesLoading] = useState(false);
+
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [draftStatus, setDraftStatus] = useState("");
+  const [draftEmployee, setDraftEmployee] = useState("");
+  const [draftDateFrom, setDraftDateFrom] = useState("");
+  const [draftDateTo, setDraftDateTo] = useState("");
 
   const [detail, setDetail] = useState<SaleRow | null>(null);
   const [approveTarget, setApproveTarget] = useState<SaleRow | null>(null);
@@ -153,19 +129,12 @@ export default function DailySalesPage() {
   const canEdit = hasPermission("field_sales.edit");
   const canApprove = hasPermission("field_sales.approve");
   const canCreateITopUp = hasPermission("itopup_balance.create");
-  const canViewITopUp = hasPermission("itopup_balance.view");
-  const canSubmit = hasPermission("field_sales.submit");
   const canReject = hasPermission("field_sales.reject");
 
-  const quantityValue = Number(quantity || 0);
-  const unitPrice = Number(form.unit_price || 0);
-  const subtotal = unitPrice * (Number.isInteger(quantityValue) ? quantityValue : 0);
-  const soldValue = Number(form.itopup_sold || 0);
-  const returnedValue = Number(form.itopup_returned || 0);
-  const itopupRemaining =
-    holderITopUp === null ? null : Math.max(holderITopUp - soldValue, 0);
-  const itopupShortage =
-    itopupRemaining === null ? null : Math.max(itopupRemaining - returnedValue, 0);
+  const activeFilterCount =
+    (statusFilter ? 1 : 0) +
+    (employeeFilter ? 1 : 0) +
+    (dateFrom || dateTo ? 1 : 0);
 
   const canApproveSale = (sale: SaleRow) =>
     canApprove &&
@@ -183,6 +152,8 @@ export default function DailySalesPage() {
       if (search) params.search = search;
       if (statusFilter) params.status = statusFilter;
       if (employeeFilter) params.employee_id = Number(employeeFilter);
+      if (dateFrom) params.date_from = dateFrom;
+      if (dateTo) params.date_to = dateTo;
       const res = await axios.get("/v1/sales", { params, headers: houseHeaders(houseId) });
       setRows(res.data.data || []);
       setPagination(res.data.pagination || null);
@@ -191,28 +162,52 @@ export default function DailySalesPage() {
     } finally {
       setLoading(false);
     }
-  }, [houseId, page, search, statusFilter, employeeFilter, t]);
+  }, [houseId, page, search, statusFilter, employeeFilter, dateFrom, dateTo, t]);
 
   useEffect(() => {
     fetchSales();
   }, [fetchSales]);
 
+  useEffect(() => {
+    if (!houseId) {
+      setEmployees([]);
+      return;
+    }
+    let cancelled = false;
+    setEmployeesLoading(true);
+    axios
+      .get("/v1/sales/employees", { headers: houseHeaders(houseId) })
+      .then((res) => {
+        if (cancelled) return;
+        setEmployees(res.data?.data || []);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setEmployees([]);
+      })
+      .finally(() => {
+        if (!cancelled) setEmployeesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [houseId]);
+
+  useEffect(() => {
+    return () => {
+      if (searchTimer.current) clearTimeout(searchTimer.current);
+    };
+  }, []);
+
   const openCreate = () => {
+    startPageProgress();
     startNavigation(() => router.push("/sales/new"));
   };
 
   const openEdit = (sale: SaleRow) => {
-    router.push(`/sales/new?id=${sale.id}`);
+    startPageProgress();
+    startNavigation(() => router.push(`/sales/new?id=${sale.id}`));
   };
-
-  const onSoldChange = (value: string) => {
-    setForm((current) => ({
-      ...current,
-      itopup_sold: value,
-    }));
-  };
-
-  const submitForm = (_submit: boolean) => {};
 
   const approveSale = async () => {
     if (!approveTarget) return;
@@ -258,120 +253,180 @@ export default function DailySalesPage() {
   };
 
   const handleSearch = (value: string) => {
-    setSearch(value);
+    setSearchInput(value);
     if (searchTimer.current) clearTimeout(searchTimer.current);
-    searchTimer.current = setTimeout(() => setPage(1), 400);
+    searchTimer.current = setTimeout(() => {
+      setSearch(value);
+      setPage(1);
+    }, 350);
+  };
+
+  const openFilters = () => {
+    setDraftStatus(statusFilter);
+    setDraftEmployee(employeeFilter);
+    setDraftDateFrom(dateFrom);
+    setDraftDateTo(dateTo);
+    setFiltersOpen(true);
+  };
+
+  const applyFilters = () => {
+    setStatusFilter(draftStatus);
+    setEmployeeFilter(draftEmployee);
+    setDateFrom(draftDateFrom);
+    setDateTo(draftDateTo);
+    setPage(1);
+    setFiltersOpen(false);
+  };
+
+  const clearDraftFilters = () => {
+    setDraftStatus("");
+    setDraftEmployee("");
+    setDraftDateFrom("");
+    setDraftDateTo("");
   };
 
   if (!hasPermission("field_sales.view")) return <AccessDenied />;
 
   return (
-    <div className="w-full min-w-0 space-y-5 pb-12">
-      <div className="flex items-center gap-3 flex-wrap">
-        <div className="p-2.5 bg-emerald-100 dark:bg-emerald-500/20 rounded-xl">
-          <ClipboardList className="w-5 h-5 text-emerald-600" />
-        </div>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-xl font-bold text-gray-900 dark:text-gray-100">
+    <div className="w-full min-w-0 space-y-3 pb-12 sm:space-y-6">
+      <header className="border-b border-gray-200 pb-4 dark:border-slate-800">
+        <nav
+          aria-label={t("field_sales.common.breadcrumb_label")}
+          className="-mt-2 mb-4 text-[13px]"
+        >
+          <ol className="flex flex-wrap items-center gap-1.5 text-gray-500 dark:text-gray-400">
+            <li>
+              <Link
+                href="/"
+                className="inline-flex items-center gap-1.5 transition-colors hover:text-gray-700 dark:hover:text-gray-200"
+              >
+                <Home aria-hidden="true" className="size-4" />
+                {t("field_sales.common.breadcrumb_home")}
+              </Link>
+            </li>
+            <li aria-hidden="true">
+              <ChevronRight className="size-3.5" />
+            </li>
+            <li>{t("nav.field_sales")}</li>
+            <li aria-hidden="true">
+              <ChevronRight className="size-3.5" />
+            </li>
+            <li aria-current="page" className="font-medium text-gray-700 dark:text-gray-300">
               {t("field_sales.daily.title")}
-            </h1>
-            <PageGuideModal pageKey="field_sales.daily" />
+            </li>
+          </ol>
+        </nav>
+
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
+              <ClipboardList aria-hidden="true" className="size-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2.5">
+                <h1 className="text-xl font-bold text-gray-900 dark:text-gray-100 sm:text-2xl">
+                  {t("field_sales.daily.title")}
+                </h1>
+                <PageGuideModal pageKey="field_sales.daily" />
+              </div>
+              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {t("field_sales.daily.description")}
+              </p>
+            </div>
           </div>
-          <p className="text-sm text-gray-500 dark:text-gray-400">
-            {t("field_sales.daily.description")}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={fetchSales}
-            className="p-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
-            title={t("field_sales.common.refresh")}
-          >
-            <RefreshCw className="w-4 h-4" />
-          </button>
-          {canCreate ? (
+
+          <div className="flex w-full items-center gap-2 sm:w-auto sm:shrink-0">
             <button
-              onClick={openCreate}
-              disabled={isNavigating}
-              aria-busy={isNavigating}
-              className="inline-flex min-h-11 items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-sm font-semibold cursor-pointer disabled:cursor-not-allowed disabled:opacity-70"
+              onClick={fetchSales}
+              title={t("field_sales.common.refresh")}
+              aria-label={t("field_sales.common.refresh")}
+              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl border border-gray-200 text-gray-600 transition-colors hover:bg-gray-50 dark:border-slate-700 dark:text-gray-300 dark:hover:bg-slate-800 cursor-pointer"
             >
-              {isNavigating ? (
-                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <Plus className="w-4 h-4" />
-              )}
-              {t("field_sales.common.new_sale")}
+              <RefreshCw className={loading ? "size-4 animate-spin" : "size-4"} />
             </button>
-          ) : null}
+            {canCreate ? (
+              <button
+                onClick={openCreate}
+                disabled={isNavigating}
+                aria-busy={isNavigating}
+                className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary-600 px-3.5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-70 cursor-pointer sm:flex-none"
+              >
+                {isNavigating ? (
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Plus className="size-4" aria-hidden="true" />
+                )}
+                {t("field_sales.common.new_sale")}
+              </button>
+            ) : null}
+          </div>
         </div>
-      </div>
+      </header>
 
       {!houseId ? (
-        <div className="rounded-2xl border border-amber-200 dark:border-amber-700 bg-amber-50 dark:bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-200">
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-500/10 dark:text-amber-200">
           {t("field_sales.common.require_house")}
         </div>
       ) : (
         <>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-              <input
-                value={search}
-                onChange={(event) => handleSearch(event.target.value)}
-                placeholder={t("field_sales.common.search_placeholder")}
-                className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-9 pr-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
-              />
+          <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-col gap-3 border-b border-gray-100 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
+              <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                {t("field_sales.daily.table_title")}
+              </h2>
+              <div className="flex w-full min-w-0 items-center gap-2 lg:w-auto">
+                <div className="relative min-w-0 flex-1 lg:w-64 lg:flex-none">
+                  <Search
+                    aria-hidden="true"
+                    className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-gray-400"
+                  />
+                  <input
+                    type="text"
+                    value={searchInput}
+                    onChange={(event) => handleSearch(event.target.value)}
+                    placeholder={t("field_sales.common.search_placeholder")}
+                    className="w-full rounded-xl border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 outline-none transition-colors focus:ring-2 focus:ring-primary-500 dark:border-slate-800 dark:bg-slate-900 dark:text-gray-100 cursor-text"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={openFilters}
+                  title={t("field_sales.common.filter_drawer_title")}
+                  aria-label={t("field_sales.common.filter_drawer_title")}
+                  className="relative inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl border border-gray-200 text-gray-600 transition-colors hover:border-primary-400 hover:bg-primary-50 hover:text-primary-600 dark:border-slate-700 dark:text-gray-300 dark:hover:bg-primary-500/10 dark:hover:text-primary-400 cursor-pointer"
+                >
+                  <SlidersHorizontal className="size-4" aria-hidden="true" />
+                  {activeFilterCount > 0 && (
+                    <span className="absolute -right-1.5 -top-1.5 flex size-4 items-center justify-center rounded-full bg-primary-600 text-[10px] font-semibold text-white">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </button>
+              </div>
             </div>
-            <select
-              value={employeeFilter}
-              onChange={(event) => {
-                setEmployeeFilter(event.target.value);
-                setPage(1);
-              }}
-              className="rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
-            >
-              <option value="">{t("field_sales.common.all_employees")}</option>
-              {employees.map((employee) => (
-                <option key={employee.id} value={employee.id}>
-                  {employee.employee_name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={statusFilter}
-              onChange={(event) => {
-                setStatusFilter(event.target.value);
-                setPage(1);
-              }}
-              className="rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
-            >
-              <option value="">{t("field_sales.common.all_status")}</option>
-              {["draft", "submitted", "approved", "rejected"].map((status) => (
-                <option key={status} value={status}>
-                  {t(`field_sales.status.${status}`)}
-                </option>
-              ))}
-            </select>
-          </div>
 
-          <div className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             {loading ? (
               <div className="divide-y divide-gray-50 dark:divide-slate-800">
-                {Array.from({ length: 5 }).map((_, index) => (
-                  <div key={index} className="flex items-center gap-4 px-4 py-4 animate-pulse">
-                    <div className="space-y-2 flex-1">
-                      <div className="h-3 w-32 bg-gray-200 dark:bg-slate-700 rounded-md" />
-                      <div className="h-2.5 w-24 bg-gray-100 dark:bg-slate-800 rounded-md" />
+                {Array.from({ length: PER_PAGE }).map((_, index) => (
+                  <div
+                    key={index}
+                    className="flex items-center gap-4 px-4 py-3 animate-pulse"
+                  >
+                    <div className="flex-1 space-y-2">
+                      <div className="h-3 w-32 rounded-md bg-gray-200 dark:bg-slate-700" />
+                      <div className="h-2.5 w-24 rounded-md bg-gray-100 dark:bg-slate-800" />
                     </div>
-                    <div className="h-5 w-16 bg-gray-100 dark:bg-slate-800 rounded-full" />
+                    <div className="hidden flex-1 space-y-2 sm:block">
+                      <div className="h-3 w-24 rounded-md bg-gray-200 dark:bg-slate-700" />
+                      <div className="h-2.5 w-16 rounded-md bg-gray-100 dark:bg-slate-800" />
+                    </div>
+                    <div className="h-5 w-16 rounded-full bg-gray-100 dark:bg-slate-800" />
                   </div>
                 ))}
               </div>
             ) : rows.length === 0 ? (
               <div className="p-10 text-center">
-                <ClipboardList className="w-10 h-10 mx-auto text-gray-300 dark:text-slate-600" />
+                <ClipboardList className="mx-auto size-10 text-gray-300 dark:text-slate-600" />
                 <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
                   {t("field_sales.common.no_data")}
                 </p>
@@ -381,9 +436,9 @@ export default function DailySalesPage() {
               </div>
             ) : (
               <>
-                <div className="hidden lg:block overflow-x-auto">
+                <div className="hidden overflow-x-auto lg:block">
                   <table className="w-full text-sm">
-                    <thead className="bg-gray-50 dark:bg-slate-800/50 text-left text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                    <thead className="bg-gray-50 text-left text-[11px] uppercase tracking-wide text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
                       <tr>
                         <th className="px-2 py-2">{t("field_sales.common.detail_title")}</th>
                         <th className="px-2 py-2">{t("field_sales.common.employee")}</th>
@@ -428,19 +483,21 @@ export default function DailySalesPage() {
                               {(row.status === "draft" || row.status === "rejected") && canEdit ? (
                                 <button
                                   onClick={() => openEdit(row)}
-                                  className="p-1.5 rounded-lg border border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
+                                  className="p-1.5 rounded-lg border border-gray-200 hover:bg-gray-50 dark:border-slate-700 dark:hover:bg-slate-800 cursor-pointer"
                                   title={t("inventory.common.edit")}
+                                  aria-label={t("inventory.common.edit")}
                                 >
-                                  <Pencil className="w-3.5 h-3.5" />
+                                  <Pencil className="size-3.5" aria-hidden="true" />
                                 </button>
                               ) : null}
                               {row.status === "submitted" && canApproveSale(row) ? (
                                 <button
                                   onClick={() => setApproveTarget(row)}
-                                  className="p-1.5 rounded-lg bg-green-600 hover:bg-green-700 text-white cursor-pointer"
+                                  className="p-1.5 rounded-lg bg-green-600 text-white hover:bg-green-700 cursor-pointer"
                                   title={t("field_sales.common.approve")}
+                                  aria-label={t("field_sales.common.approve")}
                                 >
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <CheckCircle2 className="size-3.5" aria-hidden="true" />
                                 </button>
                               ) : null}
                               {row.status === "submitted" && canReject ? (
@@ -449,18 +506,20 @@ export default function DailySalesPage() {
                                     setRejectTarget(row);
                                     setRejectReason("");
                                   }}
-                                  className="p-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white cursor-pointer"
+                                  className="p-1.5 rounded-lg bg-red-600 text-white hover:bg-red-700 cursor-pointer"
                                   title={t("field_sales.common.reject")}
+                                  aria-label={t("field_sales.common.reject")}
                                 >
-                                  <XCircle className="w-3.5 h-3.5" />
+                                  <XCircle className="size-3.5" aria-hidden="true" />
                                 </button>
                               ) : null}
                               <button
                                 onClick={() => setDetail(row)}
-                                className="p-1.5 rounded-lg border border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
+                                className="p-1.5 rounded-lg border border-gray-200 hover:bg-gray-50 dark:border-slate-700 dark:hover:bg-slate-800 cursor-pointer"
                                 title={t("field_sales.common.view")}
+                                aria-label={t("field_sales.common.view")}
                               >
-                                <Eye className="w-3.5 h-3.5" />
+                                <Eye className="size-3.5" aria-hidden="true" />
                               </button>
                             </div>
                           </td>
@@ -470,26 +529,31 @@ export default function DailySalesPage() {
                   </table>
                 </div>
 
-                <div className="lg:hidden divide-y divide-gray-100 dark:divide-slate-800">
+                <div className="divide-y divide-gray-100 dark:divide-slate-800 lg:hidden">
                   {rows.map((row) => {
                     const open = expandedId === row.id;
                     return (
                       <div key={row.id}>
                         <button
                           onClick={() => setExpandedId(open ? null : row.id)}
-                          className="w-full flex items-center gap-3 px-4 py-3 text-left cursor-pointer"
+                          aria-expanded={open}
+                          className="flex w-full items-center gap-3 px-4 py-3 text-left cursor-pointer"
                         >
-                          <div className="flex-1 min-w-0">
-                            <p className="font-semibold text-sm truncate">{row.sale_no}</p>
-                            <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold">{row.sale_no}</p>
+                            <p className="truncate text-[11px] text-gray-500 dark:text-gray-400">
                               {row.employee_name} • {row.total_quantity} • {row.total_amount.toFixed(2)}
                             </p>
                           </div>
                           <InventoryStatusBadge status={row.status} />
-                          {open ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                          {open ? (
+                            <ChevronUp className="size-4" aria-hidden="true" />
+                          ) : (
+                            <ChevronDown className="size-4" aria-hidden="true" />
+                          )}
                         </button>
                         {open ? (
-                          <div className="px-4 pb-4 space-y-2 text-sm">
+                          <div className="space-y-2 px-4 pb-4 text-sm">
                             <InfoRow label={t("field_sales.common.retailer")} value={row.retailer_name || "-"} />
                             <InfoRow label={t("field_sales.common.route")} value={row.route || "-"} />
                             <InfoRow
@@ -503,16 +567,16 @@ export default function DailySalesPage() {
                             <div className="flex flex-wrap gap-2 pt-1">
                               <button
                                 onClick={() => setDetail(row)}
-                                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-gray-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                                className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-gray-200 px-3 py-2 text-xs font-semibold dark:border-slate-700 cursor-pointer"
                               >
-                                <Eye className="w-3.5 h-3.5" /> {t("field_sales.common.view")}
+                                <Eye className="size-3.5" aria-hidden="true" /> {t("field_sales.common.view")}
                               </button>
                               {row.status === "submitted" && canApproveSale(row) ? (
                                 <button
                                   onClick={() => setApproveTarget(row)}
-                                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-green-600 text-white text-xs font-semibold cursor-pointer"
+                                  className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-green-600 px-3 py-2 text-xs font-semibold text-white cursor-pointer"
                                 >
-                                  <CheckCircle2 className="w-3.5 h-3.5" /> {t("field_sales.common.approve")}
+                                  <CheckCircle2 className="size-3.5" aria-hidden="true" /> {t("field_sales.common.approve")}
                                 </button>
                               ) : null}
                               {row.status === "submitted" && canReject ? (
@@ -521,9 +585,9 @@ export default function DailySalesPage() {
                                     setRejectTarget(row);
                                     setRejectReason("");
                                   }}
-                                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
+                                  className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-red-600 px-3 py-2 text-xs font-semibold text-white cursor-pointer"
                                 >
-                                  <XCircle className="w-3.5 h-3.5" /> {t("field_sales.common.reject")}
+                                  <XCircle className="size-3.5" aria-hidden="true" /> {t("field_sales.common.reject")}
                                 </button>
                               ) : null}
                             </div>
@@ -535,388 +599,159 @@ export default function DailySalesPage() {
                 </div>
               </>
             )}
-          </div>
 
-          {pagination && pagination.total_pages > 1 ? (
-            <div className="flex items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
-              <span>
-                {pagination.page} / {pagination.total_pages} • {pagination.total}
-              </span>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setPage((value) => Math.max(1, value - 1))}
-                  disabled={!pagination.has_prev}
-                  className="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  {t("field_sales.common.previous")}
-                </button>
-                <button
-                  onClick={() => setPage((value) => value + 1)}
-                  disabled={!pagination.has_next}
-                  className="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  {t("field_sales.common.next")}
-                </button>
+            {pagination && pagination.total_pages > 1 ? (
+              <div className="flex flex-col gap-2 border-t border-gray-100 px-4 py-3 text-xs text-gray-500 dark:border-slate-800 dark:text-gray-400 sm:flex-row sm:items-center sm:justify-between">
+                <span>
+                  {pagination.page} / {pagination.total_pages} • {pagination.total}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setPage((value) => Math.max(1, value - 1))}
+                    disabled={!pagination.has_prev}
+                    className="min-h-11 rounded-lg border border-gray-200 px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 cursor-pointer"
+                  >
+                    {t("field_sales.common.previous")}
+                  </button>
+                  <button
+                    onClick={() => setPage((value) => value + 1)}
+                    disabled={!pagination.has_next}
+                    className="min-h-11 rounded-lg border border-gray-200 px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 cursor-pointer"
+                  >
+                    {t("field_sales.common.next")}
+                  </button>
+                </div>
               </div>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
         </>
       )}
 
-      {false ? (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
-          <div className="fixed inset-0 bg-black/40" onClick={() => !saving && setShowForm(false)} />
-          <div className="relative w-full sm:max-w-2xl max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl shadow-2xl border border-gray-100 dark:border-slate-800 p-4 sm:p-6">
-            <div className="flex items-start justify-between gap-3 mb-4">
-              <div>
-                <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
-                  {t("field_sales.daily.create_title")}
+      <AnimatePresence>
+        {filtersOpen && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setFiltersOpen(false)}
+              className="fixed inset-0 z-[100] bg-black/30 backdrop-blur-sm"
+            />
+            <motion.aside
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={{ type: "spring", damping: 25, stiffness: 200 }}
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("field_sales.common.filter_drawer_title")}
+              className="fixed inset-y-0 right-0 z-[101] flex w-full flex-col bg-white shadow-2xl dark:bg-slate-900 sm:max-w-md"
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-5 py-4 dark:border-slate-800">
+                <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                  {t("field_sales.common.filter_drawer_title")}
                 </h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  {t("field_sales.daily.create_desc")}
-                </p>
-              </div>
-              <button
-                onClick={() => !saving && setShowForm(false)}
-                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800 cursor-pointer"
-                aria-label={t("field_sales.common.close")}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <Field label={t("field_sales.common.employee")} required error={fieldErrors.employee_id}>
-                <select
-                  value={form.employee_id}
-                  onChange={(event) => {
-                    setReturnedTouched(false);
-                    setForm({
-                      ...form,
-                      employee_id: event.target.value,
-                      itopup_sold: "",
-                      itopup_returned: "",
-                    });
-                    setFieldErrors((current) => ({
-                      ...current,
-                      itopup_sold: "",
-                      itopup_returned: "",
-                    }));
-                  }}
-                  className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
-                >
-                  <option value="">{t("field_sales.common.select_employee")}</option>
-                  {employees.map((employee) => (
-                    <option key={employee.id} value={employee.id}>
-                      {employee.employee_name} ({employee.assigned_count})
-                    </option>
-                  ))}
-                </select>
-              </Field>
-
-              <Field label={t("field_sales.common.business_date")}>
-                <input
-                  type="date"
-                  value={form.business_date}
-                  max={TODAY}
-                  onChange={(event) => setForm({ ...form, business_date: event.target.value })}
-                  className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
-                />
-              </Field>
-
-              <div className="relative md:col-span-2">
-                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">
-                  {t("field_sales.common.retailer")}
-                </label>
-                <div className="relative">
-                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                  <input
-                    value={retailerQuery}
-                    onFocus={() => setRetailerOpen(true)}
-                    onChange={(event) => {
-                      setRetailerQuery(event.target.value);
-                      setSelectedRetailer(null);
-                      setForm({ ...form, retailer_id: "" });
-                      setRetailerOpen(true);
-                    }}
-                    placeholder={t("field_sales.common.retailer_search")}
-                    className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-9 pr-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
-                  />
-                  {retailerLoading ? (
-                    <Loader2 className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 animate-spin text-gray-400" />
-                  ) : null}
-                </div>
-                {retailerOpen ? (
-                  <>
-                  <div
-                    className="fixed inset-0 z-40"
-                    onClick={() => setRetailerOpen(false)}
-                  />
-                  <div className="absolute z-50 mt-1.5 w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg max-h-48 overflow-y-auto">
-                    {retailerOptions.length === 0 ? (
-                      <p className="px-3 py-2 text-xs text-gray-500 dark:text-gray-400">
-                        {t("field_sales.common.no_retailers")}
-                      </p>
-                    ) : (
-                      retailerOptions.map((retailer) => (
-                        <button
-                          key={retailer.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedRetailer(retailer);
-                            setRetailerQuery(retailer.name);
-                            setForm((current) => ({
-                              ...current,
-                              retailer_id: String(retailer.id),
-                              route: current.route || retailer.route || "",
-                            }));
-                            setRetailerOpen(false);
-                          }}
-                          className="w-full text-left px-3 py-2 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
-                        >
-                          <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                            {retailer.name}
-                          </p>
-                          <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                            {retailer.retailer_code} • {retailer.route || retailer.thana || "-"}
-                          </p>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                  </>
-                ) : null}
-                {selectedRetailer ? (
-                  <p className="text-[11px] text-green-600 dark:text-green-400 mt-1">
-                    {selectedRetailer?.retailer_code ?? ""}
-                  </p>
-                ) : null}
-              </div>
-
-              <Field label={t("field_sales.common.route")}>
-                <input
-                  value={form.route}
-                  onChange={(event) => setForm({ ...form, route: event.target.value })}
-                  className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
-                />
-              </Field>
-
-              <Field label={t("field_sales.common.product")} error={fieldErrors.product_id}>
-                <select
-                  value={form.product_id}
-                  onChange={(event) => setForm({ ...form, product_id: event.target.value })}
-                  className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
-                >
-                  <option value="">{t("field_sales.common.select_product")}</option>
-                  {products.map((product) => (
-                    <option key={product.id} value={product.id}>
-                      {product.product_name} ({product.category})
-                    </option>
-                  ))}
-                </select>
-              </Field>
-
-              <Field label={t("field_sales.common.unit_price")}>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={form.unit_price}
-                  onChange={(event) => setForm({ ...form, unit_price: event.target.value })}
-                  className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
-                />
-              </Field>
-
-              <Field label={t("field_sales.common.payment_status")}>
-                <select
-                  value={form.payment_status}
-                  onChange={(event) => setForm({ ...form, payment_status: event.target.value })}
-                  className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
-                >
-                  {["cash", "due", "partial", "other"].map((status) => (
-                    <option key={status} value={status}>
-                      {t(`field_sales.payment.${status}`)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-
-              <Field label={t("field_sales.common.paid_amount")}>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={form.paid_amount}
-                  onChange={(event) => setForm({ ...form, paid_amount: event.target.value })}
-                  placeholder={String(subtotal || "")}
-                  className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
-                />
-              </Field>
-
-              <Field label={t("field_sales.common.quantity")}>
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  inputMode="numeric"
-                  value={quantity}
-                  onChange={(event) => {
-                    setQuantity(event.target.value);
-                    setFieldErrors((current) => ({ ...current, quantity: "" }));
-                  }}
-                  disabled={saving}
-                  className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
-                />
-                {fieldErrors.quantity ? (
-                  <p className="text-xs text-red-600 dark:text-red-400 mt-1">{fieldErrors.quantity}</p>
-                ) : null}
-              </Field>
-
-              <div className="md:col-span-2">
-                <Field label={t("field_sales.common.notes")}>
-                  <textarea
-                    rows={2}
-                    value={form.notes}
-                    onChange={(event) => setForm({ ...form, notes: event.target.value })}
-                    className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
-                  />
-                </Field>
-              </div>
-            </div>
-
-            {canCreateITopUp ? (
-              <section className="mt-4 rounded-2xl border border-gray-100 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/30 p-4">
-                <div className="mb-3">
-                  <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">
-                    {t("field_sales.common.itopup_title")}
-                  </h3>
-                  <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                    {t("field_sales.common.itopup_desc")}
-                  </p>
-                </div>
-
-                {canViewITopUp ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3">
-                    <div className="rounded-xl bg-white dark:bg-slate-900 px-3 py-2">
-                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                        {t("field_sales.common.itopup_balance")}
-                      </p>
-                      <p className="text-sm font-semibold">{money(holderITopUp)}</p>
-                    </div>
-                    <div className="rounded-xl bg-white dark:bg-slate-900 px-3 py-2">
-                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                        {t("field_sales.common.itopup_remaining")}
-                      </p>
-                      <p className="text-sm font-semibold">
-                        {itopupRemaining === null ? "—" : money(itopupRemaining)}
-                      </p>
-                    </div>
-                    <div className="rounded-xl bg-white dark:bg-slate-900 px-3 py-2">
-                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                        {t("field_sales.common.itopup_shortage")}
-                      </p>
-                      <p className="text-sm font-semibold">
-                        {itopupShortage === null ? "—" : money(itopupShortage)}
-                      </p>
-                    </div>
-                  </div>
-                ) : null}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <Field
-                    label={t("field_sales.common.itopup_sold")}
-                    error={fieldErrors.itopup_sold}
-                  >
-                    <input
-                      type="number"
-                      inputMode="decimal"
-                      min={0}
-                      step="0.01"
-                      value={form.itopup_sold}
-                      onChange={(event) => onSoldChange(event.target.value)}
-                      disabled={saving}
-                      className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
-                    />
-                  </Field>
-                  <Field
-                    label={t("field_sales.common.itopup_returned")}
-                    error={fieldErrors.itopup_returned}
-                  >
-                    <input
-                      type="number"
-                      inputMode="decimal"
-                      min={0}
-                      step="0.01"
-                      value={form.itopup_returned}
-                      onChange={(event) => {
-                        setReturnedTouched(true);
-                        setForm((current) => ({
-                          ...current,
-                          itopup_returned: event.target.value,
-                        }));
-                        setFieldErrors((current) => ({
-                          ...current,
-                          itopup_returned: "",
-                        }));
-                      }}
-                      disabled={saving}
-                      className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
-                    />
-                  </Field>
-                </div>
-              </section>
-            ) : null}
-
-            <div className="mt-3 rounded-xl bg-gray-50 dark:bg-slate-800/50 px-3 py-2 flex items-center justify-between text-sm">
-              <span className="text-gray-500 dark:text-gray-400">
-                {t("field_sales.common.subtotal")} ({Number.isInteger(quantityValue) ? quantityValue : 0})
-              </span>
-              <span className="font-bold">{subtotal.toFixed(2)}</span>
-            </div>
-
-            {formError ? (
-              <p className="mt-3 text-sm text-red-600 dark:text-red-400">{formError}</p>
-            ) : null}
-
-            <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-2">
-              {t("field_sales.common.pending_notice")}
-            </p>
-
-            <div className="flex flex-wrap justify-end gap-2 mt-4">
-              <button
-                onClick={() => setShowForm(false)}
-                disabled={saving}
-                className="px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-sm font-semibold hover:bg-gray-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-              >
-                {t("field_sales.common.cancel")}
-              </button>
-              <button
-                onClick={() => submitForm(false)}
-                disabled={saving}
-                className="px-4 py-2.5 rounded-xl border border-primary-200 dark:border-primary-700 text-primary-700 dark:text-primary-300 text-sm font-semibold hover:bg-primary-50 dark:hover:bg-primary-500/10 disabled:opacity-50 cursor-pointer"
-              >
-                {t("field_sales.common.save_draft")}
-              </button>
-              {canSubmit ? (
                 <button
-                  onClick={() => submitForm(true)}
-                  disabled={saving}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
+                  type="button"
+                  onClick={() => setFiltersOpen(false)}
+                  aria-label={t("common.close")}
+                  title={t("common.close")}
+                  className="p-2 rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-slate-800 dark:hover:text-gray-300 cursor-pointer"
                 >
-                  {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                  {t("field_sales.common.submit_now")}
+                  <X className="size-4" aria-hidden="true" />
                 </button>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
+              </div>
+
+              <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+                <DateRangePicker
+                  label={t("field_sales.common.date_range")}
+                  value={{ from: draftDateFrom || null, to: draftDateTo || null }}
+                  onChange={(range) => {
+                    setDraftDateFrom(range.from ?? "");
+                    setDraftDateTo(range.to ?? "");
+                  }}
+                />
+
+                <EntitySelector
+                  label={t("field_sales.common.status_filter")}
+                  items={SALE_STATUSES.map((status) => ({
+                    id: status,
+                    label: t(`field_sales.status.${status}`),
+                  }))}
+                  selectedIds={draftStatus ? [draftStatus] : []}
+                  onChange={(ids) => setDraftStatus(ids[0] ? String(ids[0]) : "")}
+                  placeholder={t("field_sales.common.all_status")}
+                  searchPlaceholder={t("field_sales.common.search_statuses")}
+                  emptyMessage={t("field_sales.common.all_status")}
+                  noResultsMessage={t("field_sales.common.all_status")}
+                  single
+                  showSelectAll={false}
+                  clearLabel={t("field_sales.common.all_status")}
+                  disabled={loading}
+                />
+
+                <EntitySelector
+                  label={t("field_sales.common.employee")}
+                  items={employees.map((employee) => ({
+                    id: employee.id,
+                    label:
+                      employee.employee_name ||
+                      employee.dms_code ||
+                      `#${employee.id}`,
+                    sublabel:
+                      [employee.dms_code, employee.employee_type]
+                        .filter(Boolean)
+                        .join(" · ") || undefined,
+                  }))}
+                  selectedIds={draftEmployee ? [draftEmployee] : []}
+                  onChange={(ids) => setDraftEmployee(ids[0] ? String(ids[0]) : "")}
+                  placeholder={t("field_sales.common.all_employees")}
+                  searchPlaceholder={t("field_sales.common.search_employees")}
+                  emptyMessage={
+                    employeesLoading
+                      ? t("field_sales.common.loading_employees")
+                      : t("field_sales.common.no_employees")
+                  }
+                  noResultsMessage={t("field_sales.common.no_employees")}
+                  single
+                  showSelectAll={false}
+                  clearLabel={t("field_sales.common.all_employees")}
+                  disabled={employeesLoading}
+                />
+              </div>
+
+              <div className="flex items-center gap-2 border-t border-gray-100 px-5 py-4 dark:border-slate-800 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={clearDraftFilters}
+                  className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-gray-200 bg-white px-4 py-2.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-50 dark:border-slate-700 dark:bg-slate-800 dark:text-gray-300 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  {t("field_sales.common.clear_filters")}
+                </button>
+                <button
+                  type="button"
+                  onClick={applyFilters}
+                  className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-lg bg-primary-600 px-6 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-primary-700 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <Search className="size-4" aria-hidden="true" />
+                  {t("field_sales.common.apply_filters")}
+                </button>
+              </div>
+            </motion.aside>
+          </>
+        )}
+      </AnimatePresence>
 
       {detail ? (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
+        <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center">
           <div className="fixed inset-0 bg-black/40" onClick={() => setDetail(null)} />
-          <div className="relative w-full sm:max-w-lg max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl shadow-2xl border border-gray-100 dark:border-slate-800 p-4 sm:p-6">
-            <div className="flex items-start justify-between gap-3 mb-3">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("field_sales.common.detail_title")}
+            className="relative max-h-[92vh] w-full overflow-y-auto rounded-t-2xl border border-gray-100 bg-white p-4 shadow-2xl dark:border-slate-800 dark:bg-slate-900 sm:max-w-lg sm:rounded-2xl sm:p-6"
+          >
+            <div className="mb-3 flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
                   {detail.sale_no}
@@ -932,7 +767,7 @@ export default function DailySalesPage() {
                   className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800 cursor-pointer"
                   aria-label={t("field_sales.common.close")}
                 >
-                  <X className="w-4 h-4" />
+                  <X className="size-4" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -950,7 +785,7 @@ export default function DailySalesPage() {
             </div>
 
             {detail.itopup_sold > 0 || detail.itopup_returned > 0 ? (
-              <div className="mt-3 rounded-xl border border-violet-100 dark:border-violet-500/20 bg-violet-50/50 dark:bg-violet-500/5 p-3 space-y-1.5">
+              <div className="mt-3 space-y-1.5 rounded-xl border border-violet-100 bg-violet-50/50 p-3 dark:border-violet-500/20 dark:bg-violet-500/5">
                 <p className="text-xs font-bold text-gray-800 dark:text-gray-100">
                   {t("field_sales.common.itopup_title")}
                 </p>
@@ -971,33 +806,38 @@ export default function DailySalesPage() {
 
             <div className="mt-3 space-y-2">
               {detail.lines.map((line) => (
-                <div key={line.id} className="rounded-xl border border-gray-100 dark:border-slate-800 p-3">
-                  <div className="flex items-center justify-between text-sm">
+                <div key={line.id} className="rounded-xl border border-gray-100 p-3 dark:border-slate-800">
+                  <div className="flex items-center justify-between gap-2 text-sm">
                     <span className="font-medium">{line.product_name}</span>
                     <span className="font-semibold">
                       {line.quantity} × {line.unit_price.toFixed(2)}
                     </span>
                   </div>
-
+                  {line.payment_status ? (
+                    <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      {t("field_sales.common.payment_status")}:{" "}
+                      {t(`field_sales.payment.${line.payment_status}`)}
+                    </p>
+                  ) : null}
                 </div>
               ))}
             </div>
 
             {detail.notes ? (
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-3">{detail.notes}</p>
+              <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{detail.notes}</p>
             ) : null}
 
             {detail.status === "submitted" ? (
-              <div className="flex gap-2 mt-4">
+              <div className="mt-4 flex gap-2">
                 {canApproveSale(detail) ? (
                   <button
                     onClick={() => {
                       setDetail(null);
                       setApproveTarget(detail);
                     }}
-                    className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2.5 rounded-xl bg-green-600 text-white text-sm font-semibold cursor-pointer"
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-green-600 px-3 py-2.5 text-sm font-semibold text-white cursor-pointer"
                   >
-                    <CheckCircle2 className="w-4 h-4" /> {t("field_sales.common.approve")}
+                    <CheckCircle2 className="size-4" aria-hidden="true" /> {t("field_sales.common.approve")}
                   </button>
                 ) : null}
                 {canReject ? (
@@ -1007,9 +847,9 @@ export default function DailySalesPage() {
                       setRejectTarget(detail);
                       setRejectReason("");
                     }}
-                    className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2.5 rounded-xl bg-red-600 text-white text-sm font-semibold cursor-pointer"
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-red-600 px-3 py-2.5 text-sm font-semibold text-white cursor-pointer"
                   >
-                    <XCircle className="w-4 h-4" /> {t("field_sales.common.reject")}
+                    <XCircle className="size-4" aria-hidden="true" /> {t("field_sales.common.reject")}
                   </button>
                 ) : null}
               </div>
@@ -1020,21 +860,29 @@ export default function DailySalesPage() {
 
       {approveTarget ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
-          <div className="fixed inset-0 bg-black/40" onClick={() => !actionLoading && setApproveTarget(null)} />
-          <div className="relative bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-slate-800 p-6 w-full max-w-sm mx-4">
+          <div
+            className="fixed inset-0 bg-black/40"
+            onClick={() => !actionLoading && setApproveTarget(null)}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("field_sales.common.confirm_approve_title")}
+            className="relative mx-4 w-full max-w-sm rounded-2xl border border-gray-100 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+          >
             <div className="text-center">
-              <div className="mx-auto w-12 h-12 rounded-full bg-green-100 dark:bg-green-500/20 flex items-center justify-center mb-4">
-                <CheckCircle2 className="w-6 h-6 text-green-600" />
+              <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-green-100 dark:bg-green-500/20">
+                <CheckCircle2 className="size-6 text-green-600" aria-hidden="true" />
               </div>
-              <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100 mb-2">
+              <h3 className="mb-2 text-lg font-bold text-gray-900 dark:text-gray-100">
                 {t("field_sales.common.confirm_approve_title")}
               </h3>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+              <p className="mb-4 text-sm text-gray-500 dark:text-gray-400">
                 {t("field_sales.common.confirm_approve_desc")}
               </p>
-              <p className="text-xs text-gray-400 mb-4">{approveTarget.sale_no}</p>
+              <p className="mb-4 text-xs text-gray-400">{approveTarget.sale_no}</p>
               {approveTarget.itopup_sold > 0 || approveTarget.itopup_returned > 0 ? (
-                <div className="mb-4 rounded-xl border border-violet-100 dark:border-violet-500/20 bg-violet-50/50 dark:bg-violet-500/5 p-3 text-left space-y-1.5">
+                <div className="mb-4 space-y-1.5 rounded-xl border border-violet-100 bg-violet-50/50 p-3 text-left dark:border-violet-500/20 dark:bg-violet-500/5">
                   <p className="text-xs font-bold text-gray-800 dark:text-gray-100">
                     {t("field_sales.common.itopup_title")}
                   </p>
@@ -1046,25 +894,25 @@ export default function DailySalesPage() {
                     label={t("field_sales.common.itopup_returned")}
                     value={money(approveTarget.itopup_returned)}
                   />
-                  <p className="text-[11px] text-gray-500 dark:text-gray-400 pt-1">
+                  <p className="pt-1 text-[11px] text-gray-500 dark:text-gray-400">
                     {t("field_sales.common.itopup_desc")}
                   </p>
                 </div>
               ) : null}
-              <div className="flex gap-3 justify-center">
+              <div className="flex justify-center gap-3">
                 <button
                   onClick={() => setApproveTarget(null)}
                   disabled={actionLoading}
-                  className="px-4 py-2 text-sm rounded-xl border border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  className="rounded-xl border border-gray-200 px-4 py-2 text-sm hover:bg-gray-50 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   {t("field_sales.common.cancel")}
                 </button>
                 <button
                   onClick={approveSale}
                   disabled={actionLoading}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-sm rounded-xl bg-green-600 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-green-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
                 >
-                  {actionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                  {actionLoading ? <Loader2 className="size-4 animate-spin" /> : null}
                   {t("field_sales.common.approve")}
                 </button>
               </div>
@@ -1075,13 +923,21 @@ export default function DailySalesPage() {
 
       {rejectTarget ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
-          <div className="fixed inset-0 bg-black/40" onClick={() => !actionLoading && setRejectTarget(null)} />
-          <div className="relative bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-slate-800 p-6 w-full max-w-sm mx-4">
-            <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100 mb-1">
+          <div
+            className="fixed inset-0 bg-black/40"
+            onClick={() => !actionLoading && setRejectTarget(null)}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("field_sales.common.reject_title")}
+            className="relative mx-4 w-full max-w-sm rounded-2xl border border-gray-100 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <h3 className="mb-1 text-lg font-bold text-gray-900 dark:text-gray-100">
               {t("field_sales.common.reject_title")}
             </h3>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">{rejectTarget.sale_no}</p>
-            <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">
+            <p className="mb-3 text-xs text-gray-500 dark:text-gray-400">{rejectTarget.sale_no}</p>
+            <label className="mb-1.5 block text-sm font-bold text-gray-700 dark:text-gray-300">
               {t("field_sales.common.reject_reason")}
             </label>
             <textarea
@@ -1089,22 +945,22 @@ export default function DailySalesPage() {
               value={rejectReason}
               onChange={(event) => setRejectReason(event.target.value)}
               placeholder={t("field_sales.common.reject_placeholder")}
-              className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
+              className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-primary-500 dark:border-slate-800 dark:bg-slate-900 cursor-text"
             />
-            <div className="flex gap-3 justify-end mt-4">
+            <div className="mt-4 flex justify-end gap-3">
               <button
                 onClick={() => setRejectTarget(null)}
                 disabled={actionLoading}
-                className="px-4 py-2 text-sm rounded-xl border border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                className="rounded-xl border border-gray-200 px-4 py-2 text-sm hover:bg-gray-50 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800 cursor-pointer"
               >
                 {t("field_sales.common.cancel")}
               </button>
               <button
                 onClick={rejectSale}
                 disabled={actionLoading}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm rounded-xl bg-red-600 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
               >
-                {actionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                {actionLoading ? <Loader2 className="size-4 animate-spin" /> : null}
                 {t("field_sales.common.reject")}
               </button>
             </div>
@@ -1115,34 +971,11 @@ export default function DailySalesPage() {
   );
 }
 
-function Field({
-  label,
-  required,
-  error,
-  children,
-}: {
-  label: string;
-  required?: boolean;
-  error?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div>
-      <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">
-        {label}
-        {required ? <span className="text-red-500"> *</span> : null}
-      </label>
-      {children}
-      {error ? <p className="text-xs text-red-600 dark:text-red-400 mt-1">{error}</p> : null}
-    </div>
-  );
-}
-
 function InfoRow({ label, value }: { label: string; value: string | number }) {
   return (
     <div className="flex items-center justify-between gap-3">
       <span className="text-xs text-gray-500 dark:text-gray-400">{label}</span>
-      <span className="text-sm font-medium text-gray-900 dark:text-gray-100 text-right">{value}</span>
+      <span className="text-right text-sm font-medium text-gray-900 dark:text-gray-100">{value}</span>
     </div>
   );
 }

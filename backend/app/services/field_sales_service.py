@@ -13,7 +13,7 @@ Invariants:
 
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.constants.field_sales import ITOPUP_SERVICE_CHARGE_RATE
 from app.models.employee import Employee
 from app.models.field_sales import Sale, SaleLine
 from app.models.product import Product
@@ -37,6 +38,7 @@ from app.services.inventory_service import (
 from app.utils.timezone import now_naive
 
 TWO_PLACES = Decimal("0.01")
+SALE_PRODUCT_CATEGORIES = ("SIM", "Scratch Card")
 
 
 def _error(status_code: int, code: str, message: str, fields: Optional[dict] = None):
@@ -186,10 +188,37 @@ async def validate_sale_items(
     return requested
 
 
-async def _write_lines(db: AsyncSession, sale: Sale, items: Sequence) -> None:
+async def _line_prices(db: AsyncSession, items: Sequence) -> Dict[int, Decimal]:
+    """Retailer lifting price per product.
+
+    The form shows a read-only price and the API enforces the same rule, so a
+    client cannot decide what a product costs.
+    """
+    product_ids = {int(item.product_id) for item in items}
+    if not product_ids:
+        return {}
+    products = (
+        await db.execute(select(Product).where(Product.id.in_(product_ids)))
+    ).scalars().all()
+    return {
+        product.id: _money(product.ret_lifting_price or 0) for product in products
+    }
+
+
+def _line_unit_price(item, prices: Dict[int, Decimal]) -> Decimal:
+    """Lifting price when the product has one, else the submitted price."""
+    lifting = prices.get(int(item.product_id))
+    if lifting is not None and lifting > 0:
+        return lifting
+    return _money(item.unit_price)
+
+
+async def _write_lines(
+    db: AsyncSession, sale: Sale, items: Sequence, prices: Dict[int, Decimal]
+) -> None:
     for item in items:
         quantity = int(item.quantity)
-        unit_price = _money(item.unit_price)
+        unit_price = _line_unit_price(item, prices)
         db.add(
             SaleLine(
                 sale_id=sale.id,
@@ -197,33 +226,66 @@ async def _write_lines(db: AsyncSession, sale: Sale, items: Sequence) -> None:
                 quantity=quantity,
                 unit_price=unit_price,
                 total_amount=(unit_price * quantity).quantize(TWO_PLACES),
+                payment_status=getattr(item, "payment_status", None) or "cash",
                 notes=getattr(item, "notes", None),
             )
         )
     await db.flush()
 
 
-def _totals(items: Sequence) -> Tuple[int, Decimal]:
+def _derive_payment_status(items: Sequence) -> str:
+    """Roll the line-level payment statuses up into the sale-level one.
+
+    A sale with one status keeps it; a mix of cash/due/partial reads as
+    ``partial``; anything involving ``other`` reads as ``other``.
+    """
+    statuses = {
+        getattr(item, "payment_status", None) or "cash" for item in items
+    }
+    if not statuses:
+        return "cash"
+    if len(statuses) == 1:
+        return next(iter(statuses))
+    if "other" in statuses:
+        return "other"
+    return "partial"
+
+
+def _totals(items: Sequence, prices: Dict[int, Decimal]) -> Tuple[int, Decimal]:
     quantity = 0
     amount = Decimal("0")
     for item in items:
         item_quantity = int(item.quantity)
         quantity += item_quantity
-        amount += _money(item.unit_price) * item_quantity
+        amount += _line_unit_price(item, prices) * item_quantity
     return quantity, amount.quantize(TWO_PLACES)
 
 
+def _itopup_net(sold) -> Decimal:
+    """iTopUp cash collected after the service charge is taken out."""
+    gross = _money(sold)
+    if gross <= 0:
+        return Decimal("0.00")
+    return _money(gross * (Decimal("1") - ITOPUP_SERVICE_CHARGE_RATE))
+
+
+def _collectable_total(sale: Sale) -> Decimal:
+    """Products total plus the net iTopUp cash a sale can collect."""
+    return _money(Decimal(str(sale.total_amount or 0)) + _itopup_net(sale.itopup_sold))
+
+
 async def _apply_payment(sale: Sale, payment_status: str, paid_amount) -> None:
+    limit = _collectable_total(sale)
     if paid_amount is None:
-        paid = sale.total_amount if payment_status == "cash" else Decimal("0")
+        paid = limit if payment_status == "cash" else Decimal("0")
     else:
         paid = _money(paid_amount)
-    if paid > sale.total_amount:
+    if paid > limit:
         _error(
             400,
             "VALIDATION_ERROR",
-            "Paid amount cannot exceed the sale total",
-            {"paid_amount": "Paid amount cannot exceed the sale total"},
+            "Paid amount cannot exceed the collectable total",
+            {"paid_amount": "Paid amount cannot exceed the sale total and iTopUp"},
         )
     sale.payment_status = payment_status
     sale.paid_amount = paid
@@ -257,7 +319,7 @@ async def create_sale(
         db, house_id=house_id, employee_id=employee.id, items=items
     )
 
-    quantity, amount = _totals(items)
+    quantity, amount = _totals(items, await _line_prices(db, items))
     sale = Sale(
         house_id=house_id,
         status="draft",
@@ -281,8 +343,14 @@ async def create_sale(
         _error(409, "DUPLICATE_DOCUMENT", "This sale already exists")
 
     await _finalize_sale_no(db, sale)
-    await _write_lines(db, sale, items)
-    await _apply_payment(sale, data.payment_status, data.paid_amount)
+    await _write_lines(db, sale, items, await _line_prices(db, items))
+    # The form no longer sends a sale-level payment status; it is derived from
+    # the line statuses so the list/report columns stay meaningful.
+    await _apply_payment(
+        sale,
+        _derive_payment_status(items) if items else data.payment_status,
+        data.paid_amount,
+    )
 
     if data.submit:
         sale.status = "submitted"
@@ -321,12 +389,6 @@ async def update_sale(
         sale.business_date = resolve_business_date(data.business_date)
     if data.notes is not None:
         sale.notes = data.notes
-    if data.payment_status is not None or data.paid_amount is not None:
-        await _apply_payment(
-            sale,
-            data.payment_status or sale.payment_status,
-            data.paid_amount if data.paid_amount is not None else sale.paid_amount,
-        )
 
     if data.itopup_sold is not None:
         sale.itopup_sold = _money(data.itopup_sold)
@@ -344,10 +406,28 @@ async def update_sale(
             db, house_id=house_id, employee_id=sale.employee_id, items=data.items,
             exclude_sale_id=sale.id,
         )
-        await _write_lines(db, sale, data.items)
-        sale.total_quantity, sale.total_amount = _totals(data.items)
-        if sale.paid_amount > sale.total_amount:
-            sale.paid_amount = sale.total_amount
+        prices = await _line_prices(db, data.items)
+        await _write_lines(db, sale, data.items, prices)
+        sale.total_quantity, sale.total_amount = _totals(data.items, prices)
+        # A smaller sale cannot keep a larger collected amount.
+        limit = _collectable_total(sale)
+        if data.paid_amount is None and sale.paid_amount > limit:
+            sale.paid_amount = limit
+
+    # Line statuses win: they are the source of truth for a sale with products.
+    line_status = (
+        _derive_payment_status(data.items) if data.items is not None else None
+    )
+    if (
+        line_status is not None
+        or data.payment_status is not None
+        or data.paid_amount is not None
+    ):
+        await _apply_payment(
+            sale,
+            line_status or data.payment_status or sale.payment_status,
+            data.paid_amount if data.paid_amount is not None else sale.paid_amount,
+        )
 
     if data.submit:
         sale.status = "submitted"
@@ -709,6 +789,89 @@ async def search_retailers(
         .scalars()
         .all()
     )
+
+
+async def employee_sale_products(
+    db: AsyncSession, *, house_id: int, employee_id: int
+) -> List[dict]:
+    """Products the employee can still sell, with the free quantity.
+
+    Free quantity is the employee's balance minus the quantity already reserved
+    by submitted sales, so a fully committed product disappears from the picker
+    instead of failing at submit time.
+    """
+    await get_active_employee(db, house_id, employee_id)
+
+    balance_rows = (
+        await db.execute(
+            select(StockBalance.product_id, func.sum(StockBalance.quantity))
+            .where(
+                StockBalance.house_id == house_id,
+                StockBalance.employee_id == employee_id,
+                StockBalance.quantity > 0,
+            )
+            .group_by(StockBalance.product_id)
+        )
+    ).all()
+    balances = {
+        product_id: int(quantity or 0) for product_id, quantity in balance_rows
+    }
+    if not balances:
+        return []
+
+    reserved = {
+        product_id: int(quantity or 0)
+        for product_id, quantity in (
+            await db.execute(
+                select(SaleLine.product_id, func.sum(SaleLine.quantity))
+                .join(Sale, Sale.id == SaleLine.sale_id)
+                .where(
+                    Sale.house_id == house_id,
+                    Sale.status == "submitted",
+                    Sale.is_deleted.is_(False),
+                    SaleLine.product_id.in_(list(balances.keys())),
+                )
+                .group_by(SaleLine.product_id)
+            )
+        ).all()
+    }
+    free = {
+        product_id: quantity - reserved.get(product_id, 0)
+        for product_id, quantity in balances.items()
+    }
+    available_ids = [
+        product_id for product_id, quantity in free.items() if quantity > 0
+    ]
+    if not available_ids:
+        return []
+
+    products = list(
+        (
+            await db.execute(
+                select(Product)
+                .where(
+                    Product.id.in_(available_ids),
+                    Product.category.in_(SALE_PRODUCT_CATEGORIES),
+                    Product.status == "Active",
+                )
+                .order_by(Product.category, Product.product_name)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        {
+            "id": product.id,
+            "product_code": product.product_code,
+            "product_name": product.product_name,
+            "category": product.category,
+            "mrp": product.mrp,
+            "ret_lifting_price": product.ret_lifting_price,
+            "available_quantity": free[product.id],
+        }
+        for product in products
+    ]
 
 
 async def sale_employees(db: AsyncSession, *, house_id: int) -> List[dict]:

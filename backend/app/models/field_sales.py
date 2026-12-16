@@ -82,6 +82,11 @@ class SaleLine(Base):
     quantity = Column(Integer, nullable=False, default=0)
     unit_price = Column(Numeric(14, 2), nullable=False, default=0)
     total_amount = Column(Numeric(14, 2), nullable=False, default=0)
+    # Payment status is captured per product line; the sale-level status is
+    # derived from these (see field_sales_service._derive_payment_status).
+    payment_status = Column(
+        String(20), nullable=False, default="cash", server_default="cash"
+    )
     notes = Column(String(500), nullable=True)
     created_at = Column(DateTime, default=now_naive)
 

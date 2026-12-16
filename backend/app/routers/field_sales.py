@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.constants.field_sales import ITOPUP_SERVICE_CHARGE_RATE
 from app.models.field_sales import Sale
 from app.models.itopup_balance import ITopUpDailySettlement
 from app.models.product import Product
@@ -90,6 +91,7 @@ def _sale_out(sale: Sale) -> dict:
                 "quantity": line.quantity,
                 "unit_price": float(line.unit_price or 0),
                 "total_amount": float(line.total_amount or 0),
+                "payment_status": line.payment_status or "cash",
             }
             for line in sale.lines
         ],
@@ -149,16 +151,40 @@ async def sales_employees(
     return {"success": True, "data": rows}
 
 
+@router.get("/settings")
+async def sales_settings(current_user: User = Depends(VIEW)):
+    """Money rules the sale form must display, owned by the API."""
+    return {
+        "success": True,
+        "data": {
+            "itopup_service_charge_rate": float(ITOPUP_SERVICE_CHARGE_RATE),
+        },
+    }
+
+
 @router.get("/products")
 async def sales_products(
+    employee_id: Optional[int] = Query(None),
     house_id: int = Depends(require_house_context),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(VIEW),
 ):
-    rows = (
+    # With an employee the list is limited to what that employee can still sell;
+    # without one it stays the full active catalog (kept for other callers).
+    effective_employee = _sales_scope(current_user) or employee_id
+    if effective_employee:
+        rows = await svc.employee_sale_products(
+            db, house_id=house_id, employee_id=effective_employee
+        )
+        return {"success": True, "data": rows}
+
+    products = (
         await db.execute(
             select(Product)
-            .where(Product.category.in_(["SIM", "Scratch Card"]), Product.status == "Active")
+            .where(
+                Product.category.in_(svc.SALE_PRODUCT_CATEGORIES),
+                Product.status == "Active",
+            )
             .order_by(Product.category, Product.product_name)
         )
     ).scalars().all()
@@ -171,8 +197,9 @@ async def sales_products(
                 "product_name": product.product_name,
                 "category": product.category,
                 "mrp": product.mrp,
+                "ret_lifting_price": product.ret_lifting_price,
             }
-            for product in rows
+            for product in products
         ],
     }
 
