@@ -301,6 +301,35 @@ async def test_sale_create_submit_approve_over_http(api, db, data):
     assert dashboard.json()["data"]["today"]["sold_units"] == 1
 
 
+async def test_sale_response_includes_house_scoped_route_name_and_code(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    headers = {"X-House-ID": str(data["house"].id)}
+    db.add(
+        Route(
+            house_id=data["other"].id,
+            code=data["route"].code,
+            name="Other House Route",
+            is_active=True,
+            is_deleted=False,
+        )
+    )
+    await db.commit()
+
+    payload = _payload(data, submit=False)
+    payload["route"] = data["route"].code
+    created = await client.post("/api/v1/sales", headers=headers, json=payload)
+
+    assert created.status_code == 201, created.text
+    sale = created.json()["data"]
+    assert sale["route"] == "FS-H1_ROUTE001"
+    assert sale["route_name"] == "Friday Route"
+
+    listed = await client.get("/api/v1/sales", headers=headers)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["data"][0]["route_name"] == "Friday Route"
+
+
 async def test_sale_lines_carry_payment_status_over_http(api, db, data):
     app, client = api
     app.dependency_overrides[get_current_user] = lambda: _user(data["house"])

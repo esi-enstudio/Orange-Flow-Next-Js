@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
@@ -68,6 +75,7 @@ interface SaleRow {
   retailer_name?: string | null;
   retailer_code?: string | null;
   route?: string | null;
+  route_name?: string | null;
   payment_status: string;
   total_quantity: number;
   total_amount: number;
@@ -442,7 +450,7 @@ export default function DailySalesPage() {
                       <tr>
                         <th className="px-2 py-2">{t("field_sales.common.detail_title")}</th>
                         <th className="px-2 py-2">{t("field_sales.common.employee")}</th>
-                        <th className="px-2 py-2">{t("field_sales.common.retailer")}</th>
+                        <th className="px-2 py-2">{t("field_sales.common.route")}</th>
                         <th className="px-2 py-2 text-right">{t("field_sales.common.quantity")}</th>
                         <th className="px-2 py-2 text-right">{t("field_sales.common.total_amount")}</th>
                         <th className="px-2 py-2">{t("inventory.common.status")}</th>
@@ -463,9 +471,9 @@ export default function DailySalesPage() {
                             <p className="text-[11px] text-gray-500 dark:text-gray-400">{row.dms_code}</p>
                           </td>
                           <td className="px-2 py-1">
-                            <p>{row.retailer_name || "-"}</p>
+                            <p>{row.route_name || "-"}</p>
                             <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                              {row.route || row.retailer_code || "-"}
+                              {row.route || "-"}
                             </p>
                           </td>
                           <td className="px-2 py-1 text-right font-semibold">{row.total_quantity}</td>
@@ -554,8 +562,8 @@ export default function DailySalesPage() {
                         </button>
                         {open ? (
                           <div className="space-y-2 px-4 pb-4 text-sm">
-                            <InfoRow label={t("field_sales.common.retailer")} value={row.retailer_name || "-"} />
-                            <InfoRow label={t("field_sales.common.route")} value={row.route || "-"} />
+                            <InfoRow label={t("field_sales.common.route_name")} value={row.route_name || "-"} />
+                            <InfoRow label={t("field_sales.common.route_code")} value={row.route || "-"} />
                             <InfoRow
                               label={t("field_sales.common.payment_status")}
                               value={t(`field_sales.payment.${row.payment_status}`)}
@@ -756,12 +764,8 @@ export default function DailySalesPage() {
                 <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
                   {detail.sale_no}
                 </h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  {detail.employee_name} • {formatDate(detail.business_date)}
-                </p>
               </div>
               <div className="flex items-center gap-2">
-                <InventoryStatusBadge status={detail.status} />
                 <button
                   onClick={() => setDetail(null)}
                   className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800 cursor-pointer"
@@ -772,59 +776,132 @@ export default function DailySalesPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 text-sm">
-              <InfoRow label={t("field_sales.common.retailer")} value={detail.retailer_name || "-"} />
-              <InfoRow label={t("field_sales.common.route")} value={detail.route || "-"} />
-              <InfoRow label={t("field_sales.common.quantity")} value={detail.total_quantity} />
-              <InfoRow label={t("field_sales.common.total_amount")} value={detail.total_amount.toFixed(2)} />
-              <InfoRow
-                label={t("field_sales.common.payment_status")}
-                value={t(`field_sales.payment.${detail.payment_status}`)}
-              />
-              <InfoRow label={t("field_sales.common.paid_amount")} value={detail.paid_amount.toFixed(2)} />
-            </div>
-
-            {detail.itopup_sold > 0 || detail.itopup_returned > 0 ? (
-              <div className="mt-3 space-y-1.5 rounded-xl border border-violet-100 bg-violet-50/50 p-3 dark:border-violet-500/20 dark:bg-violet-500/5">
-                <p className="text-xs font-bold text-gray-800 dark:text-gray-100">
-                  {t("field_sales.common.itopup_title")}
-                </p>
-                <InfoRow
-                  label={t("field_sales.common.itopup_sold")}
-                  value={money(detail.itopup_sold)}
-                />
-                <InfoRow
-                  label={t("field_sales.common.itopup_returned")}
-                  value={money(detail.itopup_returned)}
-                />
-              </div>
-            ) : null}
-
-            {detail.reject_reason ? (
-              <p className="mt-2 text-xs text-red-500">{detail.reject_reason}</p>
-            ) : null}
-
-            <div className="mt-3 space-y-2">
-              {detail.lines.map((line) => (
-                <div key={line.id} className="rounded-xl border border-gray-100 p-3 dark:border-slate-800">
-                  <div className="flex items-center justify-between gap-2 text-sm">
-                    <span className="font-medium">{line.product_name}</span>
-                    <span className="font-semibold">
-                      {line.quantity} × {line.unit_price.toFixed(2)}
-                    </span>
-                  </div>
-                  {line.payment_status ? (
-                    <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                      {t("field_sales.common.payment_status")}:{" "}
-                      {t(`field_sales.payment.${line.payment_status}`)}
-                    </p>
+            <div className="mt-3 overflow-hidden rounded-xl border border-gray-200 dark:border-slate-700">
+              <table className="w-full border-collapse text-sm">
+                <tbody>
+                  <DetailTableRow
+                    label={t("inventory.common.status")}
+                    value={<InventoryStatusBadge status={detail.status} />}
+                  />
+                  <DetailTableRow
+                    label={t("field_sales.common.employee")}
+                    value={detail.employee_name || "-"}
+                  />
+                  <DetailTableRow
+                    label={t("field_sales.common.dms_code")}
+                    value={detail.dms_code || "-"}
+                  />
+                  <DetailTableRow
+                    label={t("field_sales.common.business_date")}
+                    value={formatDate(detail.business_date)}
+                  />
+                  <DetailTableRow
+                    label={t("field_sales.common.route_name")}
+                    value={detail.route_name || "-"}
+                  />
+                  <DetailTableRow
+                    label={t("field_sales.common.route_code")}
+                    value={detail.route || "-"}
+                  />
+                  <DetailTableRow
+                    label={t("field_sales.common.quantity")}
+                    value={detail.total_quantity}
+                  />
+                  <DetailTableRow
+                    label={t("field_sales.common.total_amount")}
+                    value={detail.total_amount.toFixed(2)}
+                  />
+                  <DetailTableRow
+                    label={t("field_sales.common.payment_status")}
+                    value={t(`field_sales.payment.${detail.payment_status}`)}
+                  />
+                  <DetailTableRow
+                    label={t("field_sales.common.paid_amount")}
+                    value={detail.paid_amount.toFixed(2)}
+                  />
+                  {detail.itopup_sold > 0 || detail.itopup_returned > 0 ? (
+                    <>
+                      <tr>
+                        <th
+                          colSpan={2}
+                          className="border border-gray-200 bg-gray-50 px-2 py-1 text-left text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
+                        >
+                          {t("field_sales.common.itopup_title")}
+                        </th>
+                      </tr>
+                      <DetailTableRow
+                        label={t("field_sales.common.itopup_sold")}
+                        value={money(detail.itopup_sold)}
+                      />
+                      <DetailTableRow
+                        label={t("field_sales.common.itopup_returned")}
+                        value={money(detail.itopup_returned)}
+                      />
+                    </>
                   ) : null}
-                </div>
-              ))}
+                  {detail.reject_reason ? (
+                    <DetailTableRow
+                      label={t("field_sales.common.reject_reason")}
+                      value={<span className="text-red-600 dark:text-red-400">{detail.reject_reason}</span>}
+                    />
+                  ) : null}
+                  {detail.notes ? (
+                    <DetailTableRow
+                      label={t("field_sales.common.notes")}
+                      value={<span className="whitespace-pre-wrap">{detail.notes}</span>}
+                    />
+                  ) : null}
+                </tbody>
+              </table>
             </div>
 
-            {detail.notes ? (
-              <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{detail.notes}</p>
+            {detail.lines.length > 0 ? (
+              <div className="mt-3 overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
+                <table className="w-full min-w-[36rem] border-collapse text-sm">
+                  <thead>
+                    <tr className="bg-gray-50 dark:bg-slate-800">
+                      <th className="border border-gray-200 px-2 py-1 text-left dark:border-slate-700">
+                        {t("field_sales.common.product")}
+                      </th>
+                      <th className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                        {t("field_sales.common.quantity")}
+                      </th>
+                      <th className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                        {t("field_sales.common.unit_price")}
+                      </th>
+                      <th className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                        {t("field_sales.common.total_amount")}
+                      </th>
+                      <th className="border border-gray-200 px-2 py-1 text-left dark:border-slate-700">
+                        {t("field_sales.common.payment_status")}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detail.lines.map((line) => (
+                      <tr key={line.id}>
+                        <td className="break-words border border-gray-200 px-2 py-1 dark:border-slate-700">
+                          {line.product_name || "-"}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                          {line.quantity}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                          {line.unit_price.toFixed(2)}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                          {line.total_amount.toFixed(2)}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 dark:border-slate-700">
+                          {line.payment_status
+                            ? t(`field_sales.payment.${line.payment_status}`)
+                            : "-"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             ) : null}
 
             {detail.status === "submitted" ? (
@@ -977,5 +1054,21 @@ function InfoRow({ label, value }: { label: string; value: string | number }) {
       <span className="text-xs text-gray-500 dark:text-gray-400">{label}</span>
       <span className="text-right text-sm font-medium text-gray-900 dark:text-gray-100">{value}</span>
     </div>
+  );
+}
+
+function DetailTableRow({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <tr>
+      <th
+        scope="row"
+        className="w-2/5 border border-gray-200 bg-gray-50 px-2 py-1 text-left font-semibold dark:border-slate-700 dark:bg-slate-800"
+      >
+        {label}
+      </th>
+      <td className="break-words border border-gray-200 px-2 py-1 dark:border-slate-700">
+        {value}
+      </td>
+    </tr>
   );
 }

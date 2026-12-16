@@ -128,6 +128,8 @@ Authentication error response (401):
 
 Frontend must display field-level errors (`fields` object) directly under the related input.
 
+Time-based `429` responses should include a `Retry-After` header with the remaining wait in seconds. Cross-origin APIs must expose this header to browser clients.
+
 ## API Development Rules
 
 Every API must have:

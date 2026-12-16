@@ -393,22 +393,28 @@ export default function NewFieldSalePage() {
       null,
     [filteredEmployees, employeeId]
   );
+  const isRsoEmployee =
+    (selectedEmployee?.employee_type || "").trim().toLowerCase() === "rso";
 
   useEffect(() => {
-    if (!selectedEmployee) {
+    if (!selectedEmployee || !isRsoEmployee) {
       setRouteCode("");
       setRouteName("");
       return;
     }
     const weekday = weekdayForDate(businessDate);
+    const routes = selectedEmployee.routes || [];
     const matching = weekday
-      ? selectedEmployee.routes.find((route) =>
+      ? routes.find((route) =>
           (route.visit_days || []).some((day) => day.toLowerCase() === weekday)
         )
       : null;
-    setRouteCode(matching?.code || "");
-    setRouteName(matching?.name || "");
-  }, [selectedEmployee, businessDate]);
+    const route =
+      matching ||
+      (routes.length === 1 ? routes[0] : null);
+    setRouteCode(route?.code || "");
+    setRouteName(route?.name || "");
+  }, [selectedEmployee, isRsoEmployee, businessDate]);
 
   const typeItems = useMemo(
     () =>
@@ -591,7 +597,7 @@ export default function NewFieldSalePage() {
     if (!saleType) errors.sale_type = t("field_sales.common.required_field");
     if (!employeeId) errors.employee_id = t("field_sales.common.required_field");
     if (!businessDate) errors.business_date = t("field_sales.common.required_field");
-    if ((saleType === "rso" || saleType === "bp") && !routeCode) {
+    if (isRsoEmployee && !routeCode) {
       errors.route = t("field_sales.common.route_not_found");
     }
 
@@ -653,7 +659,7 @@ export default function NewFieldSalePage() {
     try {
       const payload: Record<string, unknown> = {
         employee_id: Number(employeeId),
-        route: routeCode || null,
+        route: isRsoEmployee ? routeCode || null : null,
         business_date: businessDate,
         paid_amount: derivedPaidAmount,
         notes: notes.trim() || null,
@@ -883,6 +889,7 @@ export default function NewFieldSalePage() {
                   setFieldErrors((current) => ({
                     ...current,
                     business_date: "",
+                    route: "",
                   }));
                 }}
                 max={TODAY}
@@ -936,6 +943,8 @@ export default function NewFieldSalePage() {
               selectedIds={employeeId ? [Number(employeeId)] : []}
               onChange={(ids) => {
                 setEmployeeId(ids[0] != null ? String(ids[0]) : "");
+                setRouteCode("");
+                setRouteName("");
                 // The iTopUp balance belongs to one holder, so a different
                 // employee must not inherit the previous sold amount.
                 setItopupSold("");
@@ -966,24 +975,27 @@ export default function NewFieldSalePage() {
               disabled={loading || saving || !saleType}
             />
 
-            <div className="md:col-span-2">
-              <label className={labelClass} htmlFor="sale-route">
-                {t("field_sales.common.route")}
-              </label>
-              <input
-                id="sale-route"
-                value={
-                  routeCode
-                    ? [routeCode, routeName].filter(Boolean).join(" · ")
-                    : ""
-                }
-                readOnly
-                aria-readonly="true"
-                placeholder={t("field_sales.common.route_auto_placeholder")}
-                className={`${inputClass} min-h-11 cursor-not-allowed bg-gray-50 text-gray-700 dark:bg-slate-800/40 dark:text-gray-200`}
-              />
-              <FieldError error={fieldErrors.route} />
-            </div>
+            {isRsoEmployee ? (
+              <div className="md:col-span-2">
+                <label className={labelClass} htmlFor="sale-route">
+                  {t("field_sales.common.route")}
+                </label>
+                <input
+                  id="sale-route"
+                  value={
+                    routeCode
+                      ? [routeCode, routeName].filter(Boolean).join(" · ")
+                      : ""
+                  }
+                  readOnly
+                  aria-readonly="true"
+                  aria-required="true"
+                  placeholder={t("field_sales.common.route_auto_placeholder")}
+                  className={`${inputClass} min-h-11 cursor-not-allowed bg-gray-50 text-gray-700 dark:bg-slate-800/40 dark:text-gray-200`}
+                />
+                <FieldError error={fieldErrors.route} />
+              </div>
+            ) : null}
 
             <section className="rounded-2xl border border-gray-100 p-3 md:col-span-2 sm:p-4 dark:border-slate-800">
               <div className="flex flex-wrap items-center justify-between gap-2">

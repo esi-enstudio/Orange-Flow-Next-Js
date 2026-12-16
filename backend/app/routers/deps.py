@@ -1,4 +1,5 @@
 import logging
+import math
 from datetime import datetime, timedelta
 from typing import Optional, List
 
@@ -33,7 +34,18 @@ def check_login_rate_limit(ip: str):
     if ip in login_attempts:
         login_attempts[ip] = [t for t in login_attempts[ip] if t > window_start]
         if len(login_attempts[ip]) >= LOGIN_RATE_LIMIT:
-            raise HTTPException(status_code=429, detail="Too many login attempts. Please try again later.")
+            retry_after = math.ceil(
+                (
+                    login_attempts[ip][0]
+                    + timedelta(seconds=LOGIN_WINDOW_SECONDS)
+                    - now
+                ).total_seconds()
+            )
+            raise HTTPException(
+                status_code=429,
+                detail="Too many login attempts. Please try again later.",
+                headers={"Retry-After": str(max(1, retry_after))},
+            )
     else:
         login_attempts[ip] = []
     login_attempts[ip].append(now)

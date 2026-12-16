@@ -7,7 +7,9 @@
     "build": "NODE_OPTIONS=--max-old-space-size=4096 next build",
     "start": "next start",
     "clean": "node scripts/clean-next.mjs",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:e2e:install": "playwright install chromium",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@microsoft/fetch-event-source": "^2.0.1",
@@ -45,6 +47,7 @@
     "zustand": "^5.0.13"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@tailwindcss/postcss": "^4",
     "@types/google.maps": "^3.66.7",
     "@types/js-cookie": "^3.0.6",

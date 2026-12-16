@@ -6,7 +6,7 @@ sale.
 """
 
 from datetime import date
-from typing import Optional
+from typing import Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
@@ -16,6 +16,7 @@ from app.constants.field_sales import ITOPUP_SERVICE_CHARGE_RATE
 from app.models.field_sales import Sale
 from app.models.itopup_balance import ITopUpDailySettlement
 from app.models.product import Product
+from app.models.route import Route
 from app.models.user import User
 from app.routers.deps import get_db, has_permission, require_house_context
 from app.schemas.field_sales import SaleCreate, SaleReject, SaleUpdate
@@ -55,7 +56,7 @@ def _pagination(page: int, per_page: int, total: int) -> dict:
     }
 
 
-def _sale_out(sale: Sale) -> dict:
+def _sale_out(sale: Sale, route_name: Optional[str] = None) -> dict:
     employee = sale.employee
     retailer = sale.retailer
     return {
@@ -71,6 +72,7 @@ def _sale_out(sale: Sale) -> dict:
         "retailer_name": getattr(retailer, "name", None),
         "retailer_code": getattr(retailer, "retailer_code", None),
         "route": sale.route,
+        "route_name": route_name,
         "payment_status": sale.payment_status,
         "total_quantity": sale.total_quantity,
         "total_amount": float(sale.total_amount or 0),
@@ -98,6 +100,23 @@ def _sale_out(sale: Sale) -> dict:
     }
 
 
+async def _sales_out(db: AsyncSession, sales: Sequence[Sale], house_id: int) -> list[dict]:
+    route_codes = {sale.route for sale in sales if sale.route}
+    route_names: dict[str, Optional[str]] = {}
+    if route_codes:
+        rows = await db.execute(
+            select(Route.code, Route.name).where(
+                Route.house_id == house_id,
+                Route.code.in_(route_codes),
+            )
+        )
+        route_names = {code: name for code, name in rows}
+    return [
+        _sale_out(sale, route_names.get(sale.route) if sale.route else None)
+        for sale in sales
+    ]
+
+
 @router.get("/dashboard")
 async def sales_dashboard(
     house_id: int = Depends(require_house_context),
@@ -109,7 +128,7 @@ async def sales_dashboard(
         "success": True,
         "data": {
             **{key: value for key, value in data.items() if key != "recent_sales"},
-            "recent_sales": [_sale_out(sale) for sale in data["recent_sales"]],
+            "recent_sales": await _sales_out(db, data["recent_sales"], house_id),
         },
     }
 
@@ -233,7 +252,7 @@ async def list_sales(
     )
     return {
         "success": True,
-        "data": [_sale_out(sale) for sale in rows],
+        "data": await _sales_out(db, rows, house_id),
         "pagination": _pagination(page, per_page, total),
     }
 
@@ -271,7 +290,7 @@ async def create_sale(
         request=request,
         status_code=201,
     )
-    return {"success": True, "data": _sale_out(sale)}
+    return {"success": True, "data": (await _sales_out(db, [sale], house_id))[0]}
 
 
 @router.get("/{sale_id}")
@@ -285,7 +304,7 @@ async def sale_detail(
     scope = _sales_scope(current_user)
     if scope and sale.employee_id != scope:
         raise HTTPException(status_code=403, detail="You do not have access to this sale")
-    return {"success": True, "data": _sale_out(sale)}
+    return {"success": True, "data": (await _sales_out(db, [sale], house_id))[0]}
 
 
 @router.patch("/{sale_id}")
@@ -304,7 +323,7 @@ async def update_sale(
         scope_employee_id=_sales_scope(current_user),
     )
     await db.commit()
-    return {"success": True, "data": _sale_out(sale)}
+    return {"success": True, "data": (await _sales_out(db, [sale], house_id))[0]}
 
 
 @router.post("/{sale_id}/submit")
@@ -330,7 +349,7 @@ async def submit_sale(
         new_values={"status": "submitted", "quantity": sale.total_quantity},
         request=request,
     )
-    return {"success": True, "data": _sale_out(sale)}
+    return {"success": True, "data": (await _sales_out(db, [sale], house_id))[0]}
 
 
 @router.post("/{sale_id}/approve")
@@ -401,7 +420,7 @@ async def approve_sale(
             },
             request=request,
         )
-    return {"success": True, "data": _sale_out(sale)}
+    return {"success": True, "data": (await _sales_out(db, [sale], house_id))[0]}
 
 
 @router.post("/{sale_id}/reject")
@@ -436,4 +455,4 @@ async def reject_sale(
         new_values={"status": "rejected", "reason": payload.reason},
         request=request,
     )
-    return {"success": True, "data": _sale_out(sale)}
+    return {"success": True, "data": (await _sales_out(db, [sale], house_id))[0]}

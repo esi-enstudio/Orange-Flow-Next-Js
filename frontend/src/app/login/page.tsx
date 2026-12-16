@@ -16,8 +16,23 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [retryUntil, setRetryUntil] = useState<number | null>(null);
+  const [retrySeconds, setRetrySeconds] = useState(0);
   const [logo, setLogo] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
+
+  useEffect(() => {
+    if (retryUntil === null) return;
+    const timer = window.setInterval(() => {
+      const remaining = Math.max(
+        0,
+        Math.ceil((retryUntil - Date.now()) / 1000)
+      );
+      setRetrySeconds(remaining);
+      if (remaining === 0) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [retryUntil]);
 
   useEffect(() => {
     let active = true;
@@ -34,8 +49,11 @@ export default function LoginPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading || retrySeconds > 0) return;
     setLoading(true);
     setError("");
+    setRetryUntil(null);
+    setRetrySeconds(0);
 
     try {
       const params = new URLSearchParams();
@@ -50,6 +68,15 @@ export default function LoginPage() {
       await login(response.data.access_token);
     } catch (err: any) {
       const detail = err.response?.data?.detail;
+      const retryAfter = Number(err.response?.headers?.["retry-after"]);
+      if (err.response?.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0) {
+        const seconds = Math.ceil(retryAfter);
+        setRetryUntil(Date.now() + seconds * 1000);
+        setRetrySeconds(seconds);
+        setError(t("login.rate_limited"));
+        return;
+      }
+
       let msg = t('login.invalid_credentials');
       if (typeof detail === "string") msg = detail;
       else if (Array.isArray(detail)) msg = detail.map((e: any) => e.msg).join(", ");
@@ -82,9 +109,21 @@ export default function LoginPage() {
         </div>
 
         {error && (
-          <div className="bg-red-50 dark:bg-red-500/10 border border-red-100 dark:border-red-500/20 text-red-600 dark:text-red-400 p-3 rounded-lg flex items-center gap-2 text-sm">
+          <div
+            role="alert"
+            className="bg-red-50 dark:bg-red-500/10 border border-red-100 dark:border-red-500/20 text-red-600 dark:text-red-400 p-3 rounded-lg flex items-center gap-2 text-sm"
+          >
             <AlertCircle className="h-4 w-4" />
-            {error}
+            <div>
+              <p>{error}</p>
+              {retrySeconds > 0 ? (
+                <p className="mt-1 font-semibold">
+                  {t("login.retry_countdown", {
+                    time: `${String(Math.floor(retrySeconds / 60)).padStart(2, "0")}:${String(retrySeconds % 60).padStart(2, "0")}`,
+                  })}
+                </p>
+              ) : null}
+            </div>
           </div>
         )}
 
@@ -164,8 +203,8 @@ export default function LoginPage() {
 
           <button
             type="submit"
-            disabled={loading}
-            className="group relative w-full flex justify-center py-2.5 px-4 border border-transparent text-sm font-bold rounded-lg text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 transition-all disabled:opacity-50"
+            disabled={loading || retrySeconds > 0}
+            className="group relative w-full flex justify-center py-2.5 px-4 border border-transparent text-sm font-bold rounded-lg text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
           >
             {loading ? (
               <Loader2 className="animate-spin h-5 w-5" />
