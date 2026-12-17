@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 
-import axios from "@/lib/api";
+import axios, { resolveImageUrl } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
@@ -53,6 +53,13 @@ interface EmployeeOption {
   assigned_count: number;
 }
 
+interface SaleRejection {
+  id?: number | null;
+  reason: string;
+  rejected_at?: string | null;
+  rejected_by_name?: string | null;
+}
+
 interface SaleLine {
   id: number;
   product_id: number;
@@ -71,6 +78,8 @@ interface SaleRow {
   employee_id: number;
   employee_name?: string | null;
   dms_code?: string | null;
+  itop_number?: string | null;
+  photo_url?: string | null;
   retailer_id?: number | null;
   retailer_name?: string | null;
   retailer_code?: string | null;
@@ -84,7 +93,9 @@ interface SaleRow {
   itopup_returned: number;
   notes?: string | null;
   reject_reason?: string | null;
+  rejections?: SaleRejection[];
   created_at?: string | null;
+  submitted_at?: string | null;
   approved_at?: string | null;
   lines: SaleLine[];
 }
@@ -452,7 +463,7 @@ export default function DailySalesPage() {
                         <th className="px-2 py-2">{t("field_sales.common.employee")}</th>
                         <th className="px-2 py-2">{t("field_sales.common.route")}</th>
                         <th className="px-2 py-2 text-right">{t("field_sales.common.quantity")}</th>
-                        <th className="px-2 py-2 text-right">{t("field_sales.common.total_amount")}</th>
+                        <th className="px-2 py-2 text-right">{t("field_sales.common.paid_amount")}</th>
                         <th className="px-2 py-2">{t("inventory.common.status")}</th>
                         <th className="px-2 py-2 text-right">{t("field_sales.common.view")}</th>
                       </tr>
@@ -478,7 +489,7 @@ export default function DailySalesPage() {
                           </td>
                           <td className="px-2 py-1 text-right font-semibold">{row.total_quantity}</td>
                           <td className="px-2 py-1 text-right">
-                            <p className="font-semibold">{row.total_amount.toFixed(2)}</p>
+                            <p className="font-semibold">{row.paid_amount.toFixed(2)}</p>
                             <p className="text-[11px] text-gray-500 dark:text-gray-400">
                               {t(`field_sales.payment.${row.payment_status}`)}
                             </p>
@@ -757,13 +768,51 @@ export default function DailySalesPage() {
             role="dialog"
             aria-modal="true"
             aria-label={t("field_sales.common.detail_title")}
-            className="relative max-h-[92vh] w-full overflow-y-auto rounded-t-2xl border border-gray-100 bg-white p-4 shadow-2xl dark:border-slate-800 dark:bg-slate-900 sm:max-w-lg sm:rounded-2xl sm:p-6"
+            className="relative max-h-[92vh] w-full overflow-y-auto rounded-t-2xl border border-gray-100 bg-white p-4 shadow-2xl dark:border-slate-800 dark:bg-slate-900 sm:max-w-2xl sm:rounded-2xl sm:p-6"
           >
             <div className="mb-3 flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
-                  {detail.sale_no}
-                </h2>
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="relative flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-primary-50 text-sm font-semibold text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
+                  {employeeInitials(detail.employee_name, detail.dms_code)}
+                  {resolveImageUrl(detail.photo_url) ? (
+                    <img
+                      src={resolveImageUrl(detail.photo_url) || ""}
+                      alt=""
+                      className="absolute inset-0 size-full object-cover"
+                      onError={(event) => {
+                        event.currentTarget.style.display = "none";
+                      }}
+                    />
+                  ) : null}
+                </span>
+                <div className="min-w-0">
+                  <h2 className="truncate text-lg font-bold text-gray-900 dark:text-gray-100">
+                    {detail.employee_name || "-"}
+                  </h2>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
+                    <span className="font-medium text-gray-700 dark:text-gray-300">
+                      {detail.dms_code || "-"}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="text-base leading-none text-gray-400 dark:text-gray-500"
+                    >
+                      •
+                    </span>
+                    <span className="font-medium text-gray-700 dark:text-gray-300">
+                      {detail.itop_number || "-"}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="text-base leading-none text-gray-400 dark:text-gray-500"
+                    >
+                      •
+                    </span>
+                    <span className="font-medium text-gray-700 dark:text-gray-300">
+                      {formatSubmissionDateTime(detail.submitted_at || detail.created_at)}
+                    </span>
+                  </div>
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -781,19 +830,16 @@ export default function DailySalesPage() {
                 <tbody>
                   <DetailTableRow
                     label={t("inventory.common.status")}
-                    value={<InventoryStatusBadge status={detail.status} />}
-                  />
-                  <DetailTableRow
-                    label={t("field_sales.common.employee")}
-                    value={detail.employee_name || "-"}
-                  />
-                  <DetailTableRow
-                    label={t("field_sales.common.dms_code")}
-                    value={detail.dms_code || "-"}
-                  />
-                  <DetailTableRow
-                    label={t("field_sales.common.business_date")}
-                    value={formatDate(detail.business_date)}
+                    value={
+                      <div className="flex flex-wrap items-center gap-2">
+                        <InventoryStatusBadge status={detail.status} className="capitalize" />
+                        {detail.approved_at ? (
+                          <span className="text-xs text-gray-500 dark:text-gray-400">
+                            {formatSubmissionDateTime(detail.approved_at)}
+                          </span>
+                        ) : null}
+                      </div>
+                    }
                   />
                   <DetailTableRow
                     label={t("field_sales.common.route_name")}
@@ -803,43 +849,29 @@ export default function DailySalesPage() {
                     label={t("field_sales.common.route_code")}
                     value={detail.route || "-"}
                   />
-                  <DetailTableRow
-                    label={t("field_sales.common.quantity")}
-                    value={detail.total_quantity}
-                  />
-                  <DetailTableRow
-                    label={t("field_sales.common.total_amount")}
-                    value={detail.total_amount.toFixed(2)}
-                  />
-                  <DetailTableRow
-                    label={t("field_sales.common.payment_status")}
-                    value={t(`field_sales.payment.${detail.payment_status}`)}
-                  />
-                  <DetailTableRow
-                    label={t("field_sales.common.paid_amount")}
-                    value={detail.paid_amount.toFixed(2)}
-                  />
-                  {detail.itopup_sold > 0 || detail.itopup_returned > 0 ? (
+                  {detail.rejections && detail.rejections.length > 0 ? (
                     <>
                       <tr>
                         <th
                           colSpan={2}
                           className="border border-gray-200 bg-gray-50 px-2 py-1 text-left text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
                         >
-                          {t("field_sales.common.itopup_title")}
+                          {t("field_sales.common.rejection_history")}
                         </th>
                       </tr>
-                      <DetailTableRow
-                        label={t("field_sales.common.itopup_sold")}
-                        value={money(detail.itopup_sold)}
-                      />
-                      <DetailTableRow
-                        label={t("field_sales.common.itopup_returned")}
-                        value={money(detail.itopup_returned)}
-                      />
+                      {detail.rejections.map((rejection, index) => (
+                        <DetailTableRow
+                          key={`${rejection.rejected_at || "rejection"}-${index}`}
+                          label={formatSubmissionDateTime(rejection.rejected_at)}
+                          value={
+                            <span className="text-red-600 dark:text-red-400">
+                              {rejection.reason}
+                            </span>
+                          }
+                        />
+                      ))}
                     </>
-                  ) : null}
-                  {detail.reject_reason ? (
+                  ) : detail.reject_reason ? (
                     <DetailTableRow
                       label={t("field_sales.common.reject_reason")}
                       value={<span className="text-red-600 dark:text-red-400">{detail.reject_reason}</span>}
@@ -900,9 +932,61 @@ export default function DailySalesPage() {
                       </tr>
                     ))}
                   </tbody>
+                  <tfoot>
+                    <tr className="bg-gray-50 font-semibold dark:bg-slate-800">
+                      <td className="border border-gray-200 px-2 py-1 dark:border-slate-700">
+                        {t("field_sales.common.total")}
+                      </td>
+                      <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                        {detail.total_quantity}
+                      </td>
+                      <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                        -
+                      </td>
+                      <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                        {detail.total_amount.toFixed(2)}
+                      </td>
+                      <td className="border border-gray-200 px-2 py-1 dark:border-slate-700" />
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             ) : null}
+
+            {detail.itopup_sold > 0 || detail.itopup_returned > 0 ? (
+              <div className="mt-3 overflow-hidden rounded-xl border border-gray-200 dark:border-slate-700">
+                <div className="border-b border-gray-200 bg-gray-50 px-3 py-1.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-800">
+                  {t("field_sales.common.itopup_title")}
+                </div>
+                <div className="grid grid-cols-2 divide-x divide-gray-200 dark:divide-slate-700">
+                  <div className="p-3">
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      {t("field_sales.common.itopup_sold")}
+                    </p>
+                    <p className="mt-0.5 text-base font-semibold text-gray-900 dark:text-gray-100">
+                      {money(detail.itopup_sold)}
+                    </p>
+                  </div>
+                  <div className="p-3">
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      {t("field_sales.common.itopup_returned")}
+                    </p>
+                    <p className="mt-0.5 text-base font-semibold text-gray-900 dark:text-gray-100">
+                      {money(detail.itopup_returned)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-primary-100 bg-primary-50/60 px-4 py-3 dark:border-primary-500/20 dark:bg-primary-500/10">
+              <span className="text-sm font-semibold text-gray-700 dark:text-gray-200">
+                {t("field_sales.common.paid_amount")}
+              </span>
+              <span className="text-2xl font-bold text-gray-900 dark:text-gray-100">
+                {money(detail.paid_amount)}
+              </span>
+            </div>
 
             {detail.status === "submitted" ? (
               <div className="mt-4 flex gap-2">
@@ -959,21 +1043,13 @@ export default function DailySalesPage() {
               </p>
               <p className="mb-4 text-xs text-gray-400">{approveTarget.sale_no}</p>
               {approveTarget.itopup_sold > 0 || approveTarget.itopup_returned > 0 ? (
-                <div className="mb-4 space-y-1.5 rounded-xl border border-violet-100 bg-violet-50/50 p-3 text-left dark:border-violet-500/20 dark:bg-violet-500/5">
-                  <p className="text-xs font-bold text-gray-800 dark:text-gray-100">
-                    {t("field_sales.common.itopup_title")}
-                  </p>
-                  <InfoRow
-                    label={t("field_sales.common.itopup_sold")}
-                    value={money(approveTarget.itopup_sold)}
-                  />
-                  <InfoRow
-                    label={t("field_sales.common.itopup_returned")}
-                    value={money(approveTarget.itopup_returned)}
-                  />
-                  <p className="pt-1 text-[11px] text-gray-500 dark:text-gray-400">
-                    {t("field_sales.common.itopup_desc")}
-                  </p>
+                <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-violet-100 bg-violet-50/50 px-3 py-3 text-left dark:border-violet-500/20 dark:bg-violet-500/5">
+                  <span className="text-sm font-semibold text-gray-700 dark:text-gray-200">
+                    {t("field_sales.common.paid_amount")}
+                  </span>
+                  <span className="text-2xl font-bold text-gray-900 dark:text-gray-100">
+                    {money(approveTarget.paid_amount)}
+                  </span>
                 </div>
               ) : null}
               <div className="flex justify-center gap-3">
@@ -1046,6 +1122,30 @@ export default function DailySalesPage() {
       ) : null}
     </div>
   );
+}
+
+function employeeInitials(name?: string | null, dmsCode?: string | null): string {
+  const words = (name || "").trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return `${words[0][0]}${words[1][0]}`.toLocaleUpperCase();
+  if (words.length === 1) return words[0].slice(0, 2).toLocaleUpperCase();
+  const code = (dmsCode || "").trim();
+  return code ? code.slice(0, 2).toLocaleUpperCase() : "#";
+}
+
+function formatSubmissionDateTime(value?: string | null): string {
+  if (!value) return "-";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed
+    .toLocaleString("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    })
+    .replace(/\b(am|pm)\b/i, (match) => match.toUpperCase());
 }
 
 function InfoRow({ label, value }: { label: string; value: string | number }) {

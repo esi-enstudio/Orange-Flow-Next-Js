@@ -1,5 +1,6 @@
 """HTTP checks for /api/v1/sales (permissions, workflow, quantity payloads)."""
 
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +21,7 @@ from app.routers.field_sales import router
 from app.routers.inventory import router as inventory_router
 from app.schemas.stock import IssueCreate, ReceiptCreate
 from app.services import inventory_service as inv
+from app.utils.timezone import now_naive
 
 ALL_SALES_PERMS = (
     "field_sales.view",
@@ -86,6 +88,7 @@ async def data(db):
         dms_code="FS-RSO-1",
         employee_name="FS RSO",
         itop_number="8801700000001",
+        photo_url="/uploads/employee_photos/test-rso.jpg",
         pool_number="POOL-1001",
         employee_type="rso",
         status="Active",
@@ -277,6 +280,11 @@ async def test_sale_create_submit_approve_over_http(api, db, data):
     sale = created.json()["data"]
     assert sale["status"] == "submitted"
     assert sale["sale_no"].startswith("SAL-")
+    assert sale["employee_name"] == "FS RSO"
+    assert sale["dms_code"] == "FS-RSO-1"
+    assert sale["itop_number"] == "8801700000001"
+    assert sale["photo_url"] == "/uploads/employee_photos/test-rso.jpg"
+    assert sale["submitted_at"] is not None
     assert sale["total_quantity"] == 1
     assert sale["total_amount"] == 55.0
     assert sale["lines"][0]["quantity"] == 1
@@ -287,6 +295,10 @@ async def test_sale_create_submit_approve_over_http(api, db, data):
     listed = await client.get("/api/v1/sales", headers=headers, params={"status": "submitted"})
     assert listed.status_code == 200
     assert listed.json()["pagination"]["total"] == 1
+    listed_sale = listed.json()["data"][0]
+    assert listed_sale["itop_number"] == "8801700000001"
+    assert listed_sale["photo_url"] == "/uploads/employee_photos/test-rso.jpg"
+    assert listed_sale["submitted_at"] is not None
 
     approved = await client.post(
         f"/api/v1/sales/{sale['id']}/approve", headers=headers
@@ -429,3 +441,47 @@ async def test_reject_requires_reason(api, db, data):
     assert rejected.status_code == 200
     assert rejected.json()["data"]["status"] == "rejected"
     assert await _employee_quantity(db, data) == 2
+
+
+async def test_sale_returns_all_rejections_after_resubmission_and_reject_again(
+    api, db, data
+):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    headers = {"X-House-ID": str(data["house"].id)}
+
+    created = await client.post("/api/v1/sales", headers=headers, json=_payload(data))
+    sale_id = created.json()["data"]["id"]
+
+    first = await client.post(
+        f"/api/v1/sales/{sale_id}/reject",
+        headers=headers,
+        json={"reason": "Wrong retailer"},
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["data"]["rejections"][0]["reason"] == "Wrong retailer"
+
+    resubmitted = await client.post(f"/api/v1/sales/{sale_id}/submit", headers=headers)
+    assert resubmitted.status_code == 200, resubmitted.text
+
+    second = await client.post(
+        f"/api/v1/sales/{sale_id}/reject",
+        headers=headers,
+        json={"reason": "Amount mismatch"},
+    )
+    assert second.status_code == 200, second.text
+    rejections = second.json()["data"]["rejections"]
+    assert [item["reason"] for item in rejections] == [
+        "Amount mismatch",
+        "Wrong retailer",
+    ]
+    assert all(item["rejected_at"] for item in rejections)
+    latest_rejected_at = datetime.fromisoformat(rejections[0]["rejected_at"])
+    assert abs((now_naive() - latest_rejected_at).total_seconds()) < 300
+
+    detail = await client.get(f"/api/v1/sales/{sale_id}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    assert [item["reason"] for item in detail.json()["data"]["rejections"]] == [
+        "Amount mismatch",
+        "Wrong retailer",
+    ]

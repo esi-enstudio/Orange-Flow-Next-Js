@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants.field_sales import ITOPUP_SERVICE_CHARGE_RATE
+from app.models.activity_log import ActivityLog
 from app.models.field_sales import Sale
 from app.models.itopup_balance import ITopUpDailySettlement
 from app.models.product import Product
@@ -23,6 +24,7 @@ from app.schemas.field_sales import SaleCreate, SaleReject, SaleUpdate
 from app.services import field_sales_service as svc
 from app.utils.access_control import is_admin_user, user_has_permission
 from app.utils.activity_logger import log_activity
+from app.utils.timezone import to_bst_naive
 
 router = APIRouter(prefix="/api/v1/sales", tags=["field-sales"])
 
@@ -56,9 +58,23 @@ def _pagination(page: int, per_page: int, total: int) -> dict:
     }
 
 
-def _sale_out(sale: Sale, route_name: Optional[str] = None) -> dict:
+def _sale_out(
+    sale: Sale,
+    route_name: Optional[str] = None,
+    rejections: Optional[list[dict]] = None,
+) -> dict:
     employee = sale.employee
     retailer = sale.retailer
+    history = list(rejections or [])
+    if not history and sale.reject_reason:
+        history.append(
+            {
+                "id": None,
+                "reason": sale.reject_reason,
+                "rejected_at": sale.rejected_at.isoformat() if sale.rejected_at else None,
+                "rejected_by_name": None,
+            }
+        )
     return {
         "id": sale.id,
         "sale_no": sale.sale_no,
@@ -67,6 +83,8 @@ def _sale_out(sale: Sale, route_name: Optional[str] = None) -> dict:
         "employee_id": sale.employee_id,
         "employee_name": getattr(employee, "employee_name", None),
         "dms_code": getattr(employee, "dms_code", None),
+        "itop_number": getattr(employee, "itop_number", None),
+        "photo_url": getattr(employee, "photo_url", None),
         "employee_type": getattr(employee, "employee_type", None),
         "retailer_id": sale.retailer_id,
         "retailer_name": getattr(retailer, "name", None),
@@ -81,6 +99,7 @@ def _sale_out(sale: Sale, route_name: Optional[str] = None) -> dict:
         "itopup_returned": float(sale.itopup_returned or 0),
         "notes": sale.notes,
         "reject_reason": sale.reject_reason,
+        "rejections": history,
         "created_at": sale.created_at.isoformat() if sale.created_at else None,
         "submitted_at": sale.submitted_at.isoformat() if sale.submitted_at else None,
         "approved_at": sale.approved_at.isoformat() if sale.approved_at else None,
@@ -111,8 +130,48 @@ async def _sales_out(db: AsyncSession, sales: Sequence[Sale], house_id: int) -> 
             )
         )
         route_names = {code: name for code, name in rows}
+    sale_ids = [sale.id for sale in sales]
+    rejections_by_sale: dict[int, list[dict]] = {}
+    if sale_ids:
+        log_rows = (
+            await db.execute(
+                select(
+                    ActivityLog.record_id,
+                    ActivityLog.new_values,
+                    ActivityLog.created_at,
+                    ActivityLog.user_name,
+                )
+                .where(
+                    ActivityLog.module == "field_sales",
+                    ActivityLog.action == "reject",
+                    ActivityLog.record_id.in_(sale_ids),
+                )
+                .order_by(ActivityLog.created_at.desc(), ActivityLog.id.desc())
+            )
+        ).all()
+        for log in log_rows:
+            new_values = log.new_values if isinstance(log.new_values, dict) else {}
+            reason = new_values.get("reason")
+            if not reason:
+                continue
+            rejections_by_sale.setdefault(log.record_id, []).append(
+                {
+                    "id": None,
+                    "reason": reason,
+                    "rejected_at": (
+                        to_bst_naive(log.created_at).isoformat()
+                        if log.created_at
+                        else None
+                    ),
+                    "rejected_by_name": log.user_name,
+                }
+            )
     return [
-        _sale_out(sale, route_names.get(sale.route) if sale.route else None)
+        _sale_out(
+            sale,
+            route_names.get(sale.route) if sale.route else None,
+            rejections_by_sale.get(sale.id),
+        )
         for sale in sales
     ]
 
