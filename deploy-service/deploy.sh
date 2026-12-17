@@ -204,13 +204,22 @@ echo "    (running in HOST namespace with Node v24)"
 # typescript, etc.) — omitting them breaks `next build` with
 # "Cannot find module '@tailwindcss/postcss'". Pass `--include=dev` so
 # devDependencies are ALWAYS installed, regardless of NODE_ENV.
-if ! host_build "npm install --include=dev"; then
-  echo "ERROR: npm install failed." >&2
-  write_status "failed" 2 "npm install failed"
-  echo "[DEPLOY_FAILED:npm_install_failed]"
+#
+# `npm ci` (not `npm install`): it installs exactly what package-lock.json
+# pins and NEVER rewrites the lockfile. `npm install` rewrote
+# frontend/package-lock.json on every deploy (npm metadata drift such as the
+# `libc` fields), leaving the worktree dirty; the next deploy then aborted in
+# `git merge --ff-only` with "local changes would be overwritten" whenever
+# origin/main also touched that file. If this fails, package.json and the
+# lockfile are out of sync — run `npm install` locally and commit the lockfile.
+if ! host_build "npm ci --include=dev"; then
+  echo "ERROR: npm ci failed (package.json and package-lock.json are out of sync?)." >&2
+  echo "       Run 'npm install' locally, commit the updated lockfile, then re-deploy." >&2
+  write_status "failed" 2 "npm ci failed"
+  echo "[DEPLOY_FAILED:npm_ci_failed]"
   exit 2
 fi
-echo "==> npm install successful"
+echo "==> npm ci successful"
 
 echo ""
 echo "[DEPLOY_STEP:building]"

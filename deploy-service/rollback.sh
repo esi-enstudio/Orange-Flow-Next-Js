@@ -250,8 +250,9 @@ fi
 echo ""
 echo "[ROLLBACK_STEP:building]"
 echo "==> [5/6] Rebuilding frontend (running in HOST namespace with Node v24)"
-if ! host_build "npm install --include=dev"; then
-  fail "npm_install_failed"
+# `npm ci` keeps the lockfile untouched (see deploy-service/deploy.sh for why).
+if ! host_build "npm ci --include=dev"; then
+  fail "npm_ci_failed"
 fi
 if ! host_build npm run build; then
   fail "build_failed"

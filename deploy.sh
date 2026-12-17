@@ -148,10 +148,18 @@ echo ""
 echo "==> [2/4] Installing dependencies & building frontend"
 cd "$FRONTEND_DIR"
 
-echo "==> Running npm install..."
-if ! npm install; then
-  echo "ERROR: npm install failed." >&2
-  write_status "failed" 2 "npm install failed"
+# `npm ci` (not `npm install`): it installs exactly what package-lock.json
+# pins and NEVER rewrites the lockfile. `npm install` rewrote
+# frontend/package-lock.json on every deploy (npm metadata drift such as the
+# `libc` fields), leaving the worktree dirty; the next deploy then aborted in
+# `git merge --ff-only` with "local changes would be overwritten" whenever
+# origin/main also touched that file. If this fails, package.json and the
+# lockfile are out of sync — run `npm install` locally and commit the lockfile.
+echo "==> Running npm ci..."
+if ! npm ci --include=dev; then
+  echo "ERROR: npm ci failed (package.json and package-lock.json are out of sync?)." >&2
+  echo "       Run 'npm install' locally, commit the updated lockfile, then re-deploy." >&2
+  write_status "failed" 2 "npm ci failed"
   exit 2
 fi
 
