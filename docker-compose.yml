@@ -163,7 +163,10 @@ services:
       # runtime. Passed through from the server's root `.env`.
       - NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=${NEXT_PUBLIC_GOOGLE_MAPS_API_KEY:-}
       - NEXT_PUBLIC_GOOGLE_MAPS_ALLOWED_ORIGINS=${NEXT_PUBLIC_GOOGLE_MAPS_ALLOWED_ORIGINS:-}
-    command: sh -c "npm install && npm run build && npm start"
+    # `npm ci` (never `npm install`): the container bind-mounts ./frontend, so
+    # `npm install` rewrote package-lock.json on every restart and left the
+    # worktree dirty, breaking the next deploy's `git merge --ff-only`.
+    command: sh -c "npm ci --include=dev --no-audit --no-fund && npm run build && npm start"
     depends_on:
       - backend
     deploy:
@@ -195,7 +198,7 @@ services:
       - NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=${NEXT_PUBLIC_GOOGLE_MAPS_API_KEY:-}
       - NEXT_PUBLIC_GOOGLE_MAPS_API_KEY_DEV=${NEXT_PUBLIC_GOOGLE_MAPS_API_KEY_DEV:-}
       - NEXT_PUBLIC_GOOGLE_MAPS_ALLOWED_ORIGINS=${NEXT_PUBLIC_GOOGLE_MAPS_ALLOWED_ORIGINS:-}
-    command: sh -c "npm install && npm run dev -- -H 0.0.0.0"
+    command: sh -c "npm ci --include=dev --no-audit --no-fund && npm run dev -- -H 0.0.0.0"
     depends_on:
       - backend
     deploy:

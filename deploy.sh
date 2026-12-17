@@ -101,8 +101,10 @@ fi
 # on a missing module.
 PRE_PULL_DOCKERFILE_MD5=$(md5sum "$PROJECT_DIR/backend/Dockerfile" 2>/dev/null | awk '{print $1}')
 PRE_PULL_COMPOSE_MD5=$(md5sum "$PROJECT_DIR/docker-compose.yml" 2>/dev/null | awk '{print $1}')
+PRE_PULL_OVERRIDE_MD5=$(md5sum "$PROJECT_DIR/docker-compose.override.yml" 2>/dev/null | awk '{print $1}')
 PRE_PULL_REQS_MD5=$(md5sum "$PROJECT_DIR/backend/requirements.txt" 2>/dev/null | awk '{print $1}')
 NEED_BACKEND_REBUILD=false
+NEED_FRONTEND_RECREATE=false
 
 # ── Step 1: Pull latest code ────────────────────────────────────────────────
 if [ "$PULL" = true ]; then
@@ -128,6 +130,7 @@ fi
 # `docker restart` reuses the old image and cannot pick up new Python packages.
 POST_PULL_DOCKERFILE_MD5=$(md5sum "$PROJECT_DIR/backend/Dockerfile" 2>/dev/null | awk '{print $1}')
 POST_PULL_COMPOSE_MD5=$(md5sum "$PROJECT_DIR/docker-compose.yml" 2>/dev/null | awk '{print $1}')
+POST_PULL_OVERRIDE_MD5=$(md5sum "$PROJECT_DIR/docker-compose.override.yml" 2>/dev/null | awk '{print $1}')
 POST_PULL_REQS_MD5=$(md5sum "$PROJECT_DIR/backend/requirements.txt" 2>/dev/null | awk '{print $1}')
 
 if [ -n "${PRE_PULL_DOCKERFILE_MD5:-}" ] && [ "$PRE_PULL_DOCKERFILE_MD5" != "${POST_PULL_DOCKERFILE_MD5:-}" ]; then
@@ -135,8 +138,13 @@ if [ -n "${PRE_PULL_DOCKERFILE_MD5:-}" ] && [ "$PRE_PULL_DOCKERFILE_MD5" != "${P
   NEED_BACKEND_REBUILD=true
 fi
 if [ -n "${PRE_PULL_COMPOSE_MD5:-}" ] && [ "$PRE_PULL_COMPOSE_MD5" != "${POST_PULL_COMPOSE_MD5:-}" ]; then
-  echo "    docker-compose.yml changed — backend image rebuild required"
+  echo "    docker-compose.yml changed — backend image rebuild + frontend recreate required"
   NEED_BACKEND_REBUILD=true
+  NEED_FRONTEND_RECREATE=true
+fi
+if [ -n "${PRE_PULL_OVERRIDE_MD5:-}" ] && [ "$PRE_PULL_OVERRIDE_MD5" != "${POST_PULL_OVERRIDE_MD5:-}" ]; then
+  echo "    docker-compose.override.yml changed — frontend recreate required"
+  NEED_FRONTEND_RECREATE=true
 fi
 if [ -n "${PRE_PULL_REQS_MD5:-}" ] && [ "$PRE_PULL_REQS_MD5" != "${POST_PULL_REQS_MD5:-}" ]; then
   echo "    backend/requirements.txt changed — backend image rebuild required"
@@ -212,8 +220,17 @@ done
 # Frontend runs as the `orange_flow_frontend` docker container (the host
 # systemd unit `orangeflow-frontend` is disabled — it raced the container for
 # port 3000 and crash-looped with EADDRINUSE).
+# A compose change (e.g. the container command) is NOT picked up by
+# `docker restart` — the existing container keeps its old config. Recreate it
+# from the updated compose files when either file changed during the pull.
 echo "--> Restarting frontend (docker: orange_flow_frontend)"
-if ! docker restart orange_flow_frontend; then
+if [ "$NEED_FRONTEND_RECREATE" = true ]; then
+  echo "    docker-compose config changed — recreating frontend container..."
+  FRONTEND_RESTART_CMD=(docker compose --profile production -f "$PROJECT_DIR/docker-compose.yml" -f "$PROJECT_DIR/docker-compose.override.yml" up -d --no-deps frontend)
+else
+  FRONTEND_RESTART_CMD=(docker restart orange_flow_frontend)
+fi
+if ! "${FRONTEND_RESTART_CMD[@]}"; then
   echo "ERROR: Failed to restart frontend container." >&2
   write_status "failed" 4 "Frontend restart failed"
   exit 4
@@ -243,7 +260,23 @@ fi
 
 echo ""
 echo "==> Waiting for services to come up..."
-sleep 10
+# Poll instead of a fixed sleep: after the DB restart the backend can need
+# 15-30s to finish boot migrations, and a flat 10s wait reported a healthy
+# backend as "NOT responding".
+FRONTEND_UP=false
+BACKEND_UP=false
+for _ in $(seq 1 90); do
+  if [ "$FRONTEND_UP" = false ] && curl -sf -o /dev/null --max-time 5 http://localhost:3000; then
+    FRONTEND_UP=true
+  fi
+  if [ "$BACKEND_UP" = false ] && curl -sf -o /dev/null --max-time 5 http://localhost:8000/docs; then
+    BACKEND_UP=true
+  fi
+  if [ "$FRONTEND_UP" = true ] && [ "$BACKEND_UP" = true ]; then
+    break
+  fi
+  sleep 1
+done
 
 # ── Verification ───────────────────────────────────────────────────────────
 echo ""

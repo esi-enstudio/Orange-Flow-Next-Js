@@ -49,10 +49,12 @@ host_systemctl() {
 # top-level flag). The host has compose installed, so fall back to running the
 # host binary through host(), which already nsenter's into the host namespace.
 compose() {
+  # Always include docker-compose.override.yml: the production frontend command
+  # lives there, so omitting it would apply the base command instead.
   if docker compose version >/dev/null 2>&1; then
-    docker compose -f "$PROJECT_DIR/docker-compose.yml" "$@"
+    docker compose -f "$PROJECT_DIR/docker-compose.yml" -f "$PROJECT_DIR/docker-compose.override.yml" "$@"
   else
-    host docker compose -f "$HOST_PROJECT_DIR/docker-compose.yml" "$@"
+    host docker compose -f "$HOST_PROJECT_DIR/docker-compose.yml" -f "$HOST_PROJECT_DIR/docker-compose.override.yml" "$@"
   fi
 }
 
@@ -144,6 +146,7 @@ cd "$PROJECT_DIR"
 PRE_PULL_MD5=$(md5sum "$PROJECT_DIR/deploy-service/deploy.sh" 2>/dev/null | awk '{print $1}')
 PRE_PULL_DOCKERFILE_MD5=$(md5sum "$PROJECT_DIR/backend/Dockerfile" 2>/dev/null | awk '{print $1}')
 PRE_PULL_COMPOSE_MD5=$(md5sum "$PROJECT_DIR/docker-compose.yml" 2>/dev/null | awk '{print $1}')
+PRE_PULL_OVERRIDE_MD5=$(md5sum "$PROJECT_DIR/docker-compose.override.yml" 2>/dev/null | awk '{print $1}')
 PRE_PULL_REQS_MD5=$(md5sum "$PROJECT_DIR/backend/requirements.txt" 2>/dev/null | awk '{print $1}')
 PRE_PULL_DEPLOYSVC_MD5=$(cat "$PROJECT_DIR/deploy-service/server.js" \
   "$PROJECT_DIR/deploy-service/Dockerfile" \
@@ -289,9 +292,19 @@ echo "--> Restarting frontend (docker: orange_flow_frontend)"
 # The frontend runs as the `orange_flow_frontend` compose container. The host
 # systemd unit `orangeflow-frontend` is intentionally DISABLED — keeping both
 # enabled made them race for port 3000 (EADDRINUSE) and crash-loop.
-if docker restart orange_flow_frontend >/dev/null 2>&1; then
+NEED_FRONTEND_RECREATE=false
+if [ -n "${PRE_PULL_COMPOSE_MD5:-}" ] && [ "$PRE_PULL_COMPOSE_MD5" != "$(md5sum "$PROJECT_DIR/docker-compose.yml" 2>/dev/null | awk '{print $1}')" ]; then
+  NEED_FRONTEND_RECREATE=true
+fi
+if [ -n "${PRE_PULL_OVERRIDE_MD5:-}" ] && [ "$PRE_PULL_OVERRIDE_MD5" != "$(md5sum "$PROJECT_DIR/docker-compose.override.yml" 2>/dev/null | awk '{print $1}')" ]; then
+  NEED_FRONTEND_RECREATE=true
+fi
+
+if [ "$NEED_FRONTEND_RECREATE" = true ] && compose --profile production up -d --no-deps frontend; then
+  echo "==> Frontend recreated (docker-compose config changed)"
+elif docker restart orange_flow_frontend >/dev/null 2>&1; then
   echo "==> Frontend restarted"
-elif compose up -d frontend; then
+elif compose --profile production up -d --no-deps frontend; then
   echo "==> Frontend container started (was not running)"
 else
   echo "ERROR: Could not restart frontend container. The old " >&2
@@ -390,7 +403,6 @@ fi
 echo ""
 echo "[DEPLOY_STEP:verifying]"
 echo "==> Waiting for services to come up..."
-sleep 10
 
 FRONTEND_OK=false
 BACKEND_OK=false
@@ -408,18 +420,35 @@ frontend_shell_ok() {
   echo "$body" | grep -q "<body" && echo "$body" | grep -qi "class="
 }
 
-if frontend_shell_ok; then
+backend_ok() {
+  curl -sf -o /dev/null --max-time 10 http://host.docker.internal:8000/docs 2>/dev/null || \
+    curl -sf -o /dev/null --max-time 10 http://172.17.0.1:8000/docs 2>/dev/null
+}
+
+# Poll instead of a fixed sleep: after the DB restart the backend can need
+# 15-30s to finish boot migrations, and a flat 10s wait reported a healthy
+# backend as "NOT responding".
+for _ in $(seq 1 90); do
+  if [ "$FRONTEND_OK" = false ] && frontend_shell_ok; then
+    FRONTEND_OK=true
+  fi
+  if [ "$BACKEND_OK" = false ] && backend_ok; then
+    BACKEND_OK=true
+  fi
+  if [ "$FRONTEND_OK" = true ] && [ "$BACKEND_OK" = true ]; then
+    break
+  fi
+  sleep 1
+done
+
+if [ "$FRONTEND_OK" = true ]; then
   echo "    Frontend  : http://localhost:3000  -> OK (shell rendered)"
-  FRONTEND_OK=true
 else
   echo "    Frontend  : http://localhost:3000  -> responding but EMPTY/BLANK (stale build!)" >&2
-  FRONTEND_OK=false
 fi
 
-if curl -sf -o /dev/null --max-time 10 http://host.docker.internal:8000/docs 2>/dev/null || \
-   curl -sf -o /dev/null --max-time 10 http://172.17.0.1:8000/docs 2>/dev/null; then
+if [ "$BACKEND_OK" = true ]; then
   echo "    Backend   : http://localhost:8000  -> OK"
-  BACKEND_OK=true
 else
   echo "    Backend   : http://localhost:8000  -> NOT responding"
 fi
