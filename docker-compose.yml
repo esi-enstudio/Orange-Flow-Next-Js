@@ -166,7 +166,15 @@ services:
     # `npm ci` (never `npm install`): the container bind-mounts ./frontend, so
     # `npm install` rewrote package-lock.json on every restart and left the
     # worktree dirty, breaking the next deploy's `git merge --ff-only`.
-    command: sh -c "npm ci --include=dev --no-audit --no-fund && npm run build && npm start"
+    # Only reinstall when the lockfile hash changed — a plain `npm ci` on every
+    # restart wipes node_modules and adds ~1 minute of downtime per deploy.
+    command: >-
+      sh -c "LOCK_HASH=$$(sha256sum package-lock.json | cut -d' ' -f1);
+      if [ ! -x node_modules/.bin/next ] ||
+      [ \"$$(cat node_modules/.deploy-lock-hash 2>/dev/null)\" != \"$$LOCK_HASH\" ]; then
+      npm ci --include=dev --no-audit --no-fund &&
+      printf '%s' \"$$LOCK_HASH\" > node_modules/.deploy-lock-hash; fi &&
+      npm run build && npm start"
     depends_on:
       - backend
     deploy:
@@ -198,7 +206,13 @@ services:
       - NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=${NEXT_PUBLIC_GOOGLE_MAPS_API_KEY:-}
       - NEXT_PUBLIC_GOOGLE_MAPS_API_KEY_DEV=${NEXT_PUBLIC_GOOGLE_MAPS_API_KEY_DEV:-}
       - NEXT_PUBLIC_GOOGLE_MAPS_ALLOWED_ORIGINS=${NEXT_PUBLIC_GOOGLE_MAPS_ALLOWED_ORIGINS:-}
-    command: sh -c "npm ci --include=dev --no-audit --no-fund && npm run dev -- -H 0.0.0.0"
+    command: >-
+      sh -c "LOCK_HASH=$$(sha256sum package-lock.json | cut -d' ' -f1);
+      if [ ! -x node_modules/.bin/next ] ||
+      [ \"$$(cat node_modules/.deploy-lock-hash 2>/dev/null)\" != \"$$LOCK_HASH\" ]; then
+      npm ci --include=dev --no-audit --no-fund &&
+      printf '%s' \"$$LOCK_HASH\" > node_modules/.deploy-lock-hash; fi &&
+      npm run dev -- -H 0.0.0.0"
     depends_on:
       - backend
     deploy:
