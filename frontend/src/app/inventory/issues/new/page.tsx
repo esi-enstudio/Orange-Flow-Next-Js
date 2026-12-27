@@ -67,6 +67,24 @@ interface ITopUpBalanceRow {
   balance: number;
 }
 
+interface EmployeeStockProduct {
+  product_id: number;
+  product_name?: string | null;
+  product_code?: string | null;
+  good: number;
+  damaged: number;
+  replacement: number;
+  total: number;
+  mrp?: number | null;
+  dd_lifting_price?: number | null;
+}
+
+interface EmployeeStockSummary {
+  employee_id: number;
+  employee_name?: string | null;
+  products: EmployeeStockProduct[];
+}
+
 type FieldErrors = Record<string, string>;
 
 /** RSOs are identified by their iTop number, BPs by their pool number. */
@@ -132,6 +150,11 @@ export default function NewStockIssuePage() {
   const [itopupAmount, setItopupAmount] = useState("");
   const [motherBalance, setMotherBalance] = useState<number | null>(null);
   const [holderBalance, setHolderBalance] = useState<number | null>(null);
+  const [employeeStock, setEmployeeStock] =
+    useState<EmployeeStockSummary | null>(null);
+  const [employeeStockLoading, setEmployeeStockLoading] = useState(false);
+  const [employeeStockError, setEmployeeStockError] = useState(false);
+  const [employeeStockRetry, setEmployeeStockRetry] = useState(0);
 
   // Staged product entry: the product and quantity live here until the user
   // presses Add, which appends a row to the product table below.
@@ -282,6 +305,44 @@ export default function NewStockIssuePage() {
       cancelled = true;
     };
   }, [houseId, employeeId, canViewITopUp, t]);
+
+  useEffect(() => {
+    if (!houseId || !employeeId) {
+      setEmployeeStock(null);
+      setEmployeeStockLoading(false);
+      setEmployeeStockError(false);
+      return;
+    }
+
+    let cancelled = false;
+    setEmployeeStockLoading(true);
+    setEmployeeStockError(false);
+    axios
+      .get("/v1/inventory/summary", {
+        headers: houseHeaders(Number(houseId)),
+        params: { employee_id: Number(employeeId) },
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const rows: EmployeeStockSummary[] =
+          res.data?.data?.by_employee ?? [];
+        setEmployeeStock(
+          rows.find((row) => row.employee_id === Number(employeeId)) ?? null
+        );
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setEmployeeStock(null);
+        setEmployeeStockError(true);
+      })
+      .finally(() => {
+        if (!cancelled) setEmployeeStockLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [houseId, employeeId, employeeStockRetry]);
 
   const houseItems = useMemo(
     () =>
@@ -763,15 +824,111 @@ export default function NewStockIssuePage() {
           )}
         </section>
 
-        <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
-          <div className="flex items-center gap-2 mb-3">
-            <div className="w-8 h-8 rounded-lg bg-gray-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
-              <Package className="w-4 h-4 text-gray-500 dark:text-gray-400" />
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 lg:items-start">
+          <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+            <div className="mb-3">
+              <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                {t("inventory.issues.employee_stock_title")}
+              </h2>
+              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                {t("inventory.issues.employee_stock_desc")}
+              </p>
             </div>
-            <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
-              {t("inventory.issues.products_label")}
-            </h2>
-          </div>
+
+            {!employeeId ? (
+              <div className="rounded-xl border border-dashed border-gray-200 px-4 py-6 text-center dark:border-slate-700">
+                <p className="text-sm font-semibold text-gray-700 dark:text-gray-200">
+                  {t("inventory.common.select_employee")}
+                </p>
+              </div>
+            ) : employeeStockLoading ? (
+              <div className="space-y-2 animate-pulse">
+                {Array.from({ length: 3 }).map((_, index) => (
+                  <div
+                    key={index}
+                    className="h-11 rounded-xl bg-gray-100 dark:bg-slate-800"
+                  />
+                ))}
+              </div>
+            ) : employeeStockError ? (
+              <div className="rounded-xl border border-red-100 px-4 py-5 text-center dark:border-red-500/20">
+                <p className="text-xs text-red-600 dark:text-red-400">
+                  {t("inventory.issues.employee_stock_error")}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setEmployeeStockRetry((current) => current + 1)}
+                  className="mt-2 min-h-11 cursor-pointer rounded-xl px-3 text-sm font-semibold text-primary-600 hover:bg-primary-50 dark:hover:bg-primary-500/10"
+                >
+                  {t("inventory.issues.employee_stock_retry")}
+                </button>
+              </div>
+            ) : !employeeStock ||
+              employeeStock.products.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-gray-200 px-4 py-6 text-center dark:border-slate-700">
+                <Package className="mx-auto h-8 w-8 text-gray-300 dark:text-slate-600" />
+                <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
+                  {t("inventory.issues.employee_stock_empty")}
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
+                <table className="w-full border-collapse text-sm">
+                  <thead className="bg-gray-50 dark:bg-slate-800/60">
+                    <tr>
+                      <th className="border border-gray-200 px-2 py-2 text-left font-semibold text-gray-600 dark:border-slate-700 dark:text-gray-300">
+                        {t("inventory.issues.employee_stock_product")}
+                      </th>
+                      <th className="border border-gray-200 px-2 py-2 text-right font-semibold text-gray-600 dark:border-slate-700 dark:text-gray-300">
+                        {t("inventory.issues.employee_stock_qty")}
+                      </th>
+                      <th className="border border-gray-200 px-2 py-2 text-right font-semibold text-gray-600 dark:border-slate-700 dark:text-gray-300">
+                        {t("inventory.issues.employee_stock_amount")}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {employeeStock.products.map((product) => (
+                      <tr key={product.product_id}>
+                        <td className="border border-gray-200 px-2 py-1 dark:border-slate-700">
+                          <p className="font-medium text-gray-900 dark:text-gray-100">
+                            {product.product_name || `#${product.product_id}`}
+                          </p>
+                          {product.product_code ? (
+                            <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                              {product.product_code}
+                            </p>
+                          ) : null}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 text-right font-semibold tabular-nums text-gray-900 dark:border-slate-700 dark:text-gray-100">
+                          {Number(product.good || 0).toLocaleString()}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 text-right font-semibold tabular-nums text-gray-900 dark:border-slate-700 dark:text-gray-100">
+                          {product.dd_lifting_price != null &&
+                          Number(product.dd_lifting_price) > 0
+                            ? formatAmount(
+                                Number(product.good || 0) *
+                                  Number(product.dd_lifting_price)
+                              )
+                            : t("inventory.issues.employee_stock_amount_unavailable")}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+            <div className="flex items-center gap-2 mb-3">
+              <div className="w-8 h-8 rounded-lg bg-gray-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+                <Package className="w-4 h-4 text-gray-500 dark:text-gray-400" />
+              </div>
+              <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                {t("inventory.issues.products_label")}
+              </h2>
+            </div>
 
           {/* One row: product, quantity, Add */}
           <div className="grid grid-cols-1 gap-2 md:grid-cols-[minmax(0,1fr)_9rem_auto] md:items-start md:gap-3">
@@ -1094,6 +1251,7 @@ export default function NewStockIssuePage() {
             )}
           </div>
         </section>
+        </div>
 
         {canITopUp ? (
           <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
