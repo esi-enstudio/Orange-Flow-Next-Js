@@ -86,6 +86,7 @@ interface CategoryCard {
   assigned: number;
   quarantine: number;
   total: number;
+  mrpAmount: number;
 }
 
 interface ItopupHolder {
@@ -274,12 +275,14 @@ export default function MotherStockPage() {
           assigned: 0,
           quarantine: 0,
           total: 0,
+          mrpAmount: 0,
         } satisfies CategoryCard);
       card.products += 1;
       card.available += product.available;
       card.assigned += product.assigned;
       card.quarantine += product.quarantine;
       card.total += product.total;
+      card.mrpAmount += product.total * (product.mrp ?? 0);
       grouped.set(key, card);
     }
 
@@ -679,6 +682,16 @@ export default function MotherStockPage() {
                       <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
                         {formatQty(card.total)}
                       </p>
+                      {(card.category.toLowerCase().includes("scratch") ||
+                        card.category.toLowerCase().includes("sim") ||
+                        card.category.toLowerCase().includes("device")) &&
+                      card.total > 0 ? (
+                        <p className="mt-0.5 text-xs font-semibold text-gray-600 dark:text-gray-300">
+                          {t("inventory.mother_stock.category_mrp_amount", {
+                            amount: formatBDT(card.mrpAmount),
+                          })}
+                        </p>
+                      ) : null}
                     </div>
                   );
                 })}
@@ -779,6 +792,9 @@ export default function MotherStockPage() {
                       {t("inventory.mother_stock.amount_note")}
                     </p>
                   </div>
+                  <h2 className="mb-2 text-sm font-bold text-gray-900 dark:text-gray-100">
+                    {t("inventory.mother_stock.house_stock_title")}
+                  </h2>
                   <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
                     <table className="w-full border-collapse text-sm">
                       <thead className="bg-gray-50 text-[11px] uppercase text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
