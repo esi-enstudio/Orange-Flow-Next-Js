@@ -59,36 +59,27 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [houses, setHouses] = useState<House[]>([]);
   const [selectedHouseId, setSelectedHouseId] = useState<string>("");
+  const [housesReady, setHousesReady] = useState(false);
   const [dailyData, setDailyData] = useState<{date: string; count: number}[]>([]);
   const [isDark, setIsDark] = useState(false);
-  const { user, loading: authLoading, hasPermission } = useAuth();
+  const { user, loading: authLoading, hasPermission, selectedHouse } = useAuth();
   const { t } = useLanguage();
-
-  const fetchStats = (houseId: string) => {
-    if (!hasPermission("reports.view")) return;
-    const params: any = {};
-    if (houseId) params.house_id = houseId;
-    apiClient.get("stats", { params })
-      .then(res => setStats(res.data))
-      .catch(() => {});
-  };
 
   useEffect(() => {
     if (authLoading) return;
 
     const fetchData = async () => {
       try {
-        const housesData = await apiClient.get("houses/accessible").then(res => res.data).catch(() => []);
+        const housesData: House[] = await apiClient.get("houses/accessible").then(res => res.data).catch(() => []);
         setHouses(housesData);
-        if (housesData.length <= 1) {
-          setSelectedHouseId("");
-        }
-        if (hasPermission("reports.view")) {
-          fetchStats("");
-        }
+        // Default to the active house when it is accessible, otherwise the first house.
+        const preferredHouse =
+          housesData.find((h) => h.id === selectedHouse?.id) ?? housesData[0];
+        setSelectedHouseId(preferredHouse ? String(preferredHouse.id) : "");
       } catch (err) {
         console.error("Failed to fetch dashboard data", err);
       } finally {
+        setHousesReady(true);
         setLoading(false);
       }
     };
@@ -96,14 +87,13 @@ export default function Dashboard() {
   }, [authLoading]);
 
   useEffect(() => {
-    if (!authLoading && hasPermission("reports.view")) {
-      const params: any = {};
-      if (selectedHouseId) params.house_id = selectedHouseId;
-      apiClient.get("stats", { params })
-        .then(res => setStats(res.data))
-        .catch(() => {});
-    }
-  }, [selectedHouseId]);
+    if (!housesReady || authLoading || !hasPermission("reports.view")) return;
+    const params: any = {};
+    if (selectedHouseId) params.house_id = selectedHouseId;
+    apiClient.get("stats", { params })
+      .then(res => setStats(res.data))
+      .catch(() => {});
+  }, [housesReady, selectedHouseId, authLoading]);
 
   useEffect(() => {
     setIsDark(document.documentElement.classList.contains("dark"));
@@ -121,14 +111,15 @@ export default function Dashboard() {
   }, []);
 
   useEffect(() => {
-    if (!authLoading && hasPermission("reports.view")) {
-      const params: any = {};
-      if (selectedHouseId) params.house_id = selectedHouseId;
-      apiClient.get("stats/daily-activations", { params })
-        .then(res => setDailyData(res.data))
-        .catch(() => {});
-    }
-  }, [authLoading, selectedHouseId]);
+    if (!housesReady || authLoading || !hasPermission("reports.view")) return;
+    const params: any = {};
+    if (selectedHouseId) params.house_id = selectedHouseId;
+    apiClient.get("stats/daily-activations", { params })
+      .then(res => setDailyData(res.data))
+      .catch(() => {});
+  }, [housesReady, authLoading, selectedHouseId]);
+
+  const activeHouse = houses.find((h) => String(h.id) === selectedHouseId);
 
   const statCards = [
     { 
@@ -188,7 +179,14 @@ export default function Dashboard() {
       {/* Welcome Section */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-gray-100 transition-colors">{t('dashboard.overview')}</h1>
+          <h1 className="flex flex-wrap items-center gap-2 text-2xl font-bold tracking-tight text-gray-900 dark:text-gray-100 transition-colors">
+            {activeHouse ? activeHouse.name : t('dashboard.overview')}
+            {activeHouse?.code && (
+              <span className="rounded-md bg-primary-50 px-2 py-0.5 text-xs font-semibold text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
+                {activeHouse.code}
+              </span>
+            )}
+          </h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 transition-colors">
             {t('dashboard.welcome').replace('{name}', user?.name || t('common.user'))}
           </p>
@@ -202,7 +200,6 @@ export default function Dashboard() {
                 onChange={(e) => setSelectedHouseId(e.target.value)}
                 className="pl-9 pr-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-lg text-sm font-medium text-gray-900 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm outline-none focus:ring-2 focus:ring-primary-500 appearance-none cursor-pointer"
               >
-                <option value="">{t('common.all')}</option>
                 {houses.map((h) => (
                   <option key={h.id} value={h.id}>{h.display_name}</option>
                 ))}
