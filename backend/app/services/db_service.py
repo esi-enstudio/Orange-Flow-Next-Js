@@ -947,6 +947,33 @@ _REMOVED_PERMISSION_NAMES = (
 )
 
 
+async def _migrate_drop_sim_inventory_module(db_engine=None):
+    """Remove the retired SIM Inventory schema, permissions and plan grants.
+
+    Alembic is not part of the container boot path, so the drop revision is
+    applied on boot. Its per-object guards make replay safe.
+    """
+    active_engine = db_engine or engine
+    try:
+        async with active_engine.begin() as connection:
+            if connection.sync_connection.dialect.name == "postgresql":
+                await connection.execute(
+                    text("SELECT pg_advisory_xact_lock(:key)"),
+                    {"key": _BOOT_COLUMN_LOCK_KEY},
+                )
+            logger.info("Checking SIM Inventory module removal on boot...")
+            await connection.run_sync(
+                lambda sync_conn: _apply_alembic_revision(
+                    "2026_12_27_drop_sim_inventory.py",
+                    "drop_sim_inventory_migration",
+                    sync_conn,
+                )
+            )
+            logger.info("Migration complete: SIM Inventory module removed")
+    except Exception as error:
+        _migration_warning("SIM Inventory removal", error)
+
+
 async def _migrate_drop_document_automation(db_engine=None):
     """Remove the retired document automation schema and permission rows."""
     active_engine = db_engine or engine
@@ -3391,6 +3418,7 @@ async def init_db():
         await _migrate_house_live_sync_enabled()
         await _migrate_house_show_pull_button()
         await _migrate_drop_document_automation()
+        await _migrate_drop_sim_inventory_module()
         await _migrate_house_billing_deactivation()
         await _migrate_app_settings_daily_sync()
         await _migrate_app_settings_favicon()

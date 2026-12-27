@@ -12,14 +12,10 @@ from app.routers.deps import get_db, get_current_user, has_permission, has_any_p
 from app.models.user import User
 from app.models.house import House
 from app.models.retailer import Retailer
-from app.models.sim_inventory import SimInventory
 from app.models.ev_kit_inventory import EvKitInventory
 from app.models.sim_replacement_request import SimReplacementRequest
 from app.models.sim_replacement_log import SimReplacementLog
-from app.models.sim_stock_movement import SimStockMovement
-from app.models.product import Product
 from app.utils.timezone import now_naive
-from app.schemas.sim_inventory import SimInventoryCreate, SimInventoryUpdate, SimInventorySchema, SerialRangeItem
 from app.schemas.ev_kit_inventory import EvKitCreate, EvKitUpdate, EvKitAllocate, EvKitSchema
 from app.schemas.sim_replacement import (
     SimReplacementCreate, SimReplacementBulkCreate, SimReplacementBulkItem, SimReplacementUpdate,
@@ -138,236 +134,6 @@ async def get_retailers_for_sim_replacement(
         {"id": r[0], "retailer_code": r[1], "name": r[2], "itop_number": r[3]}
         for r in result.all()
     ]
-
-
-# ---------------------------------------------------------------------------
-# PRODUCTS (SIM category)
-# ---------------------------------------------------------------------------
-
-@router.get("/sim-products")
-async def list_sim_products(
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(has_permission("sim_inventory.view")),
-):
-    query = select(Product.id, Product.product_code, Product.product_name, Product.subcategory).where(
-        Product.category == "SIM", Product.status == "Active"
-    ).order_by(Product.product_name)
-    result = await db.execute(query)
-    return [{"id": r[0], "product_code": r[1], "product_name": r[2], "subcategory": r[3]} for r in result.all()]
-
-
-# ===========================================================================
-# SIM INVENTORY
-# ===========================================================================
-
-@router.get("/sim-inventory")
-async def list_sim_inventory(
-    pagination: PaginationParams = Depends(),
-    sim_type: Optional[str] = Query(None),
-    status: Optional[str] = Query(None),
-    house_context: Optional[int] = Depends(get_house_context),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(has_permission("sim_inventory.view")),
-):
-    query = select(SimInventory)
-    query = _apply_house_filter(query, SimInventory, current_user, house_context)
-
-    if pagination.search:
-        q = f"%{pagination.search}%"
-        query = query.where(
-            or_(
-                SimInventory.batch_number.ilike(q),
-                SimInventory.starting_serial.ilike(q),
-                SimInventory.ending_serial.ilike(q),
-                SimInventory.supplier.ilike(q),
-            )
-        )
-    if sim_type:
-        query = query.where(SimInventory.sim_type == sim_type)
-    if status:
-        query = query.where(SimInventory.status == status)
-
-    sort_col = getattr(SimInventory, pagination.sort_by, SimInventory.id)
-    query = query.order_by(desc(sort_col)) if pagination.sort_order == "desc" else query.order_by(sort_col)
-
-    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar() or 0
-    offset = (pagination.page - 1) * pagination.per_page
-    result = await db.execute(query.offset(offset).limit(pagination.per_page))
-    records = result.scalars().all()
-
-    total_pages = max(1, (total + pagination.per_page - 1) // pagination.per_page)
-    return PaginatedResponse(
-        data=[SimInventorySchema.model_validate(r) for r in records],
-        pagination=PaginationMeta(page=pagination.page, per_page=pagination.per_page, total=total, total_pages=total_pages, has_next=pagination.page < total_pages, has_prev=pagination.page > 1),
-    )
-
-
-@router.get("/sim-inventory/{item_id}")
-async def get_sim_inventory(
-    item_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(has_permission("sim_inventory.view")),
-):
-    result = await db.execute(select(SimInventory).where(SimInventory.id == item_id))
-    record = result.scalar_one_or_none()
-    if not record:
-        raise HTTPException(status_code=404, detail="SIM inventory not found")
-    _check_house_access(record, current_user)
-    return {"success": True, "data": SimInventorySchema.model_validate(record)}
-
-
-@router.post("/sim-inventory", status_code=201)
-async def create_sim_inventory(
-    payload: SimInventoryCreate,
-    house_context: Optional[int] = Depends(get_house_context),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(has_permission("sim_inventory.create")),
-):
-    target_house_id = payload.house_id or house_context
-    if not target_house_id:
-        raise HTTPException(status_code=400, detail="Please select a house or provide X-House-ID header")
-
-    user_house_ids = [h.id for h in current_user.houses]
-    if not is_admin_user(current_user) and target_house_id not in user_house_ids:
-        raise HTTPException(status_code=403, detail="Access denied to this house")
-
-    ranges = payload.serial_ranges
-    if not ranges and payload.starting_serial and payload.ending_serial:
-        ranges = [SerialRangeItem(starting_serial=payload.starting_serial, ending_serial=payload.ending_serial)]
-
-    if not ranges:
-        raise HTTPException(status_code=400, detail="At least one serial range is required")
-
-    total_qty = 0
-    for r in ranges:
-        try:
-            start_str = r.starting_serial
-            end_str = r.ending_serial
-            if len(end_str) < len(start_str):
-                prefix = start_str[:len(start_str) - len(end_str)]
-                end_str = prefix + end_str
-            start = int(start_str)
-            end = int(end_str)
-            total_qty += end - start + 1
-        except ValueError:
-            raise HTTPException(status_code=400, detail=f"Invalid serial number: {r.starting_serial} - {r.ending_serial}")
-
-    import json
-    serial_ranges_json = json.dumps([r.model_dump() for r in ranges])
-
-    available = payload.available_quantity if payload.available_quantity is not None else total_qty
-
-    batch_number = payload.batch_number
-    if not batch_number:
-        today_str = date.today().strftime("%Y%m%d")
-        count_result = await db.execute(
-            select(func.count()).select_from(SimInventory).where(
-                SimInventory.batch_number.ilike(f"BATCH-{today_str}-%")
-            )
-        )
-        count = count_result.scalar() or 0
-        batch_number = f"BATCH-{today_str}-{target_house_id}-{count + 1:04d}"
-
-    first_range = ranges[0]
-    last_range = ranges[-1]
-
-    record = SimInventory(
-        house_id=target_house_id,
-        product_id=payload.product_id,
-        sim_type=payload.sim_type,
-        starting_serial=first_range.starting_serial,
-        ending_serial=last_range.ending_serial,
-        serial_ranges=serial_ranges_json,
-        quantity=total_qty,
-        available_quantity=available,
-        supplier=payload.supplier,
-        batch_number=batch_number,
-        purchase_date=payload.purchase_date,
-        exit_order_no=payload.exit_order_no,
-        notes=payload.notes,
-        status="active",
-    )
-    db.add(record)
-    await db.commit()
-    await db.refresh(record)
-
-    movement = SimStockMovement(
-        house_id=target_house_id,
-        sim_inventory_id=record.id,
-        movement_type="stock_in",
-        quantity=payload.quantity,
-        reference_number=payload.batch_number,
-        notes=f"Initial stock in: {payload.starting_serial} - {payload.ending_serial}",
-        performed_by=current_user.id,
-    )
-    db.add(movement)
-    await db.commit()
-
-    await log_activity(
-        db=db, user_id=current_user.id, user_name=current_user.name,
-        module="sim_inventory", action="create",
-        record_id=record.id, record_identifier=record.batch_number or str(record.id),
-        new_values=payload.model_dump(),
-    )
-
-    return {"success": True, "data": SimInventorySchema.model_validate(record)}
-
-
-@router.put("/sim-inventory/{item_id}")
-async def update_sim_inventory(
-    item_id: int,
-    payload: SimInventoryUpdate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(has_permission("sim_inventory.edit")),
-):
-    result = await db.execute(select(SimInventory).where(SimInventory.id == item_id))
-    record = result.scalar_one_or_none()
-    if not record:
-        raise HTTPException(status_code=404, detail="SIM inventory not found")
-    _check_house_access(record, current_user)
-
-    update_data = payload.model_dump(exclude_unset=True)
-    for key, val in update_data.items():
-        if hasattr(record, key):
-            setattr(record, key, val)
-
-    await db.commit()
-    await db.refresh(record)
-
-    await log_activity(
-        db=db, user_id=current_user.id, user_name=current_user.name,
-        module="sim_inventory", action="edit",
-        record_id=record.id, record_identifier=record.batch_number or str(record.id),
-        new_values=update_data,
-    )
-
-    return {"success": True, "data": SimInventorySchema.model_validate(record)}
-
-
-@router.delete("/sim-inventory/{item_id}")
-async def delete_sim_inventory(
-    item_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(has_permission("sim_inventory.delete")),
-):
-    result = await db.execute(select(SimInventory).where(SimInventory.id == item_id))
-    record = result.scalar_one_or_none()
-    if not record:
-        raise HTTPException(status_code=404, detail="SIM inventory not found")
-    _check_house_access(record, current_user)
-
-    record.is_deleted = True
-    record.deleted_at = now_naive()
-    record.deleted_by = current_user.id
-    await db.commit()
-
-    await log_activity(
-        db=db, user_id=current_user.id, user_name=current_user.name,
-        module="sim_inventory", action="delete",
-        record_id=item_id, record_identifier=record.batch_number or str(record.id),
-    )
-
-    return {"success": True, "message": "SIM inventory deleted successfully"}
 
 
 # ===========================================================================
@@ -655,7 +421,6 @@ async def get_replacement_request(
             joinedload(SimReplacementRequest.activator),
             joinedload(SimReplacementRequest.closer),
             joinedload(SimReplacementRequest.retailer),
-            joinedload(SimReplacementRequest.sim_inventory),
             joinedload(SimReplacementRequest.ev_kit),
         ).where(SimReplacementRequest.id == request_id)
     )
@@ -946,7 +711,6 @@ async def issue_sim_for_replacement(
 ):
     result = await db.execute(
         select(SimReplacementRequest).options(
-            joinedload(SimReplacementRequest.sim_inventory),
         ).where(SimReplacementRequest.id == request_id)
     )
     record = result.unique().scalar_one_or_none()
@@ -957,34 +721,10 @@ async def issue_sim_for_replacement(
     if record.request_status != "approved":
         raise HTTPException(status_code=400, detail=f"Cannot issue SIM for request in '{record.request_status}' status")
 
-    if payload.sim_inventory_id:
-        inv_result = await db.execute(
-            select(SimInventory).where(SimInventory.id == payload.sim_inventory_id)
-        )
-        inventory = inv_result.scalar_one_or_none()
-        if not inventory:
-            raise HTTPException(status_code=404, detail="SIM inventory not found")
-        if inventory.available_quantity < 1:
-            raise HTTPException(status_code=400, detail="No available SIMs in this inventory batch")
-        inventory.available_quantity -= 1
-
-        movement = SimStockMovement(
-            house_id=record.house_id,
-            sim_inventory_id=inventory.id,
-            request_id=request_id,
-            movement_type="stock_out",
-            quantity=1,
-            reference_number=record.request_number,
-            notes=f"SIM issued for replacement: {payload.new_sim_number}",
-            performed_by=current_user.id,
-        )
-        db.add(movement)
-
     old = record.request_status
     record.request_status = "sim_issued"
     record.new_sim_number = payload.new_sim_number
     record.new_msisdn = payload.new_msisdn
-    record.sim_inventory_id = payload.sim_inventory_id
     record.issued_by = current_user.id
     record.issued_at = now_naive()
 
@@ -1006,7 +746,7 @@ async def issue_sim_for_replacement(
         db, request_id, "sim_issued",
         old, "sim_issued", current_user,
         notes=f"New SIM: {payload.new_sim_number}",
-        metadata={"new_sim": payload.new_sim_number, "inventory_id": payload.sim_inventory_id},
+        metadata={"new_sim": payload.new_sim_number},
     )
 
     await log_activity(
@@ -1111,14 +851,6 @@ async def cancel_replacement_request(
         raise HTTPException(status_code=400, detail=f"Cannot cancel request in '{record.request_status}' status")
 
     old = record.request_status
-
-    if record.sim_inventory_id:
-        inv_result = await db.execute(
-            select(SimInventory).where(SimInventory.id == record.sim_inventory_id)
-        )
-        inventory = inv_result.scalar_one_or_none()
-        if inventory:
-            inventory.available_quantity += 1
 
     if record.ev_kit_id:
         ev_result = await db.execute(
@@ -1226,13 +958,6 @@ async def bulk_change_status(
             record.closed_by = current_user.id
             record.closed_at = now_naive()
         elif payload.action == "cancel":
-            if record.sim_inventory_id:
-                inv_result = await db.execute(
-                    select(SimInventory).where(SimInventory.id == record.sim_inventory_id)
-                )
-                inventory = inv_result.scalar_one_or_none()
-                if inventory:
-                    inventory.available_quantity += 1
             if record.ev_kit_id:
                 ev_result = await db.execute(
                     select(EvKitInventory).where(EvKitInventory.id == record.ev_kit_id)
@@ -1353,46 +1078,4 @@ async def export_replacement_requests(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": "attachment; filename=sim_replacement_requests.xlsx"},
-    )
-
-
-@router.get("/sim-inventory/export/list")
-async def export_sim_inventory(
-    house_context: Optional[int] = Depends(get_house_context),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(has_permission("sim_inventory.export")),
-):
-    from openpyxl import Workbook
-    import io
-
-    query = select(SimInventory)
-    query = _apply_house_filter(query, SimInventory, current_user, house_context)
-    query = query.where(SimInventory.is_deleted == False)
-    query = query.order_by(desc(SimInventory.id))
-
-    result = await db.execute(query)
-    records = result.scalars().all()
-
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "SIM Inventory"
-    ws.append(["Batch #", "SIM Type", "Starting Serial", "Ending Serial", "Total Qty",
-               "Available Qty", "Supplier", "Exit Order No", "Status", "Purchase Date"])
-
-    for r in records:
-        ws.append([
-            r.batch_number, r.sim_type, r.starting_serial, r.ending_serial,
-            r.quantity, r.available_quantity, r.supplier,
-            r.exit_order_no, r.status, r.purchase_date,
-        ])
-
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-
-    from fastapi.responses import Response
-    return Response(
-        content=buf.getvalue(),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": "attachment; filename=sim_inventory.xlsx"},
     )

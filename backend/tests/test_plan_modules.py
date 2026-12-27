@@ -146,12 +146,12 @@ async def test_api_path_allowed_leaf_grant_opens_only_owned_page(db, house, plan
 
 async def test_api_path_allowed_shared_prefix_opens_any_leaf(db, house, plan):
     sub = await make_sub(db, house.id, plan, trial_days=0)
-    sub.package.allowed_modules = ["/sim-inventory"]
+    sub.package.allowed_modules = ["/sim-replacement"]
     await db.commit()
-    assert api_path_allowed(sub, "sim_management", "/api/v1/sim-inventory") is True
-    assert api_path_allowed(sub, "sim_management", "/api/v1/sim-replacement") is False
+    assert api_path_allowed(sub, "sim_management", "/api/v1/sim-replacement") is True
+    assert api_path_allowed(sub, "sim_management", "/api/v1/sim-inventory") is False
+    assert api_path_allowed(sub, "sim_management", "/api/v1/sim-products") is False
     assert api_path_allowed(sub, "sim_management", "/api/v1/ev-kit") is True
-    assert api_path_allowed(sub, "sim_management", "/api/v1/sim-products") is True
 
 
 async def test_api_path_allowed_unmapped_page_fail_closed(db, house, plan):

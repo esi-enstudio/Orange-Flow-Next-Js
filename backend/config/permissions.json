@@ -363,17 +363,6 @@
         "sim_replacement.import"
       ]
     },
-    "sim_inventory": {
-      "display_name": "SIM Inventory",
-      "permissions": [
-        "sim_inventory.view",
-        "sim_inventory.create",
-        "sim_inventory.edit",
-        "sim_inventory.delete",
-        "sim_inventory.export",
-        "sim_inventory.import"
-      ]
-    },
     "inventory": {
       "display_name": "Inventory & Stock",
       "permissions": [

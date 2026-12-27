@@ -255,7 +255,6 @@ export const navItems: NavItem[] = [
     icon: Smartphone,
     color: "text-indigo-500",
     children: [
-      { title: "SIM Inventory", translationKey: "nav.sim_inventory", href: "/sim-inventory", permission: "sim_inventory.view" },
       { title: "SIM Replacement", translationKey: "nav.sim_replacement", href: "/sim-replacement", permission: "sim_replacement.view" },
     ]
   },

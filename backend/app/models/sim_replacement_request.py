@@ -17,7 +17,6 @@ class SimReplacementRequest(Base):
     new_msisdn = Column(String(20))
     replacement_reason = Column(String(50))
     reason_details = Column(Text)
-    sim_inventory_id = Column(Integer, ForeignKey("sim_inventory.id"), nullable=True)
     ev_kit_id = Column(Integer, ForeignKey("ev_kit_inventory.id"), nullable=True)
     request_status = Column(String(50), default="pending", index=True)
     requested_by = Column(Integer, ForeignKey("users.id"), nullable=False)
@@ -52,5 +51,4 @@ class SimReplacementRequest(Base):
     issuer = relationship("User", foreign_keys=[issued_by])
     activator = relationship("User", foreign_keys=[activated_by])
     closer = relationship("User", foreign_keys=[closed_by])
-    sim_inventory = relationship("SimInventory")
     ev_kit = relationship("EvKitInventory", foreign_keys=[ev_kit_id])

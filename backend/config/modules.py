@@ -133,13 +133,9 @@ PATH_TO_MODULE: List[Tuple[str, Optional[str]]] = [
     ("/api/v1/sales", "field_sales"),
     ("/api/v1/finance", "finance"),
     ("/api/v1/ev-kit", "sim_management"),
-    ("/api/v1/sim-inventory", "sim_management"),
-    ("/api/v1/sim-products", "sim_management"),
     ("/api/v1/sim-replacement", "sim_management"),
     ("/api/sim-replacement", "sim_management"),
-    ("/api/sim-inventory", "sim_management"),
     ("/api/ev-kit", "sim_management"),
-    ("/api/sim-products", "sim_management"),
 
     ("/api/whatsapp", "connections"),
     ("/api/telegram", "connections"),
@@ -214,7 +210,7 @@ MODULE_LEAF_ROUTES: dict = {
         "/reports/damaged-stock",
     ),
     "report_builder": ("/reports/builder",),
-    "sim_management": ("/sim-inventory", "/sim-replacement"),
+    "sim_management": ("/sim-replacement",),
     "inventory": (
         "/inventory/receiving",
         "/inventory/mother-stock",
@@ -358,7 +354,6 @@ LEAF_TO_API_PREFIXES: dict = {
     "/finance/itopup": ("/api/v1/finance/itopup",),
 
     # ---- sim_management ----
-    "/sim-inventory": ("/api/v1/sim-inventory",),
     "/sim-replacement": ("/api/v1/sim-replacement",),
 
     # ---- performance ----
@@ -416,7 +411,7 @@ MODULE_SHARED_API_PREFIXES: dict = {
         "/api/v1/finance/employees",
         "/api/v1/finance/cash-accounts",
     ),
-    "sim_management": ("/api/v1/ev-kit", "/api/v1/sim-products"),
+    "sim_management": ("/api/v1/ev-kit",),
     "reports": ("/api/itopup-details", "/api/itopup-balance"),
     "zoom_in": ("/api/zoom-in/filter-options",),
 }

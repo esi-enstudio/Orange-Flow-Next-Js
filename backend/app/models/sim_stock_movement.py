@@ -9,7 +9,6 @@ class SimStockMovement(Base):
 
     id = Column(Integer, primary_key=True)
     house_id = Column(Integer, ForeignKey("houses.id"), nullable=False, index=True)
-    sim_inventory_id = Column(Integer, ForeignKey("sim_inventory.id"), nullable=True)
     request_id = Column(Integer, ForeignKey("sim_replacement_requests.id"), nullable=True)
     movement_type = Column(String(50), nullable=False)
     quantity = Column(Integer, nullable=False)
@@ -19,6 +18,5 @@ class SimStockMovement(Base):
     created_at = Column(DateTime, server_default=func.now())
 
     house = relationship("House")
-    sim_inventory = relationship("SimInventory")
     request = relationship("SimReplacementRequest")
     performer = relationship("User", foreign_keys=[performed_by])

@@ -147,7 +147,6 @@ export const MODULE_DISPLAY_OVERRIDES: Record<string, string> = {
   cv: "CV Management",
   recharge_dashboard: "Recharge Dashboard",
   sim_replacement: "SIM Replacement",
-  sim_inventory: "SIM Inventory",
   ev_kit: "EV Kit Inventory",
   itopup_balance: "iTopUp Balance",
   active_lso: "Active LSO Report",

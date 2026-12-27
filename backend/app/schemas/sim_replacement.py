@@ -47,7 +47,6 @@ class SimReplacementApprove(BaseModel):
 class SimReplacementIssue(BaseModel):
     new_sim_number: str = Field(..., min_length=1, max_length=100)
     new_msisdn: Optional[str] = Field(None, max_length=20)
-    sim_inventory_id: Optional[int] = Field(None, ge=1)
     ev_kit_id: Optional[int] = Field(None, ge=1)
 
 
@@ -74,7 +73,6 @@ class SimReplacementSchema(BaseModel):
     new_msisdn: Optional[str] = None
     replacement_reason: Optional[str] = None
     reason_details: Optional[str] = None
-    sim_inventory_id: Optional[int] = None
     ev_kit_id: Optional[int] = None
     request_status: str
     requested_by: int
