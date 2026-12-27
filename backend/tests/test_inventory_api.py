@@ -1,6 +1,7 @@
 """HTTP-level checks for /api/v1/inventory (routing, permissions, payloads)."""
 
 import asyncio
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -606,6 +607,65 @@ async def test_multi_product_issue_creates_one_line_per_product(api, db, data):
     house_summary = summary.json()["data"]["house"]
     assert house_summary["available"] == 0
     assert house_summary["assigned"] == 1
+
+
+async def test_issue_list_cursor_pagination_per_page_10(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(
+        data["house"], ("inventory.view",)
+    )
+    headers = {"X-House-ID": str(data["house"].id)}
+
+    for index in range(12):
+        db.add(
+            StockDocument(
+                house_id=data["house"].id,
+                document_no=f"ISS-CURSOR-{index + 1}",
+                document_type="issue",
+                status="posted",
+                employee_id=data["employee"].id,
+                business_date=date(2026, 12, 27),
+                total_quantity=index + 1,
+            )
+        )
+    await db.commit()
+
+    first = await client.get(
+        "/api/v1/inventory/issues",
+        headers=headers,
+        params={"per_page": 10},
+    )
+    assert first.status_code == 200, first.text
+    first_payload = first.json()
+    assert "no-store" in first.headers.get("cache-control", "")
+    assert len(first_payload["data"]) == 10
+    assert first_payload["pagination"]["per_page"] == 10
+    assert first_payload["pagination"]["has_next"] is True
+    assert first_payload["pagination"]["next_cursor"]
+
+    second = await client.get(
+        "/api/v1/inventory/issues",
+        headers=headers,
+        params={
+            "per_page": 10,
+            "cursor": first_payload["pagination"]["next_cursor"],
+        },
+    )
+    assert second.status_code == 200, second.text
+    assert len(second.json()["data"]) == 2
+    assert second.json()["pagination"]["has_next"] is False
+
+    previous = await client.get(
+        "/api/v1/inventory/issues",
+        headers=headers,
+        params={
+            "per_page": 10,
+            "cursor": second.json()["pagination"]["prev_cursor"],
+            "direction": "prev",
+        },
+    )
+    assert previous.status_code == 200, previous.text
+    assert len(previous.json()["data"]) == 10
 
 
 async def test_multi_product_receipt_accepts_same_quantities_across_products(api, db, data):

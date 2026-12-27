@@ -1160,7 +1160,7 @@ async def list_documents(
     *,
     house_id: int,
     document_type: str,
-    page: int,
+    page: int = 1,
     per_page: int,
     search: Optional[str] = None,
     status: Optional[str] = None,
@@ -1171,6 +1171,9 @@ async def list_documents(
     date_to: Optional[date] = None,
     sort_order: str = "desc",
     scope_employee_id: Optional[int] = None,
+    cursor: Optional[int] = None,
+    cursor_direction: str = "next",
+    cursor_pagination: bool = False,
 ) -> Tuple[List[StockDocument], int]:
     filters = [
         StockDocument.house_id == house_id,
@@ -1203,15 +1206,22 @@ async def list_documents(
         filters.append(StockDocument.business_date >= date_from)
     if date_to:
         filters.append(StockDocument.business_date <= date_to)
-
     total = (
         await db.execute(select(func.count(StockDocument.id)).where(*filters))
     ).scalar() or 0
 
+    if cursor is not None:
+        if cursor_direction == "prev":
+            filters.append(StockDocument.id > cursor)
+        else:
+            filters.append(StockDocument.id < cursor)
+
     ordering = (
         StockDocument.id.asc() if (sort_order or "desc").lower() == "asc" else StockDocument.id.desc()
     )
-    result = await db.execute(
+    if cursor is not None and cursor_direction == "prev":
+        ordering = StockDocument.id.desc()
+    query = (
         select(StockDocument)
         .options(
             selectinload(StockDocument.employee),
@@ -1219,9 +1229,14 @@ async def list_documents(
         )
         .where(*filters)
         .order_by(ordering)
-        .offset((page - 1) * per_page)
-        .limit(per_page)
     )
+    if cursor_pagination:
+        query = query.limit(per_page + 1)
+    elif cursor is None:
+        query = query.offset((page - 1) * per_page).limit(per_page)
+    else:
+        query = query.limit(per_page + 1)
+    result = await db.execute(query)
     return list(result.scalars().all()), total
 
 

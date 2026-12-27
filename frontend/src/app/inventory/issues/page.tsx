@@ -22,11 +22,11 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
-import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
+import { apiError, formatDate, formatTime, houseHeaders } from "@/components/inventory/helpers";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 import { DateRangePicker } from "@/components/date-picker";
 
-const PER_PAGE = 20;
+const PER_PAGE = 10;
 
 interface EmployeeOption {
   id: number;
@@ -90,12 +90,12 @@ interface IssueDetail extends IssueRow {
 }
 
 interface PaginationMeta {
-  page: number;
   per_page: number;
   total: number;
-  total_pages: number;
   has_next: boolean;
   has_prev: boolean;
+  next_cursor: number | null;
+  prev_cursor: number | null;
 }
 
 export default function StockIssuePage() {
@@ -106,7 +106,8 @@ export default function StockIssuePage() {
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState<IssueRow[]>([]);
   const [pagination, setPagination] = useState<PaginationMeta | null>(null);
-  const [page, setPage] = useState(1);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const [cursorDirection, setCursorDirection] = useState<"next" | "prev">("next");
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [employeeFilter, setEmployeeFilter] = useState("");
@@ -140,7 +141,20 @@ export default function StockIssuePage() {
     setEmployeeFilter(draftEmployeeFilter);
     setDateFrom(draftDateFrom);
     setDateTo(draftDateTo);
-    setPage(1);
+    setCursor(null);
+    setCursorDirection("next");
+    setFiltersOpen(false);
+  };
+
+  const resetFilters = () => {
+    setDraftEmployeeFilter("");
+    setDraftDateFrom("");
+    setDraftDateTo("");
+    setEmployeeFilter("");
+    setDateFrom("");
+    setDateTo("");
+    setCursor(null);
+    setCursorDirection("next");
     setFiltersOpen(false);
   };
 
@@ -166,14 +180,20 @@ export default function StockIssuePage() {
     }
     setLoading(true);
     try {
-      const params: Record<string, string | number> = { page, per_page: PER_PAGE };
+      const params: Record<string, string | number> = { per_page: PER_PAGE };
+      if (cursor) params.cursor = cursor;
+      if (cursorDirection !== "next") params.direction = cursorDirection;
       if (search) params.search = search;
       if (employeeFilter) params.employee_id = Number(employeeFilter);
       if (dateFrom) params.date_from = dateFrom;
       if (dateTo) params.date_to = dateTo;
       const res = await axios.get("/v1/inventory/issues", {
         params,
-        headers: houseHeaders(houseId),
+        headers: {
+          ...houseHeaders(houseId),
+          "Cache-Control": "no-cache",
+          Pragma: "no-cache",
+        },
       });
       setRows(res.data.data || []);
       setPagination(res.data.pagination || null);
@@ -182,7 +202,7 @@ export default function StockIssuePage() {
     } finally {
       setLoading(false);
     }
-  }, [houseId, page, search, employeeFilter, dateFrom, dateTo, t]);
+  }, [houseId, cursor, cursorDirection, search, employeeFilter, dateFrom, dateTo, t]);
 
   useEffect(() => {
     fetchIssues();
@@ -214,7 +234,10 @@ export default function StockIssuePage() {
   const handleSearch = (value: string) => {
     setSearch(value);
     if (searchTimer.current) clearTimeout(searchTimer.current);
-    searchTimer.current = setTimeout(() => setPage(1), 400);
+    searchTimer.current = setTimeout(() => {
+      setCursor(null);
+      setCursorDirection("next");
+    }, 400);
   };
 
   useEffect(() => {
@@ -226,7 +249,14 @@ export default function StockIssuePage() {
       setDraftDateFrom("");
       setDraftDateTo("");
       setFiltersOpen(false);
+      setCursor(null);
+      setCursorDirection("next");
     }
+  }, [houseId]);
+
+  useEffect(() => {
+    setCursor(null);
+    setCursorDirection("next");
   }, [houseId]);
 
   if (!hasPermission("inventory.view")) return <AccessDenied />;
@@ -345,14 +375,21 @@ export default function StockIssuePage() {
                       </tr>
                     </thead>
                     <tbody className="animate-pulse">
-                      {Array.from({ length: 5 }).map((_, rowIndex) => (
+                      {Array.from({ length: PER_PAGE }).map((_, rowIndex) => (
                         <tr key={rowIndex}>
                           {Array.from({ length: 8 }).map((_, colIndex) => (
                             <td
                               key={colIndex}
                               className="border border-gray-200 dark:border-slate-700 px-2 py-1"
                             >
-                              <div className="h-3 w-full max-w-[8rem] bg-gray-100 dark:bg-slate-800 rounded-md" />
+                              {colIndex === 2 || colIndex === 3 ? (
+                                <div className="space-y-1.5">
+                                  <div className="h-3 w-full max-w-[8rem] bg-gray-200 dark:bg-slate-700 rounded-md" />
+                                  <div className="h-2.5 w-20 max-w-[70%] bg-gray-100 dark:bg-slate-800 rounded-md" />
+                                </div>
+                              ) : (
+                                <div className="h-3 w-full max-w-[8rem] bg-gray-100 dark:bg-slate-800 rounded-md" />
+                              )}
                             </td>
                           ))}
                         </tr>
@@ -361,10 +398,10 @@ export default function StockIssuePage() {
                   </table>
                 </div>
                 <div className="lg:hidden divide-y divide-gray-100 dark:divide-slate-800">
-                  {Array.from({ length: 5 }).map((_, index) => (
+                  {Array.from({ length: PER_PAGE }).map((_, index) => (
                     <div
                       key={index}
-                      className="flex items-center gap-3 px-4 py-3 animate-pulse"
+                      className="flex min-h-11 items-center gap-3 px-3 py-3 animate-pulse"
                     >
                       <div className="min-w-0 flex-1 space-y-2">
                         <div className="h-3 w-32 bg-gray-200 dark:bg-slate-700 rounded" />
@@ -453,7 +490,10 @@ export default function StockIssuePage() {
                           {row.document_no || "—"}
                         </td>
                         <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-gray-600 dark:text-gray-300">
-                          {formatDate(row.business_date)}
+                          <p>{formatDate(row.business_date)}</p>
+                          <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                            {formatTime(row.created_at)}
+                          </p>
                         </td>
                         <td className="border border-gray-200 dark:border-slate-700 px-2 py-1">
                           <p className="font-medium text-gray-900 dark:text-gray-100">
@@ -526,6 +566,8 @@ export default function StockIssuePage() {
                             {row.itop_number ? ` • ${row.itop_number}` : ""}
                             {" • "}
                             {formatDate(row.business_date)}
+                            {" • "}
+                            {formatTime(row.created_at)}
                           </p>
                         </div>
                         <InventoryStatusBadge status={row.status} />
@@ -557,7 +599,7 @@ export default function StockIssuePage() {
                                 {t("inventory.common.date")}
                               </dt>
                               <dd className="text-gray-700 dark:text-gray-200">
-                                {formatDate(row.business_date)}
+                                {formatDate(row.business_date)} • {formatTime(row.created_at)}
                               </dd>
                             </div>
                             <div>
@@ -615,21 +657,33 @@ export default function StockIssuePage() {
             )}
           </div>
 
-          {pagination && pagination.total_pages > 1 ? (
+          {pagination && (pagination.has_prev || pagination.has_next) ? (
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
               <span className="text-center sm:text-left">
-                {pagination.page} / {pagination.total_pages} • {pagination.total}
+                {rows.length} / {pagination.total}
               </span>
               <div className="grid grid-cols-2 sm:flex gap-2">
                 <button
-                  onClick={() => setPage((value) => Math.max(1, value - 1))}
+                  onClick={() => {
+                    if (!pagination.prev_cursor) {
+                      setCursor(null);
+                      setCursorDirection("next");
+                      return;
+                    }
+                    setCursor(pagination.prev_cursor);
+                    setCursorDirection("prev");
+                  }}
                   disabled={!pagination.has_prev}
                   className="min-h-11 px-3 py-2 rounded-lg border border-gray-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
                   {t("inventory.common.previous")}
                 </button>
                 <button
-                  onClick={() => setPage((value) => value + 1)}
+                  onClick={() => {
+                    if (!pagination.next_cursor) return;
+                    setCursor(pagination.next_cursor);
+                    setCursorDirection("next");
+                  }}
                   disabled={!pagination.has_next}
                   className="min-h-11 px-3 py-2 rounded-lg border border-gray-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
@@ -703,14 +757,23 @@ export default function StockIssuePage() {
               </div>
 
               <div className="px-4 sm:px-5 py-4 border-t border-gray-100 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={applyFilters}
-                  className="w-full min-h-11 inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg text-sm font-semibold bg-primary-600 text-white hover:bg-primary-700 shadow-sm shadow-primary-600/25 cursor-pointer"
-                >
-                  <Search className="w-4 h-4" />
-                  {t("inventory.issues.apply_filters")}
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="min-h-11 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-gray-200 dark:border-slate-700 text-sm font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    {t("common.reset")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={applyFilters}
+                    className="min-h-11 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold bg-primary-600 text-white hover:bg-primary-700 shadow-sm shadow-primary-600/25 cursor-pointer"
+                  >
+                    <Search className="w-4 h-4" />
+                    {t("inventory.issues.apply_filters")}
+                  </button>
+                </div>
               </div>
             </motion.aside>
           </>
@@ -768,7 +831,7 @@ export default function StockIssuePage() {
                           {t("inventory.common.business_date")}
                         </th>
                         <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-gray-700 dark:text-gray-200">
-                          {formatDate(detail.business_date)}
+                          {formatDate(detail.business_date)} • {formatTime(detail.created_at)}
                         </td>
                       </tr>
                       <tr>

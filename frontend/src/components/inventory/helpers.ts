@@ -9,6 +9,22 @@ export function formatDate(value?: string | null): string {
   });
 }
 
+export function formatTime(value?: string | null): string {
+  if (!value) return "-";
+  const normalized =
+    /^[0-9T:\-.]+$/.test(value) && !/[zZ]|[+-]\d{2}:\d{2}$/.test(value)
+      ? `${value}+06:00`
+      : value;
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) return "-";
+  return parsed.toLocaleTimeString("en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+    timeZone: "Asia/Dhaka",
+  });
+}
+
 export function houseHeaders(houseId?: number): Record<string, string> {
   return houseId ? { "X-House-ID": String(houseId) } : {};
 }

@@ -630,11 +630,9 @@ export default function NewStockIssuePage() {
       // Follow the stock into the house it was issued from, otherwise the new
       // voucher would not be visible in the list workspace.
       if (selectedHouse?.id !== Number(houseId)) {
-        try {
-          await setSelectedHouse(Number(houseId));
-        } catch {
+        void setSelectedHouse(Number(houseId)).catch(() => {
           toast.error(t("inventory.issues.house_switch_failed"));
-        }
+        });
       }
       setIdempotencyKey(createIdempotencyKey());
       setItopupAmount("");
@@ -725,7 +723,7 @@ export default function NewStockIssuePage() {
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-3 sm:space-y-4">
-        <div className="grid grid-cols-1 gap-3 xl:grid-cols-3 xl:items-start">
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-3 xl:grid-rows-[auto_1fr] xl:items-start">
         <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 xl:col-span-2 xl:row-start-1">
           <div className="flex items-center gap-2 mb-3">
             <div className="w-8 h-8 rounded-lg bg-gray-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
@@ -835,28 +833,11 @@ export default function NewStockIssuePage() {
                 ) : null}
               </div>
 
-              <div className="md:col-span-2">
-                <label
-                  htmlFor="issue-notes"
-                  className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5"
-                >
-                  {t("inventory.common.notes")}
-                </label>
-                <textarea
-                  id="issue-notes"
-                  rows={2}
-                  maxLength={2000}
-                  value={notes}
-                  onChange={(event) => setNotes(event.target.value)}
-                  disabled={saving}
-                  className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
-                />
-              </div>
             </div>
           )}
         </section>
 
-          <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 xl:col-start-3 xl:row-start-1">
+          <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 xl:col-start-3 xl:row-start-1 xl:row-span-2">
             <div className="mb-3">
               <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
                 {t("inventory.issues.employee_stock_title")}
@@ -962,6 +943,18 @@ export default function NewStockIssuePage() {
                 </table>
               </div>
             )}
+            {employeeId && canViewITopUp ? (
+              <div className="mt-3 grid grid-cols-1 gap-2">
+                <div className="rounded-xl bg-gray-50 px-3 py-2.5 dark:bg-slate-800/50">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    {t("inventory.issues.itopup_rso_balance")}
+                  </p>
+                  <p className="mt-0.5 text-sm font-bold text-gray-900 dark:text-gray-100">
+                    {money(holderBalance)}
+                  </p>
+                </div>
+              </div>
+            ) : null}
           </section>
 
           {employeeId ? (
@@ -1359,6 +1352,26 @@ export default function NewStockIssuePage() {
           ) : null}
         </section>
           ) : null}
+        </div>
+
+        <div className="grid grid-cols-1 xl:grid-cols-3">
+          <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 xl:col-span-2">
+            <label
+              htmlFor="issue-notes"
+              className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5"
+            >
+              {t("inventory.common.notes")}
+            </label>
+            <textarea
+              id="issue-notes"
+              rows={3}
+              maxLength={2000}
+              value={notes}
+              onChange={(event) => setNotes(event.target.value)}
+              disabled={saving}
+              className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
+            />
+          </section>
         </div>
 
         <div className="flex flex-col gap-3">

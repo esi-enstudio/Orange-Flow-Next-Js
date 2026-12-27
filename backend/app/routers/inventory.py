@@ -749,8 +749,11 @@ async def permanently_delete_receipt(
 # --------------------------------------------------------------------------- #
 @router.get("/issues")
 async def list_issues(
+    response: Response,
     page: int = Query(1, ge=1),
-    per_page: int = Query(20, ge=1, le=100),
+    per_page: int = Query(10, ge=1, le=100),
+    cursor: Optional[int] = Query(None, ge=1),
+    direction: str = Query("next", pattern="^(next|prev)$"),
     search: Optional[str] = Query(None),
     employee_id: Optional[int] = Query(None),
     product_id: Optional[int] = Query(None),
@@ -760,6 +763,8 @@ async def list_issues(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(VIEW),
 ):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
     scope = svc.employee_scope_id(current_user)
     rows, total = await svc.list_documents(
         db,
@@ -773,11 +778,39 @@ async def list_issues(
         date_from=date_from,
         date_to=date_to,
         scope_employee_id=scope,
+        cursor=cursor,
+        cursor_direction=direction,
+        cursor_pagination=True,
     )
+    has_more = len(rows) > per_page
+    page_rows = rows[:per_page]
+    next_cursor = (
+        page_rows[-1].id
+        if page_rows and (has_more or direction == "prev")
+        else None
+    )
+    prev_cursor = (
+        page_rows[0].id
+        if cursor is not None and direction == "next" and page_rows
+        else None
+    )
+    has_prev = cursor is not None and direction == "next"
+    if direction == "prev":
+        has_prev = False
+        has_next = bool(page_rows)
+    else:
+        has_next = has_more
     return {
         "success": True,
-        "data": [_doc_out(doc) for doc in rows],
-        "pagination": _pagination(page, per_page, total),
+        "data": [_doc_out(doc) for doc in page_rows],
+        "pagination": {
+            "per_page": per_page,
+            "total": total,
+            "has_next": has_next,
+            "has_prev": has_prev,
+            "next_cursor": next_cursor,
+            "prev_cursor": prev_cursor,
+        },
     }
 
 
