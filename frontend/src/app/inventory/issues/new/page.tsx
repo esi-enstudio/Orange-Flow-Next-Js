@@ -319,8 +319,15 @@ export default function NewStockIssuePage() {
     setEmployeeStockError(false);
     axios
       .get("/v1/inventory/summary", {
-        headers: houseHeaders(Number(houseId)),
-        params: { employee_id: Number(employeeId) },
+        headers: {
+          ...houseHeaders(Number(houseId)),
+          "Cache-Control": "no-cache",
+          Pragma: "no-cache",
+        },
+        params: {
+          employee_id: Number(employeeId),
+          _ts: Date.now(),
+        },
       })
       .then((res) => {
         if (cancelled) return;
@@ -343,6 +350,23 @@ export default function NewStockIssuePage() {
       cancelled = true;
     };
   }, [houseId, employeeId, employeeStockRetry]);
+
+  const employeeStockTotalQuantity =
+    employeeStock?.products.reduce(
+      (sum, product) => sum + Number(product.good || 0),
+      0
+    ) ?? 0;
+
+  const employeeStockTotalAmount =
+    employeeStock?.products.reduce(
+      (sum, product) =>
+        sum +
+        Number(product.good || 0) *
+          (product.dd_lifting_price != null
+            ? Number(product.dd_lifting_price)
+            : 0),
+      0
+    ) ?? 0;
 
   const houseItems = useMemo(
     () =>
@@ -467,6 +491,7 @@ export default function NewStockIssuePage() {
     setLines((current) =>
       current.filter((line) => line.product.id !== productId)
     );
+
     if (editingProductId === productId) {
       setEditingProductId(null);
       setEditQuantity("");
@@ -700,7 +725,8 @@ export default function NewStockIssuePage() {
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-3 sm:space-y-4">
-        <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-3 xl:items-start">
+        <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 xl:col-span-2 xl:row-start-1">
           <div className="flex items-center gap-2 mb-3">
             <div className="w-8 h-8 rounded-lg bg-gray-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
               <Info className="w-4 h-4 text-gray-500 dark:text-gray-400" />
@@ -748,6 +774,12 @@ export default function NewStockIssuePage() {
                 selectedIds={employeeId ? [Number(employeeId)] : []}
                 onChange={(ids) => {
                   setEmployeeId(ids[0] != null ? String(ids[0]) : "");
+                  setLines([]);
+                  setDraftProductId("");
+                  setDraftQuantity("");
+                  setEditingProductId(null);
+                  setEditQuantity("");
+                  setItopupAmount("");
                   setFieldErrors((current) => ({
                     ...current,
                     employee_id: "",
@@ -824,8 +856,7 @@ export default function NewStockIssuePage() {
           )}
         </section>
 
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 lg:items-start">
-          <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+          <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 xl:col-start-3 xl:row-start-1">
             <div className="mb-3">
               <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
                 {t("inventory.issues.employee_stock_title")}
@@ -915,12 +946,26 @@ export default function NewStockIssuePage() {
                       </tr>
                     ))}
                   </tbody>
+                  <tfoot>
+                    <tr className="bg-gray-50 dark:bg-slate-800/60">
+                      <td className="border border-gray-200 px-2 py-2 font-bold text-gray-900 dark:border-slate-700 dark:text-gray-100">
+                        {t("inventory.issues.employee_stock_total")}
+                      </td>
+                      <td className="border border-gray-200 px-2 py-2 text-right font-bold tabular-nums text-gray-900 dark:border-slate-700 dark:text-gray-100">
+                        {employeeStockTotalQuantity.toLocaleString()}
+                      </td>
+                      <td className="border border-gray-200 px-2 py-2 text-right font-bold tabular-nums text-primary-700 dark:border-slate-700 dark:text-primary-300">
+                        {formatAmount(employeeStockTotalAmount)}
+                      </td>
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             )}
           </section>
 
-          <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+          {employeeId ? (
+          <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 xl:col-span-2 xl:row-start-2">
             <div className="flex items-center gap-2 mb-3">
               <div className="w-8 h-8 rounded-lg bg-gray-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
                 <Package className="w-4 h-4 text-gray-500 dark:text-gray-400" />
@@ -948,9 +993,11 @@ export default function NewStockIssuePage() {
                   }
                 }}
                 placeholder={
-                  houseId
-                    ? t("inventory.issues.products_placeholder")
-                    : t("inventory.issues.select_house_first")
+                  !employeeId
+                    ? t("inventory.common.select_employee")
+                    : houseId
+                      ? t("inventory.issues.products_placeholder")
+                      : t("inventory.issues.select_house_first")
                 }
                 searchPlaceholder={t("inventory.issues.product_search")}
                 emptyMessage={
@@ -961,7 +1008,7 @@ export default function NewStockIssuePage() {
                 noResultsMessage={t("inventory.issues.no_products_search")}
                 clearLabel={t("inventory.common.clear")}
                 error={fieldErrors.lines}
-                disabled={saving || !houseId || formLoading}
+                disabled={saving || !houseId || !employeeId || formLoading}
                 required
                 single
                 portal
@@ -993,7 +1040,7 @@ export default function NewStockIssuePage() {
                     if (addDraftLine()) focusAddProduct();
                   }
                 }}
-                disabled={saving || !houseId || formLoading}
+                disabled={saving || !houseId || !employeeId || formLoading}
                 placeholder={t("inventory.common.quantity")}
                 className="w-full h-11 lg:h-9 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
               />
@@ -1009,7 +1056,7 @@ export default function NewStockIssuePage() {
               onClick={() => {
                 if (addDraftLine()) focusAddProduct();
               }}
-              disabled={saving || !houseId || formLoading}
+              disabled={saving || !houseId || !employeeId || formLoading}
               className="inline-flex h-11 lg:h-9 w-full md:w-auto md:mt-[26px] items-center justify-center gap-1.5 rounded-xl bg-primary-600 px-4 text-sm font-semibold text-white hover:bg-primary-700 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
             >
               <Plus className="w-4 h-4" />
@@ -1250,69 +1297,69 @@ export default function NewStockIssuePage() {
               </>
             )}
           </div>
-        </section>
-        </div>
 
-        {canITopUp ? (
-          <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
-            <div className="mb-3">
-              <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
-                {t("inventory.issues.itopup_title")}
-              </h2>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                {t("inventory.issues.itopup_desc")}
-              </p>
-            </div>
+          {canITopUp ? (
+            <div className="mt-4 border-t border-gray-100 pt-4 dark:border-slate-800">
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 lg:items-start">
+                {canViewITopUp ? (
+                  <div className="rounded-xl border border-gray-200 p-3 dark:border-slate-700">
+                    <div className="grid grid-cols-1 gap-3">
+                      <div className="rounded-xl bg-gray-50 px-3 py-2.5 dark:bg-slate-800/50">
+                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                          {t("inventory.issues.itopup_mother_available")}
+                        </p>
+                        <p className="mt-0.5 text-sm font-bold text-gray-900 dark:text-gray-100">
+                          {money(motherBalance)}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-gray-50 px-3 py-2.5 dark:bg-slate-800/50">
+                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                          {t("inventory.issues.itopup_rso_balance")}
+                        </p>
+                        <p className="mt-0.5 text-sm font-bold text-gray-900 dark:text-gray-100">
+                          {money(holderBalance)}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
 
-            {canViewITopUp ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
-                <div className="rounded-xl bg-gray-50 dark:bg-slate-800/50 px-3 py-2.5">
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    {t("inventory.issues.itopup_mother_available")}
-                  </p>
-                  <p className="mt-0.5 text-sm font-bold text-gray-900 dark:text-gray-100">
-                    {money(motherBalance)}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-gray-50 dark:bg-slate-800/50 px-3 py-2.5">
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    {t("inventory.issues.itopup_holder_balance")}
-                  </p>
-                  <p className="mt-0.5 text-sm font-bold text-gray-900 dark:text-gray-100">
-                    {money(holderBalance)}
-                  </p>
+                <div
+                  className={`rounded-xl border border-gray-200 p-3 dark:border-slate-700 ${
+                    canViewITopUp ? "" : "lg:col-span-2"
+                  }`}
+                >
+                  <label
+                    htmlFor="issue-itopup-amount"
+                    className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5"
+                  >
+                    {t("inventory.issues.itopup_amount")}
+                  </label>
+                  <input
+                    id="issue-itopup-amount"
+                    type="number"
+                    inputMode="decimal"
+                    min={0}
+                    step="0.01"
+                    value={itopupAmount}
+                    onChange={(event) => {
+                      setItopupAmount(event.target.value);
+                      setFieldErrors((current) => ({
+                        ...current,
+                        itopup_amount: "",
+                      }));
+                    }}
+                    disabled={saving}
+                    className={`${inputClass} h-11 cursor-text disabled:opacity-50`}
+                  />
+                  <FieldError error={fieldErrors.itopup_amount} />
                 </div>
               </div>
-            ) : null}
-
-            <div>
-              <label
-                htmlFor="issue-itopup-amount"
-                className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5"
-              >
-                {t("inventory.issues.itopup_amount")}
-              </label>
-              <input
-                id="issue-itopup-amount"
-                type="number"
-                inputMode="decimal"
-                min={0}
-                step="0.01"
-                value={itopupAmount}
-                onChange={(event) => {
-                  setItopupAmount(event.target.value);
-                  setFieldErrors((current) => ({
-                    ...current,
-                    itopup_amount: "",
-                  }));
-                }}
-                disabled={saving}
-                className={`${inputClass} h-11 cursor-text disabled:opacity-50`}
-              />
-              <FieldError error={fieldErrors.itopup_amount} />
             </div>
-          </section>
-        ) : null}
+          ) : null}
+        </section>
+          ) : null}
+        </div>
 
         <div className="flex flex-col gap-3">
           <p className="text-[11px] text-gray-500 dark:text-gray-400">

@@ -4606,6 +4606,7 @@ export const translations = {
         itopup_amount: "iTopUp amount",
         itopup_mother_available: "Mother SIM available",
         itopup_holder_balance: "Current holder balance",
+        itopup_rso_balance: "RSO balance",
         itopup_invalid: "Enter a valid iTopUp amount (0 or more)",
         itopup_exceeds: "Only {available} is available on the mother SIM",
         guide: {
@@ -12105,6 +12106,7 @@ employees: "Employees",
         itopup_amount: "আইটপআপ পরিমাণ",
         itopup_mother_available: "মাদার সিমে আছে",
         itopup_holder_balance: "বর্তমান হোল্ডার ব্যালেন্স",
+        itopup_rso_balance: "আর এস ও ব্যালেন্স",
         itopup_invalid: "সঠিক আইটপআপ পরিমাণ দিন (০ বা বেশি)",
         itopup_exceeds: "মাদার সিমে আছে মাত্র {available}",
         guide: {
