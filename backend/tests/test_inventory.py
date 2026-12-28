@@ -413,6 +413,57 @@ async def test_rejected_return_keeps_employee_balance(db, setup):
     assert emp.quantity == 1
 
 
+async def test_reject_return_keeps_employee_balance_and_records_rejector(db, setup):
+    await _receive_and_post_qty(db, setup, 1)
+    await svc.issue_stock(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=IssueCreate(employee_id=setup["rso"].id, product_id=setup["sim"].id, quantity=1),
+    )
+    ret = await svc.create_return(
+        db,
+        house_id=setup["house"].id,
+        user_id=1,
+        data=ReturnCreate(employee_id=setup["rso"].id, product_id=setup["sim"].id, quantity=1),
+    )
+    await db.commit()
+
+    rejected = await svc.reject_return(
+        db,
+        house_id=setup["house"].id,
+        doc_id=ret.id,
+        user_id=99,
+        reason="Wrong product",
+    )
+    await db.commit()
+    assert rejected.status == "rejected"
+    assert rejected.rejected_by == 99
+    assert rejected.rejected_at is not None
+    assert rejected.reject_reason == "Wrong product"
+
+    house = await _balance(db, setup["house"].id, setup["sim"].id, "house")
+    emp = await _balance(
+        db,
+        setup["house"].id,
+        setup["sim"].id,
+        f"employee:{setup['rso'].id}",
+        employee_id=setup["rso"].id,
+    )
+    assert house.quantity == 0
+    assert emp.quantity == 1
+
+    with pytest.raises(HTTPException) as exc:
+        await svc.reject_return(
+            db,
+            house_id=setup["house"].id,
+            doc_id=ret.id,
+            user_id=100,
+            reason="Again",
+        )
+    assert exc.value.detail["code"] == "INVALID_STATUS"
+
+
 async def test_sold_quantity_cannot_be_returned(db, setup):
     await _receive_and_post_qty(db, setup, 1)
     await svc.issue_stock(

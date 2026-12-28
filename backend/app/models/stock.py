@@ -102,6 +102,9 @@ class StockDocument(Base):
     posted_at = Column(DateTime, nullable=True)
     verified_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     verified_at = Column(DateTime, nullable=True)
+    rejected_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    rejected_at = Column(DateTime, nullable=True)
+    reject_reason = Column(String(500), nullable=True)
     created_at = Column(DateTime, default=now_naive)
     updated_at = Column(DateTime, default=now_naive, onupdate=now_naive)
     is_deleted = Column(Boolean, nullable=False, default=False, index=True)
@@ -110,6 +113,8 @@ class StockDocument(Base):
 
     house = relationship("House")
     employee = relationship("Employee")
+    verified_by_user = relationship("User", foreign_keys=[verified_by])
+    rejected_by_user = relationship("User", foreign_keys=[rejected_by])
     lines = relationship(
         "StockDocumentLine", back_populates="document", cascade="all, delete-orphan"
     )

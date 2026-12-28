@@ -25,6 +25,57 @@ export function formatTime(value?: string | null): string {
   });
 }
 
+export interface EmployeeLabelSource {
+  id: number;
+  employee_name?: string | null;
+  dms_code?: string | null;
+  employee_type?: string | null;
+  itop_number?: string | null;
+  pool_number?: string | null;
+}
+
+export type EmployeeGroupKey = "rso" | "bp" | "other";
+
+/** RSOs are identified by their iTop number, BPs by their pool number. */
+export function employeeNumber(
+  employee: EmployeeLabelSource
+): string | null {
+  const type = (employee.employee_type || "").trim().toLowerCase();
+  if (type === "rso") return employee.itop_number || null;
+  if (type === "bp") return employee.pool_number || null;
+  return null;
+}
+
+/** Native select option text: "Rso · Name · 123" / "Bp · Name · 123". */
+export function employeeOptionLabel(employee: EmployeeLabelSource): string {
+  const type = (employee.employee_type || "").trim().toLowerCase();
+  const typeLabel =
+    type && type !== "unknown"
+      ? type.charAt(0).toUpperCase() + type.slice(1)
+      : "";
+  const name =
+    employee.employee_name || employee.dms_code || `#${employee.id}`;
+  const digits = (employeeNumber(employee) || "").replace(/\D/g, "");
+  const last3 = digits ? digits.slice(-3) : "";
+  return [typeLabel, name, last3].filter(Boolean).join(" · ");
+}
+
+/** Split employees into RSO / BP / Other groups for a native select. */
+export function groupEmployeesByType<T extends EmployeeLabelSource>(
+  employees: T[]
+): { key: EmployeeGroupKey; items: T[] }[] {
+  const buckets: Record<EmployeeGroupKey, T[]> = { rso: [], bp: [], other: [] };
+  for (const employee of employees) {
+    const type = (employee.employee_type || "").trim().toLowerCase();
+    if (type === "rso") buckets.rso.push(employee);
+    else if (type === "bp") buckets.bp.push(employee);
+    else buckets.other.push(employee);
+  }
+  return (["rso", "bp", "other"] as const)
+    .filter((key) => buckets[key].length > 0)
+    .map((key) => ({ key, items: buckets[key] }));
+}
+
 export function houseHeaders(houseId?: number): Record<string, string> {
   return houseId ? { "X-House-ID": String(houseId) } : {};
 }

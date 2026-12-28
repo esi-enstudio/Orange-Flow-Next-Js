@@ -21,6 +21,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models.employee import Employee
 from app.models.product import Product
+from app.models.user import User
 from app.models.stock import (
     InventoryLedger,
     ProductBatch,
@@ -145,6 +146,8 @@ async def _idempotent_document(
         select(StockDocument)
         .options(
             selectinload(StockDocument.employee),
+            selectinload(StockDocument.verified_by_user),
+            selectinload(StockDocument.rejected_by_user),
             selectinload(StockDocument.lines).selectinload(StockDocumentLine.product),
         )
         .where(
@@ -205,6 +208,8 @@ async def _get_document(
         select(StockDocument)
         .options(
             selectinload(StockDocument.employee),
+            selectinload(StockDocument.verified_by_user),
+            selectinload(StockDocument.rejected_by_user),
             selectinload(StockDocument.lines).selectinload(StockDocumentLine.product),
         )
         .where(
@@ -636,29 +641,69 @@ async def create_return(
     if existing:
         return existing
 
-    product = await get_active_product(db, data.product_id)
     employee = await get_active_employee(db, house_id, data.employee_id)
-    quantity = int(data.quantity or 0)
-    if quantity <= 0:
-        _error(400, "VALIDATION_ERROR", "Quantity must be greater than zero", {"quantity": "Quantity must be greater than zero"})
+    raw_lines = _issue_input_lines(data)
+    if not raw_lines:
+        _error(
+            400,
+            "VALIDATION_ERROR",
+            "Quantity must be greater than zero",
+            {"quantity": "Quantity must be greater than zero"},
+        )
+
+    product_order: list[int] = []
+    quantities_by_product: dict[int, int] = {}
+    requested_product_ids = list(dict.fromkeys(int(raw["product_id"]) for raw in raw_lines))
+    product_rows = (
+        await db.execute(select(Product).where(Product.id.in_(requested_product_ids)))
+    ).scalars().all()
+    product_lookup = {product.id: product for product in product_rows}
+
+    for raw in raw_lines:
+        product_id = int(raw["product_id"])
+        product = product_lookup.get(product_id)
+        if not product:
+            _error(404, "NOT_FOUND", "Product not found", {"product_id": "Product not found"})
+        if (product.status or "").lower() != "active":
+            _error(
+                400,
+                "PRODUCT_INACTIVE",
+                "Product is inactive",
+                {"product_id": "This product is inactive"},
+            )
+        quantity = int(raw.get("quantity") or 0)
+        if quantity <= 0:
+            _error(
+                400,
+                "VALIDATION_ERROR",
+                "Quantity must be greater than zero",
+                {"quantity": "Quantity must be greater than zero"},
+            )
+        if product_id not in quantities_by_product:
+            product_order.append(product_id)
+            quantities_by_product[product_id] = 0
+        quantities_by_product[product_id] += quantity
 
     emp_key = (
         f"employee_damaged:{employee.id}"
         if return_kind == "damaged"
         else f"employee:{employee.id}"
     )
-    balance = await get_stock_balance(
-        db, house_id, product.id, emp_key, employee_id=employee.id, for_update=True
-    )
-    available = (balance.quantity if balance else 0)
-    if available < quantity:
-        _error(
-            409,
-            "INSUFFICIENT_STOCK",
-            "Insufficient stock",
-            {"quantity": f"Need {quantity - available} more unit(s)"},
+    for product_id in product_order:
+        quantity = quantities_by_product[product_id]
+        balance = await get_stock_balance(
+            db, house_id, product_id, emp_key, employee_id=employee.id, for_update=True
         )
+        available = (balance.quantity if balance else 0)
+        if available < quantity:
+            _error(
+                409,
+                "INSUFFICIENT_STOCK",
+                "Insufficient stock",
+                {"quantity": f"Need {quantity - available} more unit(s)"},
+            )
 
+    total_quantity = sum(quantities_by_product.values())
     business_date = resolve_business_date(data.business_date)
     doc = StockDocument(
         house_id=house_id,
@@ -667,7 +712,7 @@ async def create_return(
         status="submitted",
         employee_id=employee.id,
         business_date=business_date,
-        total_quantity=quantity,
+        total_quantity=total_quantity,
         notes=data.notes,
         reason=data.reason,
         idempotency_key=data.idempotency_key,
@@ -681,7 +726,14 @@ async def create_return(
         _error(409, "DUPLICATE_DOCUMENT", "This return voucher already exists")
     await _finalize_document_no(db, doc)
 
-    db.add(StockDocumentLine(document_id=doc.id, product_id=product.id, quantity=quantity))
+    for product_id in product_order:
+        db.add(
+            StockDocumentLine(
+                document_id=doc.id,
+                product_id=product_id,
+                quantity=quantities_by_product[product_id],
+            )
+        )
     await db.flush()
     return await _get_document(db, house_id, doc.id)
 
@@ -881,6 +933,42 @@ async def verify_return(
     doc.status = "verified"
     doc.verified_by = user_id
     doc.verified_at = now
+    doc.rejected_by = None
+    doc.rejected_at = None
+    doc.reject_reason = None
+    if user_id is not None:
+        doc.verified_by_user = await db.get(User, user_id)
+    doc.rejected_by_user = None
+    await db.flush()
+    return doc
+
+
+async def reject_return(
+    db: AsyncSession,
+    *,
+    house_id: int,
+    doc_id: int,
+    user_id: Optional[int],
+    reason: Optional[str] = None,
+) -> StockDocument:
+    """Reject a submitted return as a whole voucher.
+
+    Stock stays where it is (with the employee); no ledger row or balance
+    change is made. The rejecting user, time and reason are recorded.
+    """
+    doc = await _get_document(db, house_id, doc_id, doc_type="return", for_update=True)
+    if doc.status != "submitted":
+        _error(400, "INVALID_STATUS", "Only a submitted return can be rejected")
+    now = now_naive()
+    doc.status = "rejected"
+    doc.rejected_by = user_id
+    doc.rejected_at = now
+    doc.reject_reason = (reason or "").strip() or None
+    doc.verified_by = None
+    doc.verified_at = None
+    doc.verified_by_user = None
+    if user_id is not None:
+        doc.rejected_by_user = await db.get(User, user_id)
     await db.flush()
     return doc
 
@@ -1033,6 +1121,7 @@ async def stock_summary(
                 "product_id": pid,
                 "product_name": meta["product_name"],
                 "product_code": meta["product_code"],
+                "category": meta["category"],
                 "good": 0,
                 "damaged": 0,
                 "replacement": 0,
@@ -1225,6 +1314,8 @@ async def list_documents(
         select(StockDocument)
         .options(
             selectinload(StockDocument.employee),
+            selectinload(StockDocument.verified_by_user),
+            selectinload(StockDocument.rejected_by_user),
             selectinload(StockDocument.lines).selectinload(StockDocumentLine.product),
         )
         .where(*filters)

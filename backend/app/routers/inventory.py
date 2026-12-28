@@ -32,6 +32,7 @@ from app.schemas.stock import (
     IssueCreate,
     ReceiptCreate,
     ReturnCreate,
+    ReturnRejectRequest,
     ReturnVerifyRequest,
 )
 from app.services import inventory_service as svc
@@ -243,6 +244,8 @@ def _doc_out(doc: StockDocument) -> dict:
     line = doc.lines[0] if doc.lines else None
     product = getattr(line, "product", None)
     employee = doc.employee
+    verifier = getattr(doc, "verified_by_user", None)
+    rejector = getattr(doc, "rejected_by_user", None)
     return {
         "id": doc.id,
         "document_no": doc.document_no,
@@ -283,7 +286,19 @@ def _doc_out(doc: StockDocument) -> dict:
         ],
         "created_at": doc.created_at.isoformat() if doc.created_at else None,
         "posted_at": doc.posted_at.isoformat() if doc.posted_at else None,
+        "verified_by": doc.verified_by,
+        "verified_by_name": (
+            getattr(verifier, "name", None)
+            or getattr(verifier, "username", None)
+        ),
         "verified_at": doc.verified_at.isoformat() if doc.verified_at else None,
+        "rejected_by": doc.rejected_by,
+        "rejected_by_name": (
+            getattr(rejector, "name", None)
+            or getattr(rejector, "username", None)
+        ),
+        "rejected_at": doc.rejected_at.isoformat() if doc.rejected_at else None,
+        "reject_reason": doc.reject_reason,
     }
 
 
@@ -943,6 +958,12 @@ async def create_return(
             status_code=403,
             detail="You do not have permission to perform this action.",
         )
+    scope = svc.employee_scope_id(current_user)
+    if scope is not None and payload.employee_id != scope:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only create a return for your own stock",
+        )
     doc = await svc.create_return(
         db,
         house_id=house_id,
@@ -994,6 +1015,12 @@ async def verify_return(
             status_code=403,
             detail="You do not have permission to perform this action.",
         )
+    profile = getattr(current_user, "employee_profile", None)
+    if profile is not None and existing.employee_id == profile.id:
+        raise HTTPException(
+            status_code=403,
+            detail="You cannot approve your own return",
+        )
     doc = await svc.verify_return(
         db,
         house_id=house_id,
@@ -1016,7 +1043,70 @@ async def verify_return(
         action="approve",
         record_id=doc.id,
         record_identifier=doc.document_no,
-        new_values={"status": doc.status, "quantities": counts},
+        new_values={
+            "status": doc.status,
+            "quantities": counts,
+            "verified_by": current_user.id,
+            "verified_by_name": current_user.name or current_user.username,
+        },
+        request=request,
+    )
+    return {"success": True, "data": _doc_out(doc)}
+
+
+@router.post("/returns/{doc_id}/reject")
+async def reject_return(
+    doc_id: int,
+    payload: ReturnRejectRequest,
+    request: Request,
+    house_id: int = Depends(require_house_context),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(
+        has_any_permission(["inventory.verify", "inventory.damaged.verify"])
+    ),
+):
+    existing = await svc.document_detail(db, house_id=house_id, doc_id=doc_id)
+    if existing.document_type != "return":
+        raise HTTPException(status_code=404, detail="Document not found")
+    needed = (
+        "inventory.damaged.verify"
+        if (existing.return_kind or "good") == "damaged"
+        else "inventory.verify"
+    )
+    if not user_has_permission(current_user, needed):
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to perform this action.",
+        )
+    profile = getattr(current_user, "employee_profile", None)
+    if profile is not None and existing.employee_id == profile.id:
+        raise HTTPException(
+            status_code=403,
+            detail="You cannot reject your own return",
+        )
+    doc = await svc.reject_return(
+        db,
+        house_id=house_id,
+        doc_id=doc_id,
+        user_id=current_user.id,
+        reason=payload.reason,
+    )
+    await db.commit()
+    await log_activity(
+        db,
+        user_id=current_user.id,
+        user_name=current_user.name,
+        module="inventory",
+        action="reject",
+        record_id=doc.id,
+        record_identifier=doc.document_no,
+        new_values={
+            "status": doc.status,
+            "rejected_by": current_user.id,
+            "rejected_by_name": current_user.name or current_user.username,
+            "reason": doc.reject_reason,
+            "return_kind": existing.return_kind or "good",
+        },
         request=request,
     )
     return {"success": True, "data": _doc_out(doc)}

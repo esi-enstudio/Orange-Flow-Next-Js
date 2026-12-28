@@ -69,15 +69,33 @@ class IssueCreate(BaseModel):
         raise ValueError("Send either `lines`, `product_id` with `quantity`, or `itopup_amount`")
 
 
-class ReturnCreate(BaseModel):
-    employee_id: int
+class ReturnLineCreate(BaseModel):
+    """One product (with quantity) inside a multi-product return."""
+
     product_id: int
     quantity: int = Field(..., gt=0)
+
+
+class ReturnCreate(BaseModel):
+    # Legacy single-product payload. Kept for old clients; new clients should
+    # send `lines` so one employee can return several products at once.
+    employee_id: int
+    product_id: Optional[int] = None
+    quantity: Optional[int] = Field(None, gt=0)
+    lines: Optional[List[ReturnLineCreate]] = Field(None, min_length=1, max_length=100)
     business_date: Optional[date] = None
     reason: Optional[str] = Field(None, max_length=255)
     notes: Optional[str] = Field(None, max_length=2000)
     idempotency_key: Optional[str] = Field(None, max_length=120)
     return_kind: Literal["good", "damaged"] = "good"
+
+    @model_validator(mode="after")
+    def _require_product_lines(self):
+        if self.lines:
+            return self
+        if self.product_id and self.quantity is not None:
+            return self
+        raise ValueError("Send either `lines` or `product_id` with `quantity`")
 
 
 class ReturnVerifyLine(BaseModel):
@@ -90,3 +108,7 @@ class ReturnVerifyLine(BaseModel):
 class ReturnVerifyRequest(BaseModel):
     lines: List[ReturnVerifyLine] = Field(..., min_length=1, max_length=5000)
     notes: Optional[str] = Field(None, max_length=2000)
+
+
+class ReturnRejectRequest(BaseModel):
+    reason: Optional[str] = Field(None, max_length=500)

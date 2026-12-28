@@ -21,23 +21,65 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
-import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
+import {
+  apiError,
+  employeeOptionLabel,
+  formatDate,
+  groupEmployeesByType,
+  houseHeaders,
+} from "@/components/inventory/helpers";
 
 const PER_PAGE = 20;
 const TODAY = new Date().toISOString().slice(0, 10);
 
-interface ProductOption {
+interface HouseOption {
   id: number;
-  product_name: string;
+  name: string;
+  code: string;
+  display_name?: string;
+}
+
+interface EmployeeReturnProduct {
+  product_id: number;
+  product_name?: string | null;
   product_code?: string | null;
-  category: string;
+  category?: string | null;
+  good: number;
+  damaged: number;
+  replacement: number;
+  total: number;
+}
+
+interface EmployeeReturnStock {
+  employee_id: number;
+  products: EmployeeReturnProduct[];
+}
+
+// Known categories keep a stable, business-first order; anything else follows
+// in alphabetical order after them.
+const CATEGORY_ORDER = ["sim", "scratch card", "device", "other"];
+
+function categoryLabelKey(category: string): string {
+  return category
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function parsedQuantity(raw: string): number {
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : 0;
 }
 
 interface EmployeeOption {
   id: number;
   employee_name?: string | null;
+  dms_code?: string | null;
   employee_type?: string | null;
-  assigned_count: number;
+  itop_number?: string | null;
+  pool_number?: string | null;
+  house_id?: number | null;
+  assigned_count?: number;
 }
 
 interface ReturnLine {
@@ -54,10 +96,19 @@ interface ReturnRow {
   document_no: string | null;
   status: string;
   business_date?: string | null;
+  product_id?: number | null;
   product_name?: string | null;
+  employee_id?: number | null;
   employee_name?: string | null;
   dms_code?: string | null;
   total_quantity: number;
+  verified_by?: number | null;
+  verified_by_name?: string | null;
+  verified_at?: string | null;
+  rejected_by?: number | null;
+  rejected_by_name?: string | null;
+  rejected_at?: string | null;
+  reject_reason?: string | null;
   created_at?: string | null;
 }
 
@@ -105,14 +156,29 @@ export default function StockReturnsPage() {
   const [employeeFilter, setEmployeeFilter] = useState("");
   const [expandedId, setExpandedId] = useState<number | null>(null);
 
-  const [products, setProducts] = useState<ProductOption[]>([]);
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
+
+  // House picker inside the create-return modal.
+  const [houses, setHouses] = useState<HouseOption[]>([]);
+  const [selfEmployee, setSelfEmployee] = useState<EmployeeOption | null>(null);
+  const [formEmployees, setFormEmployees] = useState<EmployeeOption[]>([]);
+  const [formListsLoading, setFormListsLoading] = useState(false);
+  const [employeeStock, setEmployeeStock] = useState<EmployeeReturnStock | null>(null);
+  const [employeeStockLoading, setEmployeeStockLoading] = useState(false);
+  const [returnQty, setReturnQty] = useState<Record<number, string>>({});
+  const formEmployeeGroups = useMemo(
+    () =>
+      groupEmployeesByType(formEmployees).map((group) => ({
+        ...group,
+        label: t(`inventory.common.employee_groups.${group.key}`),
+      })),
+    [formEmployees, t]
+  );
   const [showCreate, setShowCreate] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({
+    house_id: "",
     employee_id: "",
-    product_id: "",
-    quantity: "",
     business_date: TODAY,
     reason: "",
     notes: "",
@@ -125,10 +191,25 @@ export default function StockReturnsPage() {
   const [splits, setSplits] = useState<Record<number, VerifySplit>>({});
   const [verifyNotes, setVerifyNotes] = useState("");
   const [verifying, setVerifying] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const [showRejectBox, setShowRejectBox] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
 
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const canReturn = hasPermission("inventory.return");
   const canVerify = hasPermission("inventory.verify");
+  // RSO/BP users are locked to their own employee record for returns.
+  const lockedSelfEmployee = useMemo(() => {
+    const type = (selfEmployee?.employee_type || "").trim().toLowerCase();
+    return selfEmployee && (type === "rso" || type === "bp")
+      ? selfEmployee
+      : null;
+  }, [selfEmployee]);
+  const isOwnReturn = useCallback(
+    (doc: { employee_id?: number | null }) =>
+      Boolean(selfEmployee && doc.employee_id === selfEmployee.id),
+    [selfEmployee]
+  );
 
   const fetchReturns = useCallback(async () => {
     if (!houseId) {
@@ -161,40 +242,229 @@ export default function StockReturnsPage() {
   useEffect(() => {
     if (!houseId) return;
     axios
-      .get("/v1/inventory/products", { headers: houseHeaders(houseId) })
-      .then((res) => setProducts(res.data.data || []))
-      .catch(() => setProducts([]));
-    axios
       .get("/v1/inventory/employees", { headers: houseHeaders(houseId) })
       .then((res) => setEmployees(res.data.data || []))
       .catch(() => setEmployees([]));
   }, [houseId]);
 
+  // Accessible houses for the create modal picker.
+  useEffect(() => {
+    if (!canReturn) return;
+    let cancelled = false;
+    axios
+      .get("/houses/accessible")
+      .then((res) => {
+        if (!cancelled) setHouses(Array.isArray(res.data) ? res.data : []);
+      })
+      .catch(() => {
+        if (!cancelled) setHouses([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canReturn]);
+
+  // When the logged-in user is linked to an employee, pre-select that employee.
+  useEffect(() => {
+    if (!canReturn) return;
+    let cancelled = false;
+    axios
+      .get("/employees/me")
+      .then((res) => {
+        if (!cancelled && res.data?.id) setSelfEmployee(res.data);
+      })
+      .catch(() => {
+        if (!cancelled) setSelfEmployee(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canReturn]);
+
+  // Employees follow the house picked inside the modal.
+  useEffect(() => {
+    if (!showCreate || !form.house_id) {
+      setFormEmployees([]);
+      setFormListsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const headers = houseHeaders(Number(form.house_id));
+    setFormListsLoading(true);
+    axios
+      .get("/v1/inventory/employees", { headers })
+      .then((res) => {
+        if (cancelled) return;
+        setFormEmployees(res.data.data || []);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setFormEmployees([]);
+      })
+      .finally(() => {
+        if (!cancelled) setFormListsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showCreate, form.house_id]);
+
+  // Selected employee's current stock (good units) for the return grid.
+  useEffect(() => {
+    if (!showCreate || !form.house_id || !form.employee_id) {
+      setEmployeeStock(null);
+      setEmployeeStockLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setEmployeeStockLoading(true);
+    axios
+      .get("/v1/inventory/summary", {
+        headers: {
+          ...houseHeaders(Number(form.house_id)),
+          "Cache-Control": "no-cache",
+          Pragma: "no-cache",
+        },
+        params: {
+          employee_id: Number(form.employee_id),
+          _ts: Date.now(),
+        },
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const rows: EmployeeReturnStock[] = res.data?.data?.by_employee ?? [];
+        setEmployeeStock(
+          rows.find((row) => row.employee_id === Number(form.employee_id)) ?? null
+        );
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setEmployeeStock(null);
+      })
+      .finally(() => {
+        if (!cancelled) setEmployeeStockLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showCreate, form.house_id, form.employee_id]);
+
   const resetForm = () => {
+    const defaultHouse = selfEmployee?.house_id
+      ? String(selfEmployee.house_id)
+      : selectedHouse?.id
+        ? String(selectedHouse.id)
+        : "";
     setForm({
-      employee_id: "",
-      product_id: "",
-      quantity: "",
+      house_id: defaultHouse,
+      employee_id: selfEmployee ? String(selfEmployee.id) : "",
       business_date: TODAY,
       reason: "",
       notes: "",
     });
+    setReturnQty({});
+    setEmployeeStock(null);
     setFormError(null);
     setFieldErrors({});
   };
 
+  // If the employee profile finishes loading after the modal opens, fill it.
+  useEffect(() => {
+    if (!showCreate || !selfEmployee) return;
+    setForm((current) => {
+      if (current.employee_id) return current;
+      return {
+        ...current,
+        house_id: selfEmployee.house_id
+          ? String(selfEmployee.house_id)
+          : current.house_id,
+        employee_id: String(selfEmployee.id),
+      };
+    });
+  }, [showCreate, selfEmployee]);
+
+  const returnProducts = useMemo(
+    () =>
+      (employeeStock?.products ?? []).filter(
+        (product) => Number(product.good || 0) > 0
+      ),
+    [employeeStock]
+  );
+
+  const returnProductGroups = useMemo(() => {
+    const groups = new Map<string, EmployeeReturnProduct[]>();
+    for (const product of returnProducts) {
+      const category = (product.category || "other").trim() || "other";
+      const list = groups.get(category);
+      if (list) list.push(product);
+      else groups.set(category, [product]);
+    }
+    const orderIndex = (category: string) => {
+      const index = CATEGORY_ORDER.indexOf(category.toLowerCase());
+      return index === -1 ? CATEGORY_ORDER.length : index;
+    };
+    return Array.from(groups.entries())
+      .sort(([a], [b]) => {
+        const diff = orderIndex(a) - orderIndex(b);
+        return diff !== 0 ? diff : a.localeCompare(b);
+      })
+      .map(([category, items]) => ({
+        category,
+        products: [...items].sort((a, b) =>
+          (a.product_name || "").localeCompare(b.product_name || "")
+        ),
+      }));
+  }, [returnProducts]);
+
+  const categoryLabel = (category: string) => {
+    const key = `inventory.common.product_categories.${categoryLabelKey(category)}`;
+    const label = t(key);
+    return label === key ? category : label;
+  };
+
+  const selectedReturnLines = useMemo(
+    () =>
+      returnProducts
+        .map((product) => ({
+          product,
+          raw: (returnQty[product.product_id] ?? "").trim(),
+        }))
+        .filter((item) => item.raw !== ""),
+    [returnProducts, returnQty]
+  );
+
+  const totalReturnQuantity = useMemo(
+    () =>
+      selectedReturnLines.reduce(
+        (sum, item) => sum + parsedQuantity(item.raw),
+        0
+      ),
+    [selectedReturnLines]
+  );
+
   const submitReturn = async () => {
     setFormError(null);
     const errors: Record<string, string> = {};
-    const quantity = Number((form.quantity || "").trim());
+    if (!form.house_id) {
+      errors.house_id = t("inventory.common.required_house");
+    }
     if (!form.employee_id) {
       errors.employee_id = t("inventory.common.required_return_employee");
     }
-    if (!form.product_id) {
-      errors.product_id = t("inventory.common.required_return_product");
+    if (selectedReturnLines.length === 0) {
+      errors.lines = t("inventory.common.required_return_product");
     }
-    if (!form.quantity.trim() || !Number.isInteger(quantity) || quantity <= 0) {
-      errors.quantity = t("inventory.common.invalid_quantity");
+    for (const { product, raw } of selectedReturnLines) {
+      const quantity = Number(raw);
+      const available = Number(product.good || 0);
+      if (!Number.isInteger(quantity) || quantity <= 0) {
+        errors[`qty_${product.product_id}`] = t("inventory.common.invalid_quantity");
+      } else if (quantity > available) {
+        errors[`qty_${product.product_id}`] = t(
+          "inventory.common.insufficient_quantity",
+          { available }
+        );
+      }
     }
     if (Object.keys(errors).length) {
       setFieldErrors(errors);
@@ -207,13 +477,15 @@ export default function StockReturnsPage() {
         "/v1/inventory/returns",
         {
           employee_id: Number(form.employee_id),
-          product_id: Number(form.product_id),
-          quantity,
+          lines: selectedReturnLines.map(({ product, raw }) => ({
+            product_id: product.product_id,
+            quantity: Number(raw),
+          })),
           business_date: form.business_date || null,
           reason: form.reason || null,
           notes: form.notes || null,
         },
-        { headers: houseHeaders(houseId) }
+        { headers: houseHeaders(Number(form.house_id)) }
       );
       toast.success(t("inventory.returns.created_toast"));
       setShowCreate(false);
@@ -238,6 +510,8 @@ export default function StockReturnsPage() {
       const data: ReturnDetail = res.data.data;
       setVerifyDoc(data);
       setVerifyNotes(data.notes || "");
+      setRejectReason("");
+      setShowRejectBox(false);
       setSplits(
         Object.fromEntries(
           (data.lines || []).map((line) => [
@@ -299,6 +573,26 @@ export default function StockReturnsPage() {
       toast.error(apiError(err, t("inventory.common.error_generic")).message);
     } finally {
       setVerifying(false);
+    }
+  };
+
+  const submitReject = async () => {
+    if (!verifyDoc) return;
+    setRejecting(true);
+    try {
+      await axios.post(
+        `/v1/inventory/returns/${verifyDoc.id}/reject`,
+        { reason: rejectReason.trim() || null },
+        { headers: houseHeaders(houseId) }
+      );
+      toast.success(t("inventory.returns.rejected_toast"));
+      setVerifyDoc(null);
+      setShowRejectBox(false);
+      await fetchReturns();
+    } catch (err) {
+      toast.error(apiError(err, t("inventory.common.error_generic")).message);
+    } finally {
+      setRejecting(false);
     }
   };
 
@@ -404,6 +698,7 @@ export default function StockReturnsPage() {
               <option value="">{t("inventory.common.all_status")}</option>
               <option value="submitted">{t("inventory.status.submitted")}</option>
               <option value="verified">{t("inventory.status.verified")}</option>
+              <option value="rejected">{t("inventory.status.rejected")}</option>
             </select>
           </div>
 
@@ -461,9 +756,18 @@ export default function StockReturnsPage() {
                           <td className="px-2 py-1 text-right font-semibold">{row.total_quantity}</td>
                           <td className="px-2 py-1">
                             <InventoryStatusBadge status={row.status} />
+                            {row.status === "rejected" && row.rejected_by_name ? (
+                              <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                                {t("inventory.returns.rejected_by")}: {row.rejected_by_name}
+                              </p>
+                            ) : row.verified_by_name ? (
+                              <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                                {t("inventory.returns.approved_by")}: {row.verified_by_name}
+                              </p>
+                            ) : null}
                           </td>
                           <td className="px-2 py-1 text-right">
-                            {row.status === "submitted" && canVerify ? (
+                            {row.status === "submitted" && canVerify && !isOwnReturn(row) ? (
                               <button
                                 onClick={() => openVerify(row.id)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary-600 hover:bg-primary-700 text-white text-xs font-semibold cursor-pointer"
@@ -507,12 +811,21 @@ export default function StockReturnsPage() {
                         {open ? (
                           <div className="px-4 pb-4 space-y-2">
                             <p className="text-xs text-gray-500 dark:text-gray-400">{row.product_name}</p>
+                            {row.status === "rejected" && row.rejected_by_name ? (
+                              <p className="text-xs text-gray-500 dark:text-gray-400">
+                                {t("inventory.returns.rejected_by")}: {row.rejected_by_name}
+                              </p>
+                            ) : row.verified_by_name ? (
+                              <p className="text-xs text-gray-500 dark:text-gray-400">
+                                {t("inventory.returns.approved_by")}: {row.verified_by_name}
+                              </p>
+                            ) : null}
                             <button
                               onClick={() => openVerify(row.id)}
                               className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-gray-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
                             >
                               <ShieldCheck className="w-3.5 h-3.5" />
-                              {row.status === "submitted" && canVerify
+                              {row.status === "submitted" && canVerify && !isOwnReturn(row)
                                 ? t("inventory.returns.verify")
                                 : t("inventory.common.view")}
                             </button>
@@ -554,7 +867,7 @@ export default function StockReturnsPage() {
 
       {showCreate ? (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
-          <div className="fixed inset-0 bg-black/40" onClick={() => !saving && setShowCreate(false)} />
+          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm" onClick={() => !saving && setShowCreate(false)} />
           <div className="relative w-full sm:max-w-2xl max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl shadow-2xl border border-gray-100 dark:border-slate-800 p-4 sm:p-6">
             <div className="flex items-start justify-between gap-3 mb-4">
               <div>
@@ -577,64 +890,78 @@ export default function StockReturnsPage() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
                 <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">
+                  {t("inventory.common.house")} <span className="text-red-500">*</span>
+                </label>
+                <select
+                  value={form.house_id}
+                  onChange={(event) => {
+                    setForm({
+                      ...form,
+                      house_id: event.target.value,
+                      employee_id: "",
+                    });
+                    setReturnQty({});
+                    setEmployeeStock(null);
+                    setFieldErrors((current) => ({
+                      ...current,
+                      house_id: "",
+                      employee_id: "",
+                      lines: "",
+                    }));
+                  }}
+                  disabled={saving || Boolean(lockedSelfEmployee)}
+                  className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <option value="">{t("inventory.common.select_house")}</option>
+                  {houses.map((house) => (
+                    <option key={house.id} value={house.id}>
+                      {house.display_name || house.name}
+                      {house.code ? ` (${house.code})` : ""}
+                    </option>
+                  ))}
+                </select>
+                {fieldErrors.house_id ? (
+                  <p className="text-xs text-red-600 mt-1">{fieldErrors.house_id}</p>
+                ) : null}
+              </div>
+
+              <div>
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">
                   {t("inventory.common.employee")} <span className="text-red-500">*</span>
                 </label>
                 <select
                   value={form.employee_id}
-                  onChange={(event) => setForm({ ...form, employee_id: event.target.value })}
-                  className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
+                  onChange={(event) => {
+                    setForm({ ...form, employee_id: event.target.value });
+                    setReturnQty({});
+                    setFieldErrors((current) => ({
+                      ...current,
+                      employee_id: "",
+                      lines: "",
+                    }));
+                  }}
+                  disabled={saving || !form.house_id || formListsLoading || Boolean(lockedSelfEmployee)}
+                  className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  <option value="">{t("inventory.common.select_employee")}</option>
-                  {employees.map((employee) => (
-                    <option key={employee.id} value={employee.id}>
-                      {employee.employee_name} ({employee.assigned_count})
-                    </option>
+                  <option value="">
+                    {!form.house_id
+                      ? t("inventory.common.select_house")
+                      : formListsLoading
+                        ? t("inventory.common.loading")
+                        : t("inventory.common.select_employee")}
+                  </option>
+                  {formEmployeeGroups.map((group) => (
+                    <optgroup key={group.key} label={group.label}>
+                      {group.items.map((employee) => (
+                        <option key={employee.id} value={employee.id}>
+                          {employeeOptionLabel(employee)}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
                 {fieldErrors.employee_id ? (
                   <p className="text-xs text-red-600 mt-1">{fieldErrors.employee_id}</p>
-                ) : null}
-              </div>
-
-              <div>
-                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">
-                  {t("inventory.common.product")} <span className="text-red-500">*</span>
-                </label>
-                <select
-                  value={form.product_id}
-                  onChange={(event) => setForm({ ...form, product_id: event.target.value })}
-                  className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
-                >
-                  <option value="">{t("inventory.common.select_product")}</option>
-                  {products.map((product) => (
-                    <option key={product.id} value={product.id}>
-                      {product.product_name} ({product.category})
-                    </option>
-                  ))}
-                </select>
-                {fieldErrors.product_id ? (
-                  <p className="text-xs text-red-600 mt-1">{fieldErrors.product_id}</p>
-                ) : null}
-              </div>
-
-              <div>
-                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">
-                  {t("inventory.common.quantity")} <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  inputMode="numeric"
-                  value={form.quantity}
-                  onChange={(event) => {
-                    setForm({ ...form, quantity: event.target.value });
-                    setFieldErrors((current) => ({ ...current, quantity: "" }));
-                  }}
-                  className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
-                />
-                {fieldErrors.quantity ? (
-                  <p className="text-xs text-red-600 mt-1">{fieldErrors.quantity}</p>
                 ) : null}
               </div>
 
@@ -678,13 +1005,135 @@ export default function StockReturnsPage() {
               </div>
             </div>
 
+            {form.employee_id ? (
+              <div className="mt-4">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                    {t("inventory.returns.employee_stock_title")}
+                  </h3>
+                  <span className="text-[11px] text-gray-500 dark:text-gray-400">
+                    {t("inventory.returns.product_qty_help")}
+                  </span>
+                </div>
+
+                {fieldErrors.lines ? (
+                  <p className="mb-2 text-xs text-red-600 dark:text-red-400">
+                    {fieldErrors.lines}
+                  </p>
+                ) : null}
+
+                {employeeStockLoading ? (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 animate-pulse">
+                    {Array.from({ length: 4 }).map((_, index) => (
+                      <div
+                        key={index}
+                        className="rounded-xl border border-gray-100 dark:border-slate-800 p-3 space-y-2"
+                      >
+                        <div className="h-3 w-32 bg-gray-200 dark:bg-slate-700 rounded-md" />
+                        <div className="h-11 bg-gray-100 dark:bg-slate-800 rounded-xl" />
+                      </div>
+                    ))}
+                  </div>
+                ) : returnProducts.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-gray-200 dark:border-slate-700 p-4 text-center">
+                    <p className="text-sm font-semibold text-gray-700 dark:text-gray-200">
+                      {t("inventory.returns.employee_stock_empty")}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {returnProductGroups.map((group) => (
+                      <div key={group.category}>
+                        <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-gray-600 dark:text-gray-300">
+                          {categoryLabel(group.category)}
+                        </h4>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {group.products.map((product) => {
+                            const errorKey = `qty_${product.product_id}`;
+                            const available = Number(product.good || 0);
+                            const inputId = `return-qty-${product.product_id}`;
+                            const value = returnQty[product.product_id] ?? "";
+                            return (
+                              <div
+                                key={product.product_id}
+                                className={`rounded-xl border p-3 bg-white dark:bg-slate-900 ${
+                                  fieldErrors[errorKey]
+                                    ? "border-red-300 dark:border-red-500/40"
+                                    : value.trim() !== ""
+                                      ? "border-primary-300 dark:border-primary-500/40"
+                                      : "border-gray-200 dark:border-slate-700"
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+                                      {product.product_name || `#${product.product_id}`}
+                                    </p>
+                                    <p className="mt-0.5 text-[11px] font-mono text-gray-500 dark:text-gray-400">
+                                      {product.product_code || "—"}
+                                    </p>
+                                  </div>
+                                  <div className="shrink-0 text-right">
+                                    <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                                      {t("inventory.returns.current_qty")}
+                                    </p>
+                                    <p className="text-sm font-bold tabular-nums text-gray-900 dark:text-gray-100">
+                                      {available.toLocaleString()}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="mt-2">
+                                  <label htmlFor={inputId} className="sr-only">
+                                    {t("inventory.common.quantity")}
+                                  </label>
+                                  <input
+                                    id={inputId}
+                                    type="number"
+                                    min={1}
+                                    max={available}
+                                    step={1}
+                                    inputMode="numeric"
+                                    value={value}
+                                    onChange={(event) => {
+                                      const next = event.target.value;
+                                      setReturnQty((current) => ({
+                                        ...current,
+                                        [product.product_id]: next,
+                                      }));
+                                      setFieldErrors((current) => ({
+                                        ...current,
+                                        [errorKey]: "",
+                                        lines: "",
+                                      }));
+                                    }}
+                                    disabled={saving}
+                                    placeholder={t("inventory.common.quantity")}
+                                    className="w-full min-h-11 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-sm tabular-nums cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
+                                  />
+                                </div>
+                                {fieldErrors[errorKey] ? (
+                                  <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                                    {fieldErrors[errorKey]}
+                                  </p>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
             {formError ? (
               <p className="mt-3 text-sm text-red-600 dark:text-red-400">{formError}</p>
             ) : null}
 
             <div className="flex items-center justify-between gap-2 mt-5 flex-wrap">
               <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                {t("inventory.common.quantity")}: {Number(form.quantity) || 0}
+                {t("inventory.common.quantity")}: {totalReturnQuantity}
               </p>
               <div className="flex gap-2">
                 <button
@@ -710,7 +1159,7 @@ export default function StockReturnsPage() {
 
       {verifyDoc || verifyLoading ? (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
-          <div className="fixed inset-0 bg-black/40" onClick={() => !verifying && setVerifyDoc(null)} />
+          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm" onClick={() => !verifying && !rejecting && setVerifyDoc(null)} />
           <div className="relative w-full sm:max-w-xl max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl shadow-2xl border border-gray-100 dark:border-slate-800 p-4 sm:p-6">
             {verifyLoading || !verifyDoc ? (
               <div className="space-y-3 animate-pulse">
@@ -722,7 +1171,7 @@ export default function StockReturnsPage() {
                 <div className="flex items-start justify-between gap-3 mb-3">
                   <div>
                     <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
-                      {verifyDoc.status === "submitted" && canVerify
+                      {verifyDoc.status === "submitted" && canVerify && !isOwnReturn(verifyDoc)
                         ? t("inventory.returns.verify_title")
                         : verifyDoc.document_no}
                     </h2>
@@ -742,7 +1191,16 @@ export default function StockReturnsPage() {
                   </div>
                 </div>
 
-                {verifyDoc.status === "submitted" && canVerify ? (
+                {verifyDoc.reason ? (
+                  <div className="mb-3 rounded-xl bg-gray-50 dark:bg-slate-800/50 px-3 py-2 text-xs text-gray-600 dark:text-gray-300">
+                    <span className="font-semibold">
+                      {t("inventory.common.reason")}:
+                    </span>{" "}
+                    {verifyDoc.reason}
+                  </div>
+                ) : null}
+
+                {verifyDoc.status === "submitted" && canVerify && !isOwnReturn(verifyDoc) ? (
                   <>
                     <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
                       {t("inventory.returns.verify_desc")}
@@ -817,23 +1275,65 @@ export default function StockReturnsPage() {
                       className="w-full mt-3 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
                     />
 
-                    <div className="flex gap-2 mt-4">
-                      <button
-                        onClick={() => setVerifyDoc(null)}
-                        disabled={verifying}
-                        className="flex-1 min-h-11 px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
-                      >
-                        {t("inventory.common.cancel")}
-                      </button>
-                      <button
-                        onClick={submitVerify}
-                        disabled={verifying || Boolean(invalidSplitLine)}
-                        className="flex-1 min-h-11 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-green-600 hover:bg-green-700 text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
-                      >
-                        {verifying ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
-                        {t("inventory.returns.verify")}
-                      </button>
-                    </div>
+                    {showRejectBox ? (
+                      <div className="mt-4 rounded-xl border border-red-200 dark:border-red-500/30 p-3 space-y-2">
+                        <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">
+                          {t("inventory.returns.reject_reason_label")}
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={rejectReason}
+                          onChange={(event) => setRejectReason(event.target.value)}
+                          placeholder={t("inventory.returns.reject_reason_placeholder")}
+                          disabled={rejecting}
+                          className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => setShowRejectBox(false)}
+                            disabled={rejecting}
+                            className="flex-1 min-h-11 px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-sm font-semibold disabled:opacity-50 cursor-pointer"
+                          >
+                            {t("inventory.common.cancel")}
+                          </button>
+                          <button
+                            onClick={submitReject}
+                            disabled={rejecting}
+                            className="flex-1 min-h-11 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
+                          >
+                            {rejecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <X className="w-4 h-4" />}
+                            {t("inventory.returns.reject_confirm")}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-4 space-y-2">
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => setVerifyDoc(null)}
+                            disabled={verifying}
+                            className="flex-1 min-h-11 px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
+                          >
+                            {t("inventory.common.cancel")}
+                          </button>
+                          <button
+                            onClick={submitVerify}
+                            disabled={verifying || Boolean(invalidSplitLine)}
+                            className="flex-1 min-h-11 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-green-600 hover:bg-green-700 text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
+                          >
+                            {verifying ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                            {t("inventory.returns.verify")}
+                          </button>
+                        </div>
+                        <button
+                          onClick={() => setShowRejectBox(true)}
+                          disabled={verifying}
+                          className="w-full min-h-11 px-4 py-2.5 rounded-xl border border-red-200 dark:border-red-500/30 text-red-600 dark:text-red-400 text-sm font-semibold hover:bg-red-50 dark:hover:bg-red-500/10 disabled:opacity-50 cursor-pointer"
+                        >
+                          {t("inventory.returns.reject_button")}
+                        </button>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <div className="space-y-1.5">
@@ -848,13 +1348,25 @@ export default function StockReturnsPage() {
                         <span className="font-semibold">{line.quantity}</span>
                       </div>
                     ))}
-                    {verifyDoc.reason ? (
-                      <p className="text-xs text-gray-500 dark:text-gray-400 pt-1">
-                        {verifyDoc.reason}
-                      </p>
-                    ) : null}
                     {verifyDoc.notes ? (
                       <p className="text-xs text-gray-500 dark:text-gray-400 pt-2">{verifyDoc.notes}</p>
+                    ) : null}
+                    {verifyDoc.verified_by_name ? (
+                      <p className="text-xs text-gray-500 dark:text-gray-400 pt-2">
+                        {t("inventory.returns.approved_by")}: {verifyDoc.verified_by_name}
+                        {verifyDoc.verified_at ? ` • ${formatDate(verifyDoc.verified_at)}` : ""}
+                      </p>
+                    ) : null}
+                    {verifyDoc.rejected_by_name ? (
+                      <p className="text-xs text-gray-500 dark:text-gray-400 pt-2">
+                        {t("inventory.returns.rejected_by")}: {verifyDoc.rejected_by_name}
+                        {verifyDoc.rejected_at ? ` • ${formatDate(verifyDoc.rejected_at)}` : ""}
+                      </p>
+                    ) : null}
+                    {verifyDoc.reject_reason ? (
+                      <p className="text-xs text-gray-500 dark:text-gray-400 pt-1">
+                        {t("inventory.returns.reject_reason_label")}: {verifyDoc.reject_reason}
+                      </p>
                     ) : null}
                   </div>
                 )}

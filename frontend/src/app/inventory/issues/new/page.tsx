@@ -18,7 +18,12 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
-import { apiError, houseHeaders } from "@/components/inventory/helpers";
+import {
+  apiError,
+  employeeOptionLabel,
+  groupEmployeesByType,
+  houseHeaders,
+} from "@/components/inventory/helpers";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 import { FieldError, inputClass, money } from "@/components/finance/ui";
 
@@ -88,28 +93,6 @@ interface EmployeeStockSummary {
 }
 
 type FieldErrors = Record<string, string>;
-
-/** RSOs are identified by their iTop number, BPs by their pool number. */
-function employeeNumber(employee: EmployeeOption): string | null {
-  const type = (employee.employee_type || "").toLowerCase();
-  if (type === "rso") return employee.itop_number || null;
-  if (type === "bp") return employee.pool_number || null;
-  return null;
-}
-
-/** Native select option text: "Rso · Name · 123" / "Bp · Name · 123". */
-function employeeOptionLabel(employee: EmployeeOption): string {
-  const type = (employee.employee_type || "").trim().toLowerCase();
-  const typeLabel =
-    type && type !== "unknown"
-      ? type.charAt(0).toUpperCase() + type.slice(1)
-      : "";
-  const name =
-    employee.employee_name || employee.dms_code || `#${employee.id}`;
-  const digits = (employeeNumber(employee) || "").replace(/\D/g, "");
-  const last3 = digits ? digits.slice(-3) : "";
-  return [typeLabel, name, last3].filter(Boolean).join(" · ");
-}
 
 /** Whole units only; anything else previews as zero until the user fixes it. */
 function parsedQuantity(raw: string): number {
@@ -359,26 +342,14 @@ export default function NewStockIssuePage() {
     ) ?? 0;
 
   // Employees split into RSO / BP / Other groups for the native select.
-  const employeeGroups = useMemo(() => {
-    const buckets: Record<"rso" | "bp" | "other", EmployeeOption[]> = {
-      rso: [],
-      bp: [],
-      other: [],
-    };
-    for (const employee of employees) {
-      const type = (employee.employee_type || "").trim().toLowerCase();
-      if (type === "rso") buckets.rso.push(employee);
-      else if (type === "bp") buckets.bp.push(employee);
-      else buckets.other.push(employee);
-    }
-    return (["rso", "bp", "other"] as const)
-      .filter((key) => buckets[key].length > 0)
-      .map((key) => ({
-        key,
-        label: t(`inventory.issues.employee_groups.${key}`),
-        items: buckets[key],
-      }));
-  }, [employees, t]);
+  const employeeGroups = useMemo(
+    () =>
+      groupEmployeesByType(employees).map((group) => ({
+        ...group,
+        label: t(`inventory.common.employee_groups.${group.key}`),
+      })),
+    [employees, t]
+  );
 
   const houseItems = useMemo(
     () =>
