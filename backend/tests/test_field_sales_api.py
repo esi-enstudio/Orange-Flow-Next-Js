@@ -15,7 +15,7 @@ from app.models.itopup_balance import ITopUpBalance
 from app.models.product import Product
 from app.models.retailer import Retailer
 from app.models.route import EmployeeRoute, Route
-from app.models.stock import StockBalance
+from app.models.stock import InventoryLedger, StockBalance
 from app.routers.deps import get_current_user, get_db
 from app.routers.field_sales import router
 from app.routers.inventory import router as inventory_router
@@ -485,3 +485,160 @@ async def test_sale_returns_all_rejections_after_resubmission_and_reject_again(
         "Amount mismatch",
         "Wrong retailer",
     ]
+
+
+async def _house_quantity(db, data):
+    return int(
+        (
+            await db.execute(
+                select(func.coalesce(func.sum(StockBalance.quantity), 0)).where(
+                    StockBalance.house_id == data["house"].id,
+                    StockBalance.product_id == data["product"].id,
+                    StockBalance.location_key == "house",
+                    StockBalance.employee_id.is_(None),
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+
+
+async def _receive_house_stock(db, data, quantity):
+    receipt = await inv.create_receipt(
+        db,
+        house_id=data["house"].id,
+        user_id=1,
+        data=ReceiptCreate(product_id=data["product"].id, quantity=quantity),
+    )
+    await db.commit()
+    await inv.post_receipt(db, house_id=data["house"].id, doc_id=receipt.id, user_id=1)
+    await db.commit()
+
+
+def _counter_payload(data, quantity=1, submit=True):
+    return {
+        "employee_id": None,
+        "submit": submit,
+        "items": [
+            {
+                "product_id": data["product"].id,
+                "quantity": quantity,
+                "unit_price": 55,
+            }
+        ],
+    }
+
+
+async def test_counter_sale_uses_house_stock_without_employee(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    headers = {"X-House-ID": str(data["house"].id)}
+    await _receive_house_stock(db, data, 3)
+    assert await _house_quantity(db, data) == 3
+
+    products = await client.get(
+        "/api/v1/sales/products", headers=headers, params={"stock_location": "house"}
+    )
+    assert products.status_code == 200, products.text
+    assert [row["id"] for row in products.json()["data"]] == [data["product"].id]
+    assert products.json()["data"][0]["available_quantity"] == 3
+
+    created = await client.post(
+        "/api/v1/sales", headers=headers, json=_counter_payload(data, quantity=2)
+    )
+    assert created.status_code == 201, created.text
+    sale = created.json()["data"]
+    assert sale["employee_id"] is None
+    assert sale["employee_name"] is None
+    assert sale["status"] == "submitted"
+    assert sale["total_amount"] == 110.0
+
+    # Submitted counter sales reserve house stock only.
+    products = await client.get(
+        "/api/v1/sales/products", headers=headers, params={"stock_location": "house"}
+    )
+    assert products.json()["data"][0]["available_quantity"] == 1
+
+    exceeded = await client.post(
+        "/api/v1/sales", headers=headers, json=_counter_payload(data, quantity=2)
+    )
+    assert exceeded.status_code == 409, exceeded.text
+    assert exceeded.json()["detail"]["code"] == "INSUFFICIENT_STOCK"
+
+    approved = await client.post(f"/api/v1/sales/{sale['id']}/approve", headers=headers)
+    assert approved.status_code == 200, approved.text
+    assert await _house_quantity(db, data) == 1
+    assert await _employee_quantity(db, data) == 2
+
+    ledger = (
+        await db.execute(
+            select(InventoryLedger).where(
+                InventoryLedger.house_id == data["house"].id,
+                InventoryLedger.movement_type == "sale",
+            )
+        )
+    ).scalar_one()
+    assert ledger.location_key == "house"
+    assert ledger.employee_id is None
+    assert ledger.quantity == -2
+
+    dashboard = await client.get("/api/v1/sales/dashboard", headers=headers)
+    assert dashboard.status_code == 200
+    assert dashboard.json()["data"]["today"]["sold_units"] == 2
+
+
+async def test_counter_sale_rejects_itopup_and_is_unavailable_to_field_users(
+    api, db, data
+):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    headers = {"X-House-ID": str(data["house"].id)}
+    await _receive_house_stock(db, data, 2)
+
+    bad = await client.post(
+        "/api/v1/sales",
+        headers=headers,
+        json={**_counter_payload(data), "itopup_sold": 100},
+    )
+    assert bad.status_code == 400, bad.text
+    assert bad.json()["detail"]["code"] == "VALIDATION_ERROR"
+    assert "itopup_sold" in bad.json()["detail"]["fields"]
+
+    scoped = lambda: _user(
+        data["house"],
+        employee=SimpleNamespace(id=data["employee"].id, employee_type="rso"),
+    )
+    app.dependency_overrides[get_current_user] = scoped
+    blocked = await client.get(
+        "/api/v1/sales/products", headers=headers, params={"stock_location": "house"}
+    )
+    assert blocked.status_code == 403
+    created = await client.post(
+        "/api/v1/sales", headers=headers, json=_counter_payload(data)
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["data"]["employee_id"] == data["employee"].id
+
+
+async def test_editing_employee_sale_to_counter_switches_stock_bucket(api, db, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"])
+    headers = {"X-House-ID": str(data["house"].id)}
+    await _receive_house_stock(db, data, 3)
+
+    created = await client.post(
+        "/api/v1/sales", headers=headers, json=_payload(data, quantity=1, submit=False)
+    )
+    assert created.status_code == 201, created.text
+    sale_id = created.json()["data"]["id"]
+
+    updated = await client.patch(
+        f"/api/v1/sales/{sale_id}",
+        headers=headers,
+        json=_counter_payload(data, quantity=2, submit=True),
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["data"]["employee_id"] is None
+    assert updated.json()["data"]["status"] == "submitted"
+    assert await _house_quantity(db, data) == 3
+    assert await _employee_quantity(db, data) == 2

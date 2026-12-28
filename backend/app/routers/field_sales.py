@@ -243,10 +243,24 @@ async def sales_settings(current_user: User = Depends(VIEW)):
 @router.get("/products")
 async def sales_products(
     employee_id: Optional[int] = Query(None),
+    stock_location: Optional[str] = Query(None),
     house_id: int = Depends(require_house_context),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(VIEW),
 ):
+    # ``stock_location=house`` serves counter sales from the house's own stock.
+    if stock_location is not None:
+        if stock_location != "house":
+            raise HTTPException(status_code=400, detail="Invalid stock location")
+        if _sales_scope(current_user):
+            raise HTTPException(status_code=403, detail="Counter sales are not available for your role")
+        return {
+            "success": True,
+            "data": await svc.employee_sale_products(
+                db, house_id=house_id, employee_id=None
+            ),
+        }
+
     # With an employee the list is limited to what that employee can still sell;
     # without one it stays the full active catalog (kept for other callers).
     effective_employee = _sales_scope(current_user) or employee_id

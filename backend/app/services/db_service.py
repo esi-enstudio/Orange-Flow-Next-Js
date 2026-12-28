@@ -2938,6 +2938,22 @@ async def _migrate_sale_line_unit_price_precision(db_engine=None):
     )
 
 
+async def _migrate_counter_sales_employee_id(db_engine=None):
+    """Allow NULL ``sales.employee_id`` for counter sales drawn from house stock.
+
+    ``create_all`` only creates new tables, so an existing deployment would keep
+    the NOT NULL constraint and reject every counter sale. The revision is
+    always invoked; its guard makes replay safe.
+    """
+    await _ensure_boot_column(
+        db_engine=db_engine,
+        table="sales",
+        column="employee_id",
+        migration_filename="2026_12_28_counter_sales.py",
+        module_name="counter_sales_employee_id_migration",
+    )
+
+
 _INVENTORY_COST_TABLES = (
     "product_batches",
     "serial_units",
@@ -3463,6 +3479,7 @@ async def init_db():
         await _migrate_damaged_stock()
         await _migrate_sale_line_payment_status()
         await _migrate_sale_line_unit_price_precision()
+        await _migrate_counter_sales_employee_id()
         await _migrate_billing_fail_closed()
         await _migrate_subscriptions_off_deleted_plans()
         await _migrate_bts_own_plan_module()

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -9,7 +9,9 @@ import {
   ClipboardList,
   Home,
   Loader2,
+  PackageCheck,
   Plus,
+  RefreshCw,
   Trash2,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
@@ -177,6 +179,8 @@ export default function NewFieldSalePage() {
   const [products, setProducts] = useState<ProductOption[]>([]);
   const [saleType, setSaleType] = useState("");
   const [employeeId, setEmployeeId] = useState("");
+  // A counter sale has no employee: it draws from the house's own stock.
+  const isCounterSale = saleType === "counter";
   const [businessDate, setBusinessDate] = useState(TODAY);
   const [routeCode, setRouteCode] = useState("");
   const [routeName, setRouteName] = useState("");
@@ -220,19 +224,26 @@ export default function NewFieldSalePage() {
     };
   }, [houseId, t]);
 
-  // The product picker only offers what the selected employee can still sell,
-  // so the list is fetched per employee instead of per house.
-  useEffect(() => {
-    if (!houseId || !employeeId) {
+  // The product picker only offers what the selected stock bucket can still
+  // sell: an employee's bag, or the house's counter stock. The same data feeds
+  // the database-backed current stock panel.
+  const [stockRefreshTick, setStockRefreshTick] = useState(0);
+  const [stockError, setStockError] = useState(false);
+  const fetchProducts = useCallback(() => {
+    if (!houseId || (!isCounterSale && !employeeId)) {
       setProducts([]);
       setProductsLoading(false);
+      setStockError(false);
       return;
     }
     let cancelled = false;
     setProductsLoading(true);
+    setStockError(false);
     axios
       .get("/v1/sales/products", {
-        params: { employee_id: Number(employeeId) },
+        params: isCounterSale
+          ? { stock_location: "house" }
+          : { employee_id: Number(employeeId) },
         headers: houseHeaders(houseId),
       })
       .then((res) => {
@@ -242,6 +253,7 @@ export default function NewFieldSalePage() {
         if (cancelled) return;
         toast.error(apiError(err, t("field_sales.common.error_generic")).message);
         setProducts([]);
+        setStockError(true);
       })
       .finally(() => {
         if (!cancelled) setProductsLoading(false);
@@ -249,7 +261,11 @@ export default function NewFieldSalePage() {
     return () => {
       cancelled = true;
     };
-  }, [houseId, employeeId, t]);
+  }, [houseId, employeeId, isCounterSale, t]);
+
+  useEffect(() => {
+    return fetchProducts();
+  }, [fetchProducts, stockRefreshTick]);
 
   // A sale line is always priced at the retailer lifting price, so a draft
   // hydrated with an older price is re-priced once the catalog arrives.
@@ -272,7 +288,7 @@ export default function NewFieldSalePage() {
   }, [products, lines]);
 
   useEffect(() => {
-    if (!houseId || !canViewITopUp || !employeeId) {
+    if (!houseId || !canViewITopUp || isCounterSale || !employeeId) {
       setHolderITopUp(null);
       return;
     }
@@ -292,7 +308,7 @@ export default function NewFieldSalePage() {
     return () => {
       cancelled = true;
     };
-  }, [houseId, canViewITopUp, employeeId]);
+  }, [houseId, canViewITopUp, isCounterSale, employeeId]);
 
   useEffect(() => {
     if (!houseId) return;
@@ -343,8 +359,12 @@ export default function NewFieldSalePage() {
             payment_status: line.payment_status || "cash",
           })
         );
-        setEmployeeId(String(sale.employee_id));
-        setSaleType((sale.employee_type || "other").toLowerCase());
+        setEmployeeId(sale.employee_id ? String(sale.employee_id) : "");
+        setSaleType(
+          sale.employee_id
+            ? (sale.employee_type || "other").toLowerCase()
+            : "counter"
+        );
         setBusinessDate(sale.business_date || TODAY);
         setRouteCode(sale.route || "");
         setEditingHasLines(saleLines.length > 0);
@@ -457,6 +477,40 @@ export default function NewFieldSalePage() {
     [products, t]
   );
 
+  // Amount uses the same retailer lifting price as the sale lines, so the
+  // panel's stock value matches what the selected bucket can actually sell for.
+  const stockSummary = useMemo(() => {
+    let totalUnits = 0;
+    let totalAmount = 0;
+    const amountByProduct: Record<number, number | null> = {};
+    products.forEach((product) => {
+      const quantity = Number(product.available_quantity ?? 0);
+      totalUnits += quantity;
+      const price = retailerLiftingPrice(product);
+      const amount = price
+        ? roundMoney(quantity * Number(price))
+        : null;
+      amountByProduct[product.id] = amount;
+      if (amount != null) totalAmount += amount;
+    });
+    return {
+      totalUnits,
+      totalAmount: roundMoney(totalAmount),
+      amountByProduct,
+    };
+  }, [products]);
+
+  const draftQtyByProduct = useMemo(() => {
+    const quantities: Record<number, number> = {};
+    lines.forEach((line) => {
+      const productId = Number(line.product_id);
+      const quantity = parsedQuantity(line.quantity);
+      if (!productId || quantity <= 0) return;
+      quantities[productId] = (quantities[productId] || 0) + quantity;
+    });
+    return quantities;
+  }, [lines]);
+
   const houseItems = useMemo(
     () =>
       [...(user?.houses ?? [])]
@@ -494,14 +548,14 @@ export default function NewFieldSalePage() {
    * product-only sale must never settle the holder's whole balance back to the
    * mother SIM.
    */
-  const itopupSoldValue = Number(itopupSold || 0);
+  const itopupSoldValue = isCounterSale ? 0 : Number(itopupSold || 0);
   const itopupSoldMoney = roundMoney(itopupSoldValue);
   const derivedItopupReturned =
     holderITopUp == null || itopupSoldMoney <= 0
       ? ""
       : Math.max(roundMoney(holderITopUp) - itopupSoldMoney, 0).toFixed(2);
   const itopupBalanceExhausted =
-    canCreateITopUp && holderITopUp != null && holderITopUp <= 0;
+    canCreateITopUp && !isCounterSale && holderITopUp != null && holderITopUp <= 0;
 
   // A holder can run out of balance while the form is open (employee switch,
   // house switch or an edit of an older sale). Never keep a stale amount that
@@ -595,7 +649,9 @@ export default function NewFieldSalePage() {
     setFormError(null);
     const errors: Record<string, string> = {};
     if (!saleType) errors.sale_type = t("field_sales.common.required_field");
-    if (!employeeId) errors.employee_id = t("field_sales.common.required_field");
+    if (!isCounterSale && !employeeId) {
+      errors.employee_id = t("field_sales.common.required_field");
+    }
     if (!businessDate) errors.business_date = t("field_sales.common.required_field");
     if (isRsoEmployee && !routeCode) {
       errors.route = t("field_sales.common.route_not_found");
@@ -630,6 +686,7 @@ export default function NewFieldSalePage() {
 
     if (
       canCreateITopUp &&
+      !isCounterSale &&
       holderITopUp != null &&
       itopupSoldValue > holderITopUp
     ) {
@@ -640,6 +697,7 @@ export default function NewFieldSalePage() {
 
     const hasItopup =
       canCreateITopUp &&
+      !isCounterSale &&
       (itopupSoldValue > 0 || Number(derivedItopupReturned || 0) > 0);
     if (!filledLines.length) {
       if (editingHasLines) {
@@ -658,7 +716,7 @@ export default function NewFieldSalePage() {
     setSaving(true);
     try {
       const payload: Record<string, unknown> = {
-        employee_id: Number(employeeId),
+        employee_id: isCounterSale ? null : Number(employeeId),
         route: isRsoEmployee ? routeCode || null : null,
         business_date: businessDate,
         paid_amount: derivedPaidAmount,
@@ -667,7 +725,8 @@ export default function NewFieldSalePage() {
       };
       // Only send the iTopUp block when the user may settle iTopUp; otherwise an
       // unrelated edit (e.g. a note) would zero a value they cannot see.
-      if (canCreateITopUp) {
+      // Counter sales have no iTopUp holder.
+      if (canCreateITopUp && !isCounterSale) {
         payload.itopup_sold = roundMoney(itopupSoldValue);
         payload.itopup_returned = Number(derivedItopupReturned || 0);
       }
@@ -804,9 +863,20 @@ export default function NewFieldSalePage() {
           {t("field_sales.common.require_house")}
         </div>
       ) : (
-        <div className="rounded-2xl border border-gray-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
-          {loading ? (
-            <div className="space-y-4 animate-pulse" aria-hidden="true">
+        <div
+          className={
+            isCounterSale
+              ? "grid grid-cols-1"
+              : "grid grid-cols-1 items-start gap-4 xl:grid-cols-3"
+          }
+        >
+          <div
+            className={`min-w-0 rounded-2xl border border-gray-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900${
+              isCounterSale ? "" : " xl:col-span-2"
+            }`}
+          >
+            {loading ? (
+              <div className="space-y-4 animate-pulse" aria-hidden="true">
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 {Array.from({ length: 2 }).map((_, index) => (
                   <div key={index} className="space-y-2">
@@ -838,7 +908,7 @@ export default function NewFieldSalePage() {
                 <div className="h-9 rounded-lg bg-gray-200 dark:bg-slate-700" />
                 <div className="h-16 w-full rounded-xl bg-gray-100 dark:bg-slate-800 sm:max-w-64" />
               </div>
-              {canCreateITopUp ? (
+              {canCreateITopUp && !isCounterSale ? (
                 <div className="space-y-3 rounded-2xl border border-gray-100 p-4 dark:border-slate-800">
                   <div className="h-4 w-32 rounded-md bg-gray-200 dark:bg-slate-700" />
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -910,8 +980,9 @@ export default function NewFieldSalePage() {
                   setEmployeeId("");
                   setRouteCode("");
                   setRouteName("");
-                  // Every employee holds a different stock, so the previous
-                  // product lines cannot carry over.
+                  setItopupSold("");
+                  // Every stock bucket holds different quantities, so the
+                  // previous product lines cannot carry over.
                   setLines([newLineDraft()]);
                   setLineErrors({});
                   setFieldErrors((current) => ({
@@ -937,43 +1008,45 @@ export default function NewFieldSalePage() {
               <FieldError error={fieldErrors.sale_type} />
             </div>
 
-            <EntitySelector
-              label={t("field_sales.common.employee")}
-              items={employeeItems}
-              selectedIds={employeeId ? [Number(employeeId)] : []}
-              onChange={(ids) => {
-                setEmployeeId(ids[0] != null ? String(ids[0]) : "");
-                setRouteCode("");
-                setRouteName("");
-                // The iTopUp balance belongs to one holder, so a different
-                // employee must not inherit the previous sold amount.
-                setItopupSold("");
-                // Product availability is per employee; old lines would point
-                // at products this employee may not hold.
-                setLines([newLineDraft()]);
-                setLineErrors({});
-                setFieldErrors((current) => ({
-                  ...current,
-                  employee_id: "",
-                  route: "",
-                  itopup_sold: "",
-                }));
-              }}
-              placeholder={
-                saleType
-                  ? t("field_sales.common.select_employee")
-                  : t("field_sales.common.select_employee_type_first")
-              }
-              searchPlaceholder={t("field_sales.common.select_employee")}
-              emptyMessage={t("field_sales.common.no_employees")}
-              noResultsMessage={t("field_sales.common.no_employees")}
-              clearLabel={t("common.clear")}
-              selectedLabel={t("common.selected")}
-              single
-              required
-              error={fieldErrors.employee_id}
-              disabled={loading || saving || !saleType}
-            />
+            {!isCounterSale ? (
+              <EntitySelector
+                label={t("field_sales.common.employee")}
+                items={employeeItems}
+                selectedIds={employeeId ? [Number(employeeId)] : []}
+                onChange={(ids) => {
+                  setEmployeeId(ids[0] != null ? String(ids[0]) : "");
+                  setRouteCode("");
+                  setRouteName("");
+                  // The iTopUp balance belongs to one holder, so a different
+                  // employee must not inherit the previous sold amount.
+                  setItopupSold("");
+                  // Product availability is per employee; old lines would point
+                  // at products this employee may not hold.
+                  setLines([newLineDraft()]);
+                  setLineErrors({});
+                  setFieldErrors((current) => ({
+                    ...current,
+                    employee_id: "",
+                    route: "",
+                    itopup_sold: "",
+                  }));
+                }}
+                placeholder={
+                  saleType
+                    ? t("field_sales.common.select_employee")
+                    : t("field_sales.common.select_employee_type_first")
+                }
+                searchPlaceholder={t("field_sales.common.select_employee")}
+                emptyMessage={t("field_sales.common.no_employees")}
+                noResultsMessage={t("field_sales.common.no_employees")}
+                clearLabel={t("common.clear")}
+                selectedLabel={t("common.selected")}
+                single
+                required
+                error={fieldErrors.employee_id}
+                disabled={loading || saving || !saleType}
+              />
+            ) : null}
 
             {isRsoEmployee ? (
               <div className="md:col-span-2">
@@ -1108,7 +1181,7 @@ export default function NewFieldSalePage() {
                                 });
                               }}
                               placeholder={
-                                employeeId
+                                isCounterSale || employeeId
                                   ? t("field_sales.common.select_product")
                                   : t("field_sales.common.select_employee_first")
                               }
@@ -1116,7 +1189,7 @@ export default function NewFieldSalePage() {
                                 "field_sales.common.select_product"
                               )}
                               emptyMessage={
-                                employeeId
+                                isCounterSale || employeeId
                                   ? t("field_sales.common.no_products")
                                   : t("field_sales.common.select_employee_first")
                               }
@@ -1131,7 +1204,7 @@ export default function NewFieldSalePage() {
                                 loading ||
                                 saving ||
                                 productsLoading ||
-                                !employeeId
+                                (!isCounterSale && !employeeId)
                               }
                               hideLabel
                               portal
@@ -1242,7 +1315,7 @@ export default function NewFieldSalePage() {
                   its current balance, the amount going back to the mother
                   SIM, then the cash the house collects. */}
               <div className="mt-4 grid grid-cols-1 gap-3 border-t border-gray-100 pt-3 sm:max-w-sm dark:border-slate-800">
-                {canCreateITopUp ? (
+                {canCreateITopUp && !isCounterSale ? (
                   <div>
                     <label className={labelClass} htmlFor="sale-itopup-sold">
                       {t("field_sales.common.itopup_sold")}
@@ -1286,7 +1359,7 @@ export default function NewFieldSalePage() {
                   </div>
                 ) : null}
 
-                {canCreateITopUp ? (
+                {canCreateITopUp && !isCounterSale ? (
                   <div>
                     <label className={labelClass} htmlFor="sale-itopup-returned">
                       {t("field_sales.common.itopup_returned")}
@@ -1371,6 +1444,183 @@ export default function NewFieldSalePage() {
           </div>
             </>
           )}
+          </div>
+
+          {!isCounterSale ? (
+            <aside
+              aria-label={t("field_sales.common.employee_stock_title")}
+              className="flex min-w-0 flex-col rounded-2xl border border-gray-200 bg-white p-4 sm:p-6 xl:sticky xl:top-20 xl:max-h-[calc(100vh-6rem)] dark:border-slate-800 dark:bg-slate-900"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <div className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
+                    <PackageCheck aria-hidden="true" className="size-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                      {t("field_sales.common.employee_stock_title")}
+                    </h2>
+                    <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                      {selectedEmployee
+                        ? [
+                            selectedEmployee.employee_name ||
+                              selectedEmployee.dms_code,
+                            employeeIdentifier(selectedEmployee),
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")
+                        : t("field_sales.common.employee_stock_desc")}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStockRefreshTick((tick) => tick + 1)}
+                  disabled={!employeeId || productsLoading || saving}
+                  title={t("field_sales.common.refresh")}
+                  aria-label={t("field_sales.common.refresh")}
+                  className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-gray-200 text-gray-600 transition-colors hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:text-gray-300 dark:hover:bg-slate-800"
+                >
+                  <RefreshCw
+                    aria-hidden="true"
+                    className={`size-4 ${productsLoading ? "animate-spin" : ""}`}
+                  />
+                </button>
+              </div>
+
+              {loading || (employeeId && productsLoading) ? (
+                <div className="mt-4 flex-1 space-y-3 animate-pulse" aria-hidden="true">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="h-14 rounded-xl bg-gray-100 dark:bg-slate-800" />
+                    <div className="h-14 rounded-xl bg-gray-100 dark:bg-slate-800" />
+                    <div className="col-span-2 h-14 rounded-xl bg-gray-100 dark:bg-slate-800" />
+                  </div>
+                  <div className="h-3 w-full rounded-md bg-gray-100 dark:bg-slate-800" />
+                  {Array.from({ length: 5 }).map((_, index) => (
+                    <div
+                      key={index}
+                      className="grid grid-cols-[minmax(0,1fr)_3rem_5.25rem] items-center gap-2"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="h-3.5 w-3/4 rounded-md bg-gray-200 dark:bg-slate-700" />
+                        <div className="h-2.5 w-1/2 rounded-md bg-gray-100 dark:bg-slate-800" />
+                      </div>
+                      <div className="h-4 w-8 justify-self-end rounded-md bg-gray-200 dark:bg-slate-700" />
+                      <div className="h-4 w-14 justify-self-end rounded-md bg-gray-200 dark:bg-slate-700" />
+                    </div>
+                  ))}
+                </div>
+              ) : !employeeId ? (
+                <div className="mt-4 flex flex-1 items-center justify-center rounded-xl border border-dashed border-gray-200 px-4 py-8 text-center dark:border-slate-700">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    {t("field_sales.common.select_employee_for_stock")}
+                  </p>
+                </div>
+              ) : stockError ? (
+                <div className="mt-4 flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-red-100 px-4 py-8 text-center dark:border-red-500/20">
+                  <p className="text-xs text-red-600 dark:text-red-400">
+                    {t("field_sales.common.stock_load_error")}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setStockRefreshTick((tick) => tick + 1)}
+                    className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-xl px-3 text-xs font-semibold text-primary-600 hover:bg-primary-50 focus-visible:ring-2 focus-visible:ring-primary-500 dark:hover:bg-primary-500/10"
+                  >
+                    {t("field_sales.common.stock_retry")}
+                  </button>
+                </div>
+              ) : !products.length ? (
+                <div className="mt-4 flex flex-1 items-center justify-center rounded-xl border border-dashed border-gray-200 px-4 py-8 text-center dark:border-slate-700">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    {t("field_sales.common.employee_stock_empty")}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="mt-4 grid grid-cols-2 gap-2">
+                    <div className="rounded-xl bg-gray-50 px-3 py-2 dark:bg-slate-800/60">
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                        {t("field_sales.common.stock_products_count")}
+                      </p>
+                      <p className="text-lg font-bold tabular-nums text-gray-900 dark:text-gray-100">
+                        {products.length}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-gray-50 px-3 py-2 dark:bg-slate-800/60">
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                        {t("field_sales.common.stock_units_count")}
+                      </p>
+                      <p className="text-lg font-bold tabular-nums text-gray-900 dark:text-gray-100">
+                        {stockSummary.totalUnits}
+                      </p>
+                    </div>
+                    <div className="col-span-2 rounded-xl bg-primary-50 px-3 py-2 dark:bg-primary-500/10">
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                        {t("field_sales.common.total_amount")}
+                      </p>
+                      <p className="text-lg font-bold tabular-nums text-primary-700 dark:text-primary-300">
+                        {money(stockSummary.totalAmount)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex-1 overflow-y-auto">
+                    <div className="grid grid-cols-[minmax(0,1fr)_3rem_5.25rem] gap-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                      <span>{t("field_sales.common.product")}</span>
+                      <span className="text-right">
+                        {t("field_sales.common.quantity")}
+                      </span>
+                      <span className="text-right">
+                        {t("field_sales.common.amount")}
+                      </span>
+                    </div>
+                    <div className="divide-y divide-gray-100 dark:divide-slate-800">
+                      {products.map((product) => {
+                        const draftQty = draftQtyByProduct[product.id] || 0;
+                        const amount = stockSummary.amountByProduct[product.id];
+                        return (
+                          <div
+                            key={product.id}
+                            className="grid grid-cols-[minmax(0,1fr)_3rem_5.25rem] items-center gap-2 py-2.5"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-medium text-gray-900 dark:text-gray-100">
+                                {product.product_name}
+                              </p>
+                              <p className="truncate text-[11px] text-gray-500 dark:text-gray-400">
+                                {[product.product_code, product.category]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </p>
+                              {draftQty > 0 ? (
+                                <p className="mt-0.5 text-[11px] font-medium text-primary-600 dark:text-primary-400">
+                                  {t("field_sales.common.in_this_sale", {
+                                    count: draftQty,
+                                  })}
+                                </p>
+                              ) : null}
+                            </div>
+                            <p
+                              aria-label={t("field_sales.common.stock_available")}
+                              className="text-right text-xs font-semibold tabular-nums text-gray-900 dark:text-gray-100"
+                            >
+                              {product.available_quantity ?? 0}
+                            </p>
+                            <p
+                              aria-label={t("field_sales.common.amount")}
+                              className="text-right text-xs font-semibold tabular-nums text-gray-900 dark:text-gray-100"
+                            >
+                              {amount == null ? "—" : money(amount)}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+          </aside>
+          ) : null}
         </div>
       )}
     </div>

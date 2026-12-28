@@ -287,6 +287,31 @@ async def test_sale_line_unit_price_precision_boot_migration_dispatches_revision
 
 
 @pytest.mark.asyncio
+async def test_counter_sales_boot_migration_dispatches_revision(monkeypatch):
+    """Boot must reuse the checked-in revision for nullable sales.employee_id."""
+    applied: list[tuple[str, str]] = []
+
+    def fake_apply(filename, module_name, connection):
+        applied.append((filename, module_name))
+
+    monkeypatch.setattr(db_service, "_apply_alembic_revision", fake_apply)
+    connection = _AbortingConnection(set())
+    db_service.STARTUP_FATAL_ERRORS.clear()
+
+    await db_service._migrate_counter_sales_employee_id(
+        db_engine=_FakeEngine(connection)
+    )
+
+    assert applied == [
+        (
+            "2026_12_28_counter_sales.py",
+            "counter_sales_employee_id_migration",
+        )
+    ]
+    assert db_service.STARTUP_FATAL_ERRORS == []
+
+
+@pytest.mark.asyncio
 async def test_init_db_registers_sale_line_payment_status_boot_step(monkeypatch):
     """A deploy without the init_db call keeps serving the incompatible schema."""
     import app.services.database_backup_service as backup_service

@@ -2,13 +2,15 @@
 
 Invariants:
 
-* a sale can only contain quantity that is currently assigned to the same
-  employee (never house stock, never another employee's bag);
-* pending (submitted) sales reserve their quantity, so two cashiers cannot sell
-  the same units twice;
-* stock changes only on approval - a submitted or rejected sale leaves the
-  employee's stock untouched;
-* approval decrements the employee balance and appends inventory ledger rows.
+* a field sale can only contain quantity that is currently assigned to the same
+  employee (never another employee's bag); a counter sale (``employee_id = NULL``)
+  draws only from the house's own stock (``location_key = 'house'``);
+* pending (submitted) sales reserve their quantity within the same stock bucket,
+  so two cashiers cannot sell the same units twice;
+* stock changes only on approval - a submitted or rejected sale leaves stock
+  untouched;
+* approval decrements the employee or house balance and appends inventory ledger
+  rows with the matching location key.
 """
 
 from datetime import date
@@ -52,6 +54,11 @@ def _money(value) -> Decimal:
     return Decimal(str(value or 0)).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
 
 
+def _stock_location(employee_id: Optional[int]) -> str:
+    """Stock bucket a sale draws from: the house for counter, a bag otherwise."""
+    return "house" if employee_id is None else f"employee:{employee_id}"
+
+
 def _price(value) -> Decimal:
     """Exact unit price with its sub-paisa precision.
 
@@ -64,16 +71,24 @@ def _price(value) -> Decimal:
 
 
 async def _assert_itopup_sold_available(
-    db: AsyncSession, *, house_id: int, employee_id: int, amount: Decimal
+    db: AsyncSession, *, house_id: int, employee_id: Optional[int], amount: Decimal
 ) -> None:
     """Reject iTopUp settlement above the holder's current balance.
 
     The form disables the field when the balance is zero, but a direct API
     caller can still post a value. This is the authoritative server-side guard.
+    Counter sales have no employee iTopUp holder, so they cannot settle iTopUp.
     """
     sold = _money(amount)
     if sold <= 0:
         return
+    if employee_id is None:
+        _error(
+            400,
+            "VALIDATION_ERROR",
+            "iTopUp settlement requires an employee",
+            {"itopup_sold": "Select an employee to settle iTopUp"},
+        )
     # Imported lazily: this module and the iTopUp service import each other.
     from app.services.itopup_service import get_itopup_balance
 
@@ -131,16 +146,19 @@ async def _idempotent_sale(db: AsyncSession, house_id: int, key: Optional[str]) 
 
 async def _resolve_employee(
     db: AsyncSession, house_id: int, requested_id: Optional[int], scope_employee_id: Optional[int]
-) -> Employee:
+) -> Optional[Employee]:
+    """Return the sale's employee, or None for a counter sale.
+
+    Scoped field users always sell against their own bag; only an unscoped user
+    can create a counter sale drawn from the house's stock.
+    """
     if scope_employee_id:
         if requested_id and requested_id != scope_employee_id:
             _error(403, "FORBIDDEN", "You can only create sales for yourself")
-        employee_id = scope_employee_id
-    else:
-        if not requested_id:
-            _error(400, "VALIDATION_ERROR", "Employee is required", {"employee_id": "Select an employee"})
-        employee_id = requested_id
-    return await get_active_employee(db, house_id, employee_id)
+        return await get_active_employee(db, house_id, scope_employee_id)
+    if not requested_id:
+        return None
+    return await get_active_employee(db, house_id, requested_id)
 
 
 async def _resolve_retailer(
@@ -162,14 +180,15 @@ async def validate_sale_items(
     db: AsyncSession,
     *,
     house_id: int,
-    employee_id: int,
+    employee_id: Optional[int],
     items: Sequence,
     exclude_sale_id: Optional[int] = None,
 ) -> dict:
-    """Validate requested quantities against the employee's free balance.
+    """Validate requested quantities against the sale's stock bucket.
 
-    Free balance is the employee's current stock minus the quantity already
-    reserved by submitted sales for the same employee/product.
+    A field sale validates against the employee's bag; a counter sale validates
+    against ``location_key = 'house'``. Free balance is the current stock minus
+    the quantity already reserved by submitted sales in the same bucket.
     """
     requested: dict[int, int] = {}
     for item in items:
@@ -185,6 +204,11 @@ async def validate_sale_items(
     if not requested:
         return {}
 
+    bucket_filter = (
+        Sale.employee_id.is_(None)
+        if employee_id is None
+        else Sale.employee_id == employee_id
+    )
     pending_query = (
         select(SaleLine.product_id, func.sum(SaleLine.quantity))
         .join(Sale, Sale.id == SaleLine.sale_id)
@@ -192,6 +216,7 @@ async def validate_sale_items(
             Sale.house_id == house_id,
             Sale.status == "submitted",
             Sale.is_deleted.is_(False),
+            bucket_filter,
             SaleLine.product_id.in_(list(requested.keys())),
         )
         .group_by(SaleLine.product_id)
@@ -203,13 +228,13 @@ async def validate_sale_items(
         for product_id, quantity in (await db.execute(pending_query)).all()
     }
 
-    employee_key = f"employee:{employee_id}"
+    location_key = _stock_location(employee_id)
     for product_id, quantity in requested.items():
         balance = await get_stock_balance(
             db,
             house_id,
             product_id,
-            employee_key,
+            location_key,
             employee_id=employee_id,
             for_update=True,
         )
@@ -354,10 +379,11 @@ async def create_sale(
         return existing
 
     employee = await _resolve_employee(db, house_id, data.employee_id, scope_employee_id)
+    employee_id = employee.id if employee else None
     await _assert_itopup_sold_available(
         db,
         house_id=house_id,
-        employee_id=employee.id,
+        employee_id=employee_id,
         amount=data.itopup_sold,
     )
     retailer = await _resolve_retailer(db, house_id, data.retailer_id)
@@ -367,14 +393,14 @@ async def create_sale(
 
     business_date = resolve_business_date(data.business_date)
     await validate_sale_items(
-        db, house_id=house_id, employee_id=employee.id, items=items
+        db, house_id=house_id, employee_id=employee_id, items=items
     )
 
     quantity, amount = _totals(items, await _line_prices(db, items))
     sale = Sale(
         house_id=house_id,
         status="draft",
-        employee_id=employee.id,
+        employee_id=employee_id,
         retailer_id=retailer.id if retailer else None,
         route=(data.route or (retailer.route if retailer else None) or "").strip() or None,
         business_date=business_date,
@@ -423,12 +449,22 @@ async def update_sale(
     if sale.status not in ("draft", "rejected"):
         _error(400, "INVALID_STATUS", "Only a draft or rejected sale can be edited")
 
-    employee_changed = data.employee_id is not None and data.employee_id != sale.employee_id
+    fields_set = getattr(data, "model_fields_set", set())
+    employee_changed = "employee_id" in fields_set and data.employee_id != sale.employee_id
     if employee_changed:
         if scope_employee_id:
             _error(403, "FORBIDDEN", "You can only create sales for yourself")
-        employee = await get_active_employee(db, house_id, data.employee_id)
-        sale.employee_id = employee.id
+        employee = (
+            await get_active_employee(db, house_id, data.employee_id)
+            if data.employee_id
+            else None
+        )
+        sale.employee_id = employee.id if employee else None
+        if sale.employee_id is None and not (data.itopup_sold or 0):
+            # A counter sale has no iTopUp holder; do not inherit the old
+            # employee's iTopUp sold/returned values.
+            sale.itopup_sold = Decimal("0.00")
+            sale.itopup_returned = Decimal("0.00")
 
     if data.itopup_sold is not None or employee_changed:
         await _assert_itopup_sold_available(
@@ -558,6 +594,9 @@ async def approve_sale(
         _error(400, "VALIDATION_ERROR", "This sale has no products")
 
     if (sale.itopup_sold or 0) > 0:
+        await _assert_itopup_sold_available(
+            db, house_id=house_id, employee_id=sale.employee_id, amount=sale.itopup_sold
+        )
         from app.services.itopup_service import assert_itopup_balance_available
 
         await assert_itopup_balance_available(
@@ -567,7 +606,7 @@ async def approve_sale(
             amount=sale.itopup_sold,
         )
 
-    employee_key = f"employee:{sale.employee_id}"
+    employee_key = _stock_location(sale.employee_id)
     now = now_naive()
 
     for line in sale.lines:
@@ -700,11 +739,20 @@ async def sales_dashboard(
     if employee_id:
         balance_filters.append(StockBalance.employee_id == employee_id)
         sale_filters.append(Sale.employee_id == employee_id)
+    else:
+        # House scope includes both employee bags and the counter's house stock,
+        # matching the approved sales that draw from either bucket.
+        balance_filters.append(
+            or_(
+                StockBalance.employee_id.is_not(None),
+                StockBalance.location_key == "house",
+            )
+        )
 
     balance_rows = (
         await db.execute(
             select(StockBalance.product_id, func.sum(StockBalance.quantity))
-            .where(*balance_filters, StockBalance.employee_id.is_not(None))
+            .where(*balance_filters)
             .group_by(StockBalance.product_id)
         )
     ).all()
@@ -852,21 +900,26 @@ async def search_retailers(
 
 
 async def employee_sale_products(
-    db: AsyncSession, *, house_id: int, employee_id: int
+    db: AsyncSession, *, house_id: int, employee_id: Optional[int]
 ) -> List[dict]:
-    """Products the employee can still sell, with the free quantity.
+    """Products the selected stock bucket can still sell, with free quantity.
 
-    Free quantity is the employee's balance minus the quantity already reserved
-    by submitted sales, so a fully committed product disappears from the picker
-    instead of failing at submit time.
+    For an employee this is their bag; for ``employee_id = None`` it is the
+    house's counter stock (``location_key = 'house'``). Free quantity deducts
+    the units already reserved by submitted sales in the same bucket, so a
+    fully committed product disappears from the picker instead of failing at
+    submit time.
     """
-    await get_active_employee(db, house_id, employee_id)
+    if employee_id is not None:
+        await get_active_employee(db, house_id, employee_id)
+    location_key = _stock_location(employee_id)
 
     balance_rows = (
         await db.execute(
             select(StockBalance.product_id, func.sum(StockBalance.quantity))
             .where(
                 StockBalance.house_id == house_id,
+                StockBalance.location_key == location_key,
                 StockBalance.employee_id == employee_id,
                 StockBalance.quantity > 0,
             )
@@ -879,6 +932,11 @@ async def employee_sale_products(
     if not balances:
         return []
 
+    bucket_filter = (
+        Sale.employee_id.is_(None)
+        if employee_id is None
+        else Sale.employee_id == employee_id
+    )
     reserved = {
         product_id: int(quantity or 0)
         for product_id, quantity in (
@@ -889,6 +947,7 @@ async def employee_sale_products(
                     Sale.house_id == house_id,
                     Sale.status == "submitted",
                     Sale.is_deleted.is_(False),
+                    bucket_filter,
                     SaleLine.product_id.in_(list(balances.keys())),
                 )
                 .group_by(SaleLine.product_id)

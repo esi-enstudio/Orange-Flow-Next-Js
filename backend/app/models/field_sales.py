@@ -3,6 +3,7 @@
 A sale is created as ``draft`` and never affects stock until a cashier
 ``approve``s it. Only approval moves the employee's stock balances and appends
 the inventory ledger, so a rejected or pending submission can never leak stock.
+A counter sale has ``employee_id = NULL`` and draws/returns house stock instead.
 """
 
 from sqlalchemy import (
@@ -40,7 +41,7 @@ class Sale(Base):
     house_id = Column(Integer, ForeignKey("houses.id"), nullable=False, index=True)
     sale_no = Column(String(40), unique=True, nullable=True, index=True)
     status = Column(String(20), nullable=False, default="draft", index=True)
-    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=True, index=True)
     retailer_id = Column(Integer, ForeignKey("retailers.id"), nullable=True, index=True)
     route = Column(String(120), nullable=True)
     business_date = Column(Date, nullable=False)
