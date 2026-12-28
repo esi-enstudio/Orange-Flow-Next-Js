@@ -86,12 +86,33 @@ export default function EntitySelector({
     left: number;
     width: number;
     listMaxHeight: number;
+    zIndex: number;
   } | null>(null);
+
+  // The portal is appended to document.body, so it escapes the stacking context
+  // of any modal/drawer containing the trigger. Stay above the highest positioned
+  // ancestor's z-index so options remain clickable inside overlays.
+  const computePortalZIndex = () => {
+    let node: HTMLElement | null = triggerRef.current;
+    let zIndex = 100;
+    while (node && node !== document.body) {
+      const style = window.getComputedStyle(node);
+      if (style.position !== "static") {
+        const ancestorZ = Number.parseInt(style.zIndex, 10);
+        if (Number.isFinite(ancestorZ) && ancestorZ >= zIndex) {
+          zIndex = ancestorZ + 1;
+        }
+      }
+      node = node.parentElement;
+    }
+    return zIndex;
+  };
 
   const computePortalPos = () => {
     const el = triggerRef.current;
     if (!el) return null;
     const rect = el.getBoundingClientRect();
+    const zIndex = computePortalZIndex();
     const gap = 6;
     const edge = 8;
     const vw = window.innerWidth;
@@ -112,13 +133,14 @@ export default function EntitySelector({
       // An off-screen trigger would otherwise produce a negative `bottom` and park
       // the menu outside the viewport, so keep it at least `edge` from the top.
       const bottom = Math.max(edge, vh - rect.top + gap);
-      return { bottom, left, width, listMaxHeight };
+      return { bottom, left, width, listMaxHeight, zIndex };
     }
     return {
       top: Math.min(rect.bottom + gap, Math.max(edge, vh - edge - menuHeight)),
       left,
       width,
       listMaxHeight,
+      zIndex,
     };
   };
 
@@ -433,7 +455,7 @@ export default function EntitySelector({
                 bottom: portalPos.bottom,
                 left: portalPos.left,
                 width: portalPos.width,
-                zIndex: 100,
+                zIndex: portalPos.zIndex,
               }}
               className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg animate-in fade-in slide-in-from-top-1 duration-150"
             >

@@ -11,8 +11,10 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "react-hot-toast";
 
 import axios from "@/lib/api";
@@ -20,6 +22,8 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
+import { DateRangePicker } from "@/components/date-picker";
+import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
 import {
   apiError,
@@ -81,6 +85,31 @@ interface EmployeeOption {
   house_id?: number | null;
   assigned_count?: number;
 }
+
+interface ProductOption {
+  id: number;
+  product_code?: string | null;
+  product_name?: string | null;
+  category?: string | null;
+}
+
+interface ReturnFilters {
+  employeeId: string;
+  status: string;
+  productId: string;
+  dateFrom: string;
+  dateTo: string;
+}
+
+const EMPTY_FILTERS: ReturnFilters = {
+  employeeId: "",
+  status: "",
+  productId: "",
+  dateFrom: "",
+  dateTo: "",
+};
+
+const FILTER_STATUS_VALUES = ["submitted", "verified", "rejected"] as const;
 
 interface ReturnLine {
   id: number;
@@ -152,11 +181,56 @@ export default function StockReturnsPage() {
   const [pagination, setPagination] = useState<PaginationMeta | null>(null);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [employeeFilter, setEmployeeFilter] = useState("");
+  const [filters, setFilters] = useState<ReturnFilters>(EMPTY_FILTERS);
+  const [draftFilters, setDraftFilters] = useState<ReturnFilters>(EMPTY_FILTERS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
 
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
+  const [products, setProducts] = useState<ProductOption[]>([]);
+
+  const filterEmployeeItems = useMemo(
+    () =>
+      employees.map((employee) => ({
+        id: employee.id,
+        label: employee.employee_name || employee.dms_code || `#${employee.id}`,
+        sublabel: [employee.dms_code, employee.itop_number]
+          .filter(Boolean)
+          .join(" • "),
+        badge: employee.employee_type
+          ? employee.employee_type.toUpperCase()
+          : undefined,
+      })),
+    [employees]
+  );
+  const filterProductItems = useMemo(
+    () =>
+      products.map((product) => ({
+        id: product.id,
+        label: product.product_name || product.product_code || `#${product.id}`,
+        sublabel: product.product_code || undefined,
+      })),
+    [products]
+  );
+  const filterStatusItems = useMemo(
+    () =>
+      FILTER_STATUS_VALUES.map((value) => ({
+        id: value,
+        label: t(`inventory.status.${value}`),
+      })),
+    [t]
+  );
+  const activeFilterCount =
+    Number(Boolean(filters.employeeId)) +
+    Number(Boolean(filters.status)) +
+    Number(Boolean(filters.productId)) +
+    Number(Boolean(filters.dateFrom || filters.dateTo));
+
+  const applyFilters = () => {
+    setFilters(draftFilters);
+    setPage(1);
+    setFiltersOpen(false);
+  };
 
   // House picker inside the create-return modal.
   const [houses, setHouses] = useState<HouseOption[]>([]);
@@ -220,8 +294,11 @@ export default function StockReturnsPage() {
     try {
       const params: Record<string, string | number> = { page, per_page: PER_PAGE };
       if (search) params.search = search;
-      if (statusFilter) params.status = statusFilter;
-      if (employeeFilter) params.employee_id = Number(employeeFilter);
+      if (filters.status) params.status = filters.status;
+      if (filters.employeeId) params.employee_id = Number(filters.employeeId);
+      if (filters.productId) params.product_id = Number(filters.productId);
+      if (filters.dateFrom) params.date_from = filters.dateFrom;
+      if (filters.dateTo) params.date_to = filters.dateTo;
       const res = await axios.get("/v1/inventory/returns", {
         params,
         headers: houseHeaders(houseId),
@@ -233,7 +310,7 @@ export default function StockReturnsPage() {
     } finally {
       setLoading(false);
     }
-  }, [houseId, page, search, statusFilter, employeeFilter, t]);
+  }, [houseId, page, search, filters, t]);
 
   useEffect(() => {
     fetchReturns();
@@ -241,10 +318,24 @@ export default function StockReturnsPage() {
 
   useEffect(() => {
     if (!houseId) return;
-    axios
-      .get("/v1/inventory/employees", { headers: houseHeaders(houseId) })
-      .then((res) => setEmployees(res.data.data || []))
-      .catch(() => setEmployees([]));
+    let cancelled = false;
+    Promise.all([
+      axios.get("/v1/inventory/employees", { headers: houseHeaders(houseId) }),
+      axios.get("/v1/inventory/products", { headers: houseHeaders(houseId) }),
+    ])
+      .then(([empRes, prodRes]) => {
+        if (cancelled) return;
+        setEmployees(empRes.data.data || []);
+        setProducts(prodRes.data.data || []);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setEmployees([]);
+        setProducts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [houseId]);
 
   // Accessible houses for the create modal picker.
@@ -662,8 +753,8 @@ export default function StockReturnsPage() {
         </div>
       ) : (
         <>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <div className="relative flex-1">
+          <div className="flex items-center gap-2 sm:justify-end">
+            <div className="relative w-full sm:w-64">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
                 value={search}
@@ -672,34 +763,23 @@ export default function StockReturnsPage() {
                 className="w-full rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-9 pr-3 py-2.5 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500"
               />
             </div>
-            <select
-              value={employeeFilter}
-              onChange={(event) => {
-                setEmployeeFilter(event.target.value);
-                setPage(1);
+            <button
+              type="button"
+              onClick={() => {
+                setDraftFilters(filters);
+                setFiltersOpen(true);
               }}
-              className="rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
+              title={t("inventory.returns.filters.open")}
+              aria-label={t("inventory.returns.filters.open")}
+              className="relative shrink-0 inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-600 dark:text-gray-300 hover:border-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 cursor-pointer"
             >
-              <option value="">{t("inventory.common.all_employees")}</option>
-              {employees.map((employee) => (
-                <option key={employee.id} value={employee.id}>
-                  {employee.employee_name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={statusFilter}
-              onChange={(event) => {
-                setStatusFilter(event.target.value);
-                setPage(1);
-              }}
-              className="rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500"
-            >
-              <option value="">{t("inventory.common.all_status")}</option>
-              <option value="submitted">{t("inventory.status.submitted")}</option>
-              <option value="verified">{t("inventory.status.verified")}</option>
-              <option value="rejected">{t("inventory.status.rejected")}</option>
-            </select>
+              <SlidersHorizontal className="w-4 h-4" />
+              {activeFilterCount > 0 ? (
+                <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-primary-600 text-white text-[10px] font-semibold flex items-center justify-center">
+                  {activeFilterCount}
+                </span>
+              ) : null}
+            </button>
           </div>
 
           <div className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
@@ -722,7 +802,9 @@ export default function StockReturnsPage() {
                   {t("inventory.returns.empty")}
                 </p>
                 <p className="text-xs text-gray-500 dark:text-gray-400">
-                  {t("inventory.returns.empty_desc")}
+                  {activeFilterCount > 0
+                    ? t("inventory.common.no_data_desc")
+                    : t("inventory.returns.empty_desc")}
                 </p>
               </div>
             ) : (
@@ -864,6 +946,137 @@ export default function StockReturnsPage() {
           ) : null}
         </>
       )}
+
+      <AnimatePresence>
+        {filtersOpen ? (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setFiltersOpen(false)}
+              className="fixed inset-0 z-[100] bg-black/30 backdrop-blur-sm"
+            />
+            <motion.aside
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={{ type: "spring", damping: 25, stiffness: 200 }}
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("inventory.returns.filters.title")}
+              className="fixed inset-y-0 right-0 z-[101] flex w-full flex-col bg-white shadow-2xl dark:bg-slate-900 sm:max-w-md"
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-4 dark:border-slate-800 sm:px-5">
+                <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                  {t("inventory.returns.filters.title")}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen(false)}
+                  aria-label={t("inventory.common.close")}
+                  className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-slate-800 dark:hover:text-gray-300"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
+                <EntitySelector
+                  label={t("inventory.common.employee")}
+                  items={filterEmployeeItems}
+                  selectedIds={draftFilters.employeeId ? [Number(draftFilters.employeeId)] : []}
+                  onChange={(ids) =>
+                    setDraftFilters((current) => ({
+                      ...current,
+                      employeeId: ids[0] != null ? String(ids[0]) : "",
+                    }))
+                  }
+                  placeholder={t("inventory.common.all_employees")}
+                  searchPlaceholder={t("inventory.common.employee_search")}
+                  emptyMessage={t("inventory.returns.filters.no_employees")}
+                  noResultsMessage={t("inventory.returns.filters.no_employees_search")}
+                  clearLabel={t("inventory.common.clear")}
+                  selectedLabel={t("inventory.common.selected")}
+                  single
+                  closeOnSelect
+                  showSelectAll={false}
+                />
+                <EntitySelector
+                  label={t("inventory.common.status")}
+                  items={filterStatusItems}
+                  selectedIds={draftFilters.status ? [draftFilters.status] : []}
+                  onChange={(ids) =>
+                    setDraftFilters((current) => ({
+                      ...current,
+                      status: ids[0] != null ? String(ids[0]) : "",
+                    }))
+                  }
+                  placeholder={t("inventory.common.all_status")}
+                  searchPlaceholder={t("inventory.common.search")}
+                  emptyMessage={t("inventory.common.no_data")}
+                  noResultsMessage={t("inventory.common.no_data")}
+                  clearLabel={t("inventory.common.clear")}
+                  selectedLabel={t("inventory.common.selected")}
+                  single
+                  showSelectAll={false}
+                />
+                <EntitySelector
+                  label={t("inventory.common.product")}
+                  items={filterProductItems}
+                  selectedIds={draftFilters.productId ? [Number(draftFilters.productId)] : []}
+                  onChange={(ids) =>
+                    setDraftFilters((current) => ({
+                      ...current,
+                      productId: ids[0] != null ? String(ids[0]) : "",
+                    }))
+                  }
+                  placeholder={t("inventory.common.all_products")}
+                  searchPlaceholder={t("inventory.common.search")}
+                  emptyMessage={t("inventory.returns.filters.no_products")}
+                  noResultsMessage={t("inventory.returns.filters.no_products_search")}
+                  clearLabel={t("inventory.common.clear")}
+                  selectedLabel={t("inventory.common.selected")}
+                  single
+                  closeOnSelect
+                  showSelectAll={false}
+                />
+                <DateRangePicker
+                  label={t("common.date_range.label")}
+                  value={{
+                    from: draftFilters.dateFrom || null,
+                    to: draftFilters.dateTo || null,
+                  }}
+                  onChange={(range) =>
+                    setDraftFilters((current) => ({
+                      ...current,
+                      dateFrom: range.from ?? "",
+                      dateTo: range.to ?? "",
+                    }))
+                  }
+                />
+              </div>
+
+              <div className="flex items-center gap-2 border-t border-gray-100 px-4 py-4 dark:border-slate-800 sm:px-5">
+                <button
+                  type="button"
+                  onClick={() => setDraftFilters(EMPTY_FILTERS)}
+                  className="min-h-11 shrink-0 cursor-pointer rounded-lg border border-gray-200 px-4 text-sm font-medium text-gray-600 hover:bg-gray-50 dark:border-slate-700 dark:text-gray-300 dark:hover:bg-slate-800"
+                >
+                  {t("inventory.common.clear")}
+                </button>
+                <button
+                  type="button"
+                  onClick={applyFilters}
+                  className="min-h-11 flex-1 cursor-pointer rounded-lg bg-primary-600 px-6 text-sm font-semibold text-white hover:bg-primary-700"
+                >
+                  {t("inventory.returns.filters.apply")}
+                </button>
+              </div>
+            </motion.aside>
+          </>
+        ) : null}
+      </AnimatePresence>
 
       {showCreate ? (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">

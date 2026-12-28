@@ -198,6 +198,41 @@ async def list_damaged_returns(
     }
 
 
+@router.get("/damaged/records")
+async def list_damaged_records(
+    page: int = Query(1, ge=1),
+    per_page: int = Query(20, ge=1, le=100),
+    search: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    employee_id: Optional[int] = Query(None),
+    product_id: Optional[int] = Query(None),
+    date_from: Optional[date] = Query(None),
+    date_to: Optional[date] = Query(None),
+    house_id: int = Depends(require_house_context),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(DAMAGED_VIEW),
+):
+    scope = svc.employee_scope_id(current_user)
+    rows, total = await damaged_stock_service.list_damaged_documents(
+        db,
+        house_id=house_id,
+        page=page,
+        per_page=per_page,
+        search=search,
+        status=status_filter,
+        employee_id=employee_id,
+        product_id=product_id,
+        date_from=date_from,
+        date_to=date_to,
+        scope_employee_id=scope,
+    )
+    return {
+        "success": True,
+        "data": [_doc_out(doc) for doc in rows],
+        "pagination": _pagination(page, per_page, total),
+    }
+
+
 @router.post("/damaged/returns/{doc_id}/verify")
 async def verify_damaged_return(
     doc_id: int,

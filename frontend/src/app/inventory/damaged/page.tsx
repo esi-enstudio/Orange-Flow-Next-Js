@@ -19,7 +19,6 @@ import {
 import { toast } from "react-hot-toast";
 
 import axios from "@/lib/api";
-import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
@@ -27,11 +26,34 @@ import PageGuideModal from "@/components/PageGuideModal";
 import { DateRangePicker } from "@/components/date-picker";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
-import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
+import {
+  apiError,
+  employeeOptionLabel,
+  formatDate,
+  groupEmployeesByType,
+  houseHeaders,
+} from "@/components/inventory/helpers";
 import { DAMAGE_REASON_VALUES, damageReasonKey } from "@/components/inventory/damageReasons";
 
-const PER_PAGE = 50;
-const TODAY = new Date().toISOString().slice(0, 10);
+const PER_PAGE = 20;
+
+// Known categories keep a stable, business-first order; anything else follows
+// in alphabetical order after them.
+const CATEGORY_ORDER = ["sim", "scratch card", "device", "other"];
+
+function categoryLabelKey(category: string): string {
+  return category
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+interface HouseOption {
+  id: number;
+  name: string;
+  code?: string | null;
+  display_name?: string | null;
+}
 
 interface ProductOption {
   id: number;
@@ -45,6 +67,9 @@ interface EmployeeOption {
   employee_name?: string | null;
   dms_code?: string | null;
   employee_type?: string | null;
+  itop_number?: string | null;
+  pool_number?: string | null;
+  house_id?: number | null;
 }
 
 interface DocumentRow {
@@ -82,9 +107,13 @@ interface PaginationMeta {
 
 interface SummaryProduct {
   product_id: number;
+  product_name?: string | null;
+  product_code?: string | null;
+  category?: string | null;
   good: number;
   damaged: number;
   replacement: number;
+  total?: number;
 }
 
 interface SummaryEmployee {
@@ -104,6 +133,7 @@ interface MarkLine {
 interface FilterValues {
   employeeId: string;
   status: string;
+  productId: string;
   dateFrom: string;
   dateTo: string;
 }
@@ -111,6 +141,7 @@ interface FilterValues {
 const EMPTY_FILTERS: FilterValues = {
   employeeId: "",
   status: "",
+  productId: "",
   dateFrom: "",
   dateTo: "",
 };
@@ -125,10 +156,8 @@ export default function DamagedStockPage() {
   const canReturn = hasPermission("inventory.damaged.return");
 
   const [loading, setLoading] = useState(true);
-  const [damages, setDamages] = useState<DocumentRow[]>([]);
-  const [returns, setReturns] = useState<DocumentRow[]>([]);
-  const [damagePagination, setDamagePagination] = useState<PaginationMeta | null>(null);
-  const [returnPagination, setReturnPagination] = useState<PaginationMeta | null>(null);
+  const [rows, setRows] = useState<CombinedRow[]>([]);
+  const [pagination, setPagination] = useState<PaginationMeta | null>(null);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<FilterValues>(EMPTY_FILTERS);
@@ -142,6 +171,12 @@ export default function DamagedStockPage() {
 
   const [markOpen, setMarkOpen] = useState(false);
   const [markSaving, setMarkSaving] = useState(false);
+  const [houses, setHouses] = useState<HouseOption[]>([]);
+  const [markHouseId, setMarkHouseId] = useState("");
+  const [markEmployees, setMarkEmployees] = useState<EmployeeOption[]>([]);
+  const [markEmployeesLoading, setMarkEmployeesLoading] = useState(false);
+  const [markEmployeeStock, setMarkEmployeeStock] = useState<SummaryEmployee | null>(null);
+  const [markEmployeeStockLoading, setMarkEmployeeStockLoading] = useState(false);
   const [markEmployee, setMarkEmployee] = useState("");
   const [markReason, setMarkReason] = useState("");
   const [markNotes, setMarkNotes] = useState("");
@@ -171,22 +206,21 @@ export default function DamagedStockPage() {
       if (search) params.search = search;
       if (filters.employeeId) params.employee_id = Number(filters.employeeId);
       if (filters.status) params.status = filters.status;
+      if (filters.productId) params.product_id = Number(filters.productId);
       if (filters.dateFrom) params.date_from = filters.dateFrom;
       if (filters.dateTo) params.date_to = filters.dateTo;
-      const [damageRes, returnRes] = await Promise.all([
-        axios.get("/v1/inventory/damages", {
-          params,
-          headers: houseHeaders(houseId),
-        }),
-        axios.get("/v1/inventory/damaged/returns", {
-          params,
-          headers: houseHeaders(houseId),
-        }),
-      ]);
-      setDamages(damageRes.data.data || []);
-      setDamagePagination(damageRes.data.pagination || null);
-      setReturns(returnRes.data.data || []);
-      setReturnPagination(returnRes.data.pagination || null);
+      const res = await axios.get("/v1/inventory/damaged/records", {
+        params,
+        headers: houseHeaders(houseId),
+      });
+      setRows(
+        (res.data.data || []).map((row: DocumentRow) => ({
+          key: `${row.document_type === "damage" ? "damage" : "return"}-${row.id}`,
+          kind: row.document_type === "damage" ? ("damage" as const) : ("return" as const),
+          row,
+        }))
+      );
+      setPagination(res.data.pagination || null);
     } catch (err) {
       toast.error(apiError(err, t("inventory.common.error_generic")).message);
     } finally {
@@ -218,35 +252,99 @@ export default function DamagedStockPage() {
     fetchLookups();
   }, [fetchLookups]);
 
-  const rows = useMemo<CombinedRow[]>(() => {
-    const combined: CombinedRow[] = [
-      ...damages.map((row) => ({
-        key: `damage-${row.id}`,
-        kind: "damage" as const,
-        row,
-      })),
-      ...returns.map((row) => ({
-        key: `return-${row.id}`,
-        kind: "return" as const,
-        row,
-      })),
-    ];
-    return combined.sort((a, b) => {
-      const left = a.row.created_at || "";
-      const right = b.row.created_at || "";
-      if (left === right) return b.row.id - a.row.id;
-      return right.localeCompare(left);
-    });
-  }, [damages, returns]);
+  // Accessible houses for the mark-damaged modal picker.
+  useEffect(() => {
+    if (!canMark) return;
+    let cancelled = false;
+    axios
+      .get("/houses/accessible")
+      .then((res) => {
+        if (!cancelled) setHouses(Array.isArray(res.data) ? res.data : []);
+      })
+      .catch(() => {
+        if (!cancelled) setHouses([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canMark]);
 
-  const totalRows =
-    (damagePagination?.total ?? damages.length) +
-    (returnPagination?.total ?? returns.length);
-  const totalPages = Math.max(Math.ceil(totalRows / PER_PAGE), 1);
-  const hasNext = Boolean(damagePagination?.has_next || returnPagination?.has_next);
-  const hasPrev = page > 1;
+  // Employees follow the house picked inside the mark-damaged modal.
+  useEffect(() => {
+    if (!markOpen || !markHouseId) {
+      setMarkEmployees([]);
+      setMarkEmployeesLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setMarkEmployeesLoading(true);
+    axios
+      .get("/v1/inventory/employees", {
+        headers: houseHeaders(Number(markHouseId)),
+      })
+      .then((res) => {
+        if (!cancelled) setMarkEmployees(res.data.data || []);
+      })
+      .catch(() => {
+        if (!cancelled) setMarkEmployees([]);
+      })
+      .finally(() => {
+        if (!cancelled) setMarkEmployeesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [markOpen, markHouseId]);
 
-  const activeFilterCount = Object.values(filters).filter(Boolean).length;
+  // Selected employee's full current stock (good, damaged, replacement).
+  useEffect(() => {
+    if (!markOpen || !markHouseId || !markEmployee) {
+      setMarkEmployeeStock(null);
+      setMarkEmployeeStockLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setMarkEmployeeStockLoading(true);
+    axios
+      .get("/v1/inventory/summary", {
+        headers: {
+          ...houseHeaders(Number(markHouseId)),
+          "Cache-Control": "no-cache",
+          Pragma: "no-cache",
+        },
+        params: {
+          employee_id: Number(markEmployee),
+          _ts: Date.now(),
+        },
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const rows: SummaryEmployee[] = res.data?.data?.by_employee ?? [];
+        setMarkEmployeeStock(
+          rows.find((row) => row.employee_id === Number(markEmployee)) ?? null
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setMarkEmployeeStock(null);
+      })
+      .finally(() => {
+        if (!cancelled) setMarkEmployeeStockLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [markOpen, markHouseId, markEmployee]);
+
+  const totalRows = pagination?.total ?? rows.length;
+  const totalPages = Math.max(pagination?.total_pages ?? Math.ceil(totalRows / PER_PAGE), 1);
+  const hasNext = Boolean(pagination?.has_next);
+  const hasPrev = Boolean(pagination?.has_prev ?? page > 1);
+
+  const activeFilterCount =
+    Number(Boolean(filters.employeeId)) +
+    Number(Boolean(filters.status)) +
+    Number(Boolean(filters.productId)) +
+    Number(Boolean(filters.dateFrom || filters.dateTo));
 
   const employeesItems = employees.map((employee) => ({
     id: String(employee.id),
@@ -255,18 +353,55 @@ export default function DamagedStockPage() {
     badge: employee.employee_type ? employee.employee_type.toUpperCase() : undefined,
   }));
 
+  // Same grouped, formatted employee list as the Stock Returns modal.
+  const markEmployeeGroups = useMemo(
+    () =>
+      groupEmployeesByType(markEmployees).map((group) => ({
+        ...group,
+        label: t(`inventory.common.employee_groups.${group.key}`),
+      })),
+    [markEmployees, t]
+  );
+
+  const markStockGroups = useMemo(() => {
+    const stockProducts = markEmployeeStock?.products ?? [];
+    const groups = new Map<string, SummaryProduct[]>();
+    for (const product of stockProducts) {
+      const category = (product.category || "other").trim() || "other";
+      const list = groups.get(category);
+      if (list) list.push(product);
+      else groups.set(category, [product]);
+    }
+    const orderIndex = (category: string) => {
+      const index = CATEGORY_ORDER.indexOf(category.toLowerCase());
+      return index === -1 ? CATEGORY_ORDER.length : index;
+    };
+    return Array.from(groups.entries())
+      .sort(([a], [b]) => {
+        const diff = orderIndex(a) - orderIndex(b);
+        return diff !== 0 ? diff : a.localeCompare(b);
+      })
+      .map(([category, items]) => ({
+        category,
+        products: [...items].sort((a, b) =>
+          (a.product_name || "").localeCompare(b.product_name || "")
+        ),
+      }));
+  }, [markEmployeeStock]);
+
+  const categoryLabel = (category: string) => {
+    const key = `inventory.common.product_categories.${categoryLabelKey(category)}`;
+    const label = t(key);
+    return label === key ? category : label;
+  };
+
   const productItems = products.map((product) => ({
     id: String(product.id),
     label: product.product_name,
     sublabel: product.product_code || undefined,
   }));
 
-  const reasonItems = DAMAGE_REASON_VALUES.map((value) => ({
-    id: value,
-    label: t(damageReasonKey(value)),
-  }));
-
-  const statusItems = ["submitted", "verified", "posted"].map((value) => ({
+  const statusItems = ["submitted", "verified", "posted", "rejected"].map((value) => ({
     id: value,
     label: t(`inventory.status.${value}`),
   }));
@@ -285,6 +420,7 @@ export default function DamagedStockPage() {
   }, [summary, returnEmployee, returnProduct]);
 
   const openMarkModal = () => {
+    setMarkHouseId(selectedHouse?.id ? String(selectedHouse.id) : "");
     setMarkEmployee("");
     setMarkReason("");
     setMarkNotes("");
@@ -307,6 +443,10 @@ export default function DamagedStockPage() {
   const submitMark = async () => {
     setMarkError(null);
     setMarkFieldErrors({});
+    if (!markHouseId) {
+      setMarkFieldErrors({ house_id: t("inventory.common.required_house") });
+      return;
+    }
     if (!markEmployee) {
       setMarkFieldErrors({ employee_id: t("inventory.common.required_employee") });
       return;
@@ -317,7 +457,10 @@ export default function DamagedStockPage() {
     }
     const lines: { product_id: number; quantity: number }[] = [];
     for (const line of markLines) {
-      if (!line.product_id) continue;
+      if (!line.product_id) {
+        setMarkFieldErrors({ lines: t("inventory.common.required_product") });
+        return;
+      }
       const quantity = Number.parseInt(line.quantity, 10);
       if (!Number.isFinite(quantity) || quantity <= 0) {
         setMarkFieldErrors({ quantity: t("inventory.damaged.invalid_quantity") });
@@ -340,7 +483,7 @@ export default function DamagedStockPage() {
           idempotency_key: crypto.randomUUID(),
           lines,
         },
-        { headers: houseHeaders(houseId) }
+        { headers: houseHeaders(Number(markHouseId)) }
       );
       toast.success(t("inventory.damaged.mark_success"));
       setMarkOpen(false);
@@ -463,7 +606,7 @@ export default function DamagedStockPage() {
             <p className="text-[11px] text-gray-500 dark:text-gray-400">
               {t("inventory.common.reason")}
             </p>
-            <p className="font-medium">{row.reason}</p>
+            <p className="font-medium">{t(damageReasonKey(row.reason))}</p>
           </div>
         ) : null}
       </div>
@@ -676,11 +819,7 @@ export default function DamagedStockPage() {
                         {formatDate(item.row.business_date)}
                       </td>
                       <td className="border border-gray-200 px-2 py-1 dark:border-slate-700">
-                        <InventoryStatusBadge
-                          status={
-                            item.kind === "damage" ? "damage_mark" : item.row.status
-                          }
-                        />
+                        <InventoryStatusBadge status={item.row.status} />
                       </td>
                     </tr>
                   ))}
@@ -711,11 +850,7 @@ export default function DamagedStockPage() {
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
-                        <InventoryStatusBadge
-                          status={
-                            item.kind === "damage" ? "damage_mark" : item.row.status
-                          }
-                        />
+                        <InventoryStatusBadge status={item.row.status} />
                         {expanded ? (
                           <ChevronUp className="h-4 w-4 text-gray-400" />
                         ) : (
@@ -817,6 +952,8 @@ export default function DamagedStockPage() {
                   clearLabel={t("inventory.common.clear")}
                   selectedLabel={t("inventory.common.selected")}
                   single
+                  closeOnSelect
+                  showSelectAll={false}
                 />
                 <EntitySelector
                   label={t("inventory.common.status")}
@@ -836,6 +973,29 @@ export default function DamagedStockPage() {
                   clearLabel={t("inventory.common.clear")}
                   selectedLabel={t("inventory.common.selected")}
                   single
+                  closeOnSelect
+                  showSelectAll={false}
+                />
+                <EntitySelector
+                  label={t("inventory.common.product")}
+                  items={productItems}
+                  selectedIds={draftFilters.productId ? [draftFilters.productId] : []}
+                  onChange={(ids) =>
+                    setDraftFilters((current) => ({
+                      ...current,
+                      productId: ids.length ? String(ids[0]) : "",
+                    }))
+                  }
+                  placeholder={t("inventory.common.all_products")}
+                  searchPlaceholder={t("inventory.common.search")}
+                  emptyMessage={t("inventory.common.no_data")}
+                  noResultsMessage={t("inventory.common.no_data")}
+                  selectAllLabel={t("inventory.common.select_all")}
+                  clearLabel={t("inventory.common.clear")}
+                  selectedLabel={t("inventory.common.selected")}
+                  single
+                  closeOnSelect
+                  showSelectAll={false}
                 />
                 <DateRangePicker
                   label={t("inventory.damaged.filter.date_range")}
@@ -881,7 +1041,7 @@ export default function DamagedStockPage() {
 
       {markOpen ? (
         <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl dark:bg-slate-900 sm:p-6">
             <div className="mb-4 flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
@@ -901,54 +1061,206 @@ export default function DamagedStockPage() {
               </button>
             </div>
             <div className="space-y-4">
-              <EntitySelector
-                label={t("inventory.common.employee")}
-                items={employeesItems}
-                selectedIds={markEmployee ? [markEmployee] : []}
-                onChange={(ids) => setMarkEmployee(ids.length ? String(ids[0]) : "")}
-                placeholder={t("inventory.common.select_employee")}
-                searchPlaceholder={t("inventory.common.employee_search")}
-                emptyMessage={t("inventory.common.no_data")}
-                noResultsMessage={t("inventory.common.no_data")}
-                selectAllLabel={t("inventory.common.select_all")}
-                clearLabel={t("inventory.common.clear")}
-                selectedLabel={t("inventory.common.selected")}
-                error={markFieldErrors.employee_id}
-                single
-                portal
-              />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="mark-house"
+                    className="mb-1.5 block text-sm font-bold text-gray-700 dark:text-gray-300"
+                  >
+                    {t("inventory.common.house")} <span className="text-red-500">*</span>
+                  </label>
+                  <select
+                    id="mark-house"
+                    value={markHouseId}
+                    onChange={(event) => {
+                      setMarkHouseId(event.target.value);
+                      setMarkEmployee("");
+                      setMarkFieldErrors((current) => ({
+                        ...current,
+                        house_id: "",
+                        employee_id: "",
+                      }));
+                    }}
+                    disabled={markSaving}
+                    className="min-h-11 w-full cursor-pointer rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900"
+                  >
+                    <option value="">{t("inventory.common.select_house")}</option>
+                    {houses.map((house) => (
+                      <option key={house.id} value={house.id}>
+                        {house.display_name ||
+                          `${house.name}${house.code ? ` (${house.code})` : ""}`}
+                      </option>
+                    ))}
+                  </select>
+                  {markFieldErrors.house_id ? (
+                    <p className="mt-1 text-xs text-red-600">{markFieldErrors.house_id}</p>
+                  ) : null}
+                </div>
+                <div>
+                  <label
+                    htmlFor="mark-employee"
+                    className="mb-1.5 block text-sm font-bold text-gray-700 dark:text-gray-300"
+                  >
+                    {t("inventory.common.employee")} <span className="text-red-500">*</span>
+                  </label>
+                  <select
+                    id="mark-employee"
+                    value={markEmployee}
+                    onChange={(event) => {
+                      setMarkEmployee(event.target.value);
+                      setMarkFieldErrors((current) => ({ ...current, employee_id: "" }));
+                    }}
+                    disabled={markSaving || !markHouseId || markEmployeesLoading}
+                    className="min-h-11 w-full cursor-pointer rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900"
+                  >
+                    <option value="">
+                      {!markHouseId
+                        ? t("inventory.common.select_house")
+                        : markEmployeesLoading
+                          ? t("inventory.common.loading")
+                          : t("inventory.common.select_employee")}
+                    </option>
+                    {markEmployeeGroups.map((group) => (
+                      <optgroup key={group.key} label={group.label}>
+                        {group.items.map((employee) => (
+                          <option key={employee.id} value={employee.id}>
+                            {employeeOptionLabel(employee)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                  {markFieldErrors.employee_id ? (
+                    <p className="mt-1 text-xs text-red-600">{markFieldErrors.employee_id}</p>
+                  ) : null}
+                </div>
+              </div>
+
+              {markEmployee ? (
+                <div className="rounded-xl border border-gray-100 bg-gray-50/60 p-3 dark:border-slate-800 dark:bg-slate-800/30">
+                  <h3 className="mb-2 text-sm font-bold text-gray-900 dark:text-gray-100">
+                    {t("inventory.damaged.employee_stock_title")}
+                  </h3>
+                  {markEmployeeStockLoading ? (
+                    <div className="grid grid-cols-1 gap-2 animate-pulse sm:grid-cols-2">
+                      {Array.from({ length: 4 }).map((_, index) => (
+                        <div
+                          key={index}
+                          className="space-y-2 rounded-xl border border-gray-100 p-3 dark:border-slate-800"
+                        >
+                          <div className="h-3 w-32 rounded bg-gray-200 dark:bg-slate-700" />
+                          <div className="h-2.5 w-20 rounded bg-gray-100 dark:bg-slate-800" />
+                        </div>
+                      ))}
+                    </div>
+                  ) : markStockGroups.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-gray-200 p-4 text-center text-sm text-gray-500 dark:border-slate-700 dark:text-gray-400">
+                      {t("inventory.damaged.employee_stock_empty")}
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {markStockGroups.map((group) => (
+                        <div key={group.category}>
+                          <h4 className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                            {categoryLabel(group.category)}
+                          </h4>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            {group.products.map((product) => (
+                              <div
+                                key={product.product_id}
+                                className="rounded-xl border border-gray-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+                                      {product.product_name || `#${product.product_id}`}
+                                    </p>
+                                    <p className="mt-0.5 font-mono text-[11px] text-gray-500 dark:text-gray-400">
+                                      {product.product_code || "—"}
+                                    </p>
+                                  </div>
+                                  <div className="shrink-0 text-right">
+                                    <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                                      {t("inventory.common.total")}
+                                    </p>
+                                    <p className="text-sm font-bold tabular-nums text-gray-900 dark:text-gray-100">
+                                      {Number(product.total ?? 0).toLocaleString()}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="mt-2 grid grid-cols-3 gap-1 text-center">
+                                  <div className="rounded-lg bg-emerald-50 px-1 py-1 dark:bg-emerald-500/10">
+                                    <p className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                                      {t("inventory.damaged.stock_good")}
+                                    </p>
+                                    <p className="text-xs font-bold tabular-nums text-emerald-800 dark:text-emerald-200">
+                                      {Number(product.good ?? 0).toLocaleString()}
+                                    </p>
+                                  </div>
+                                  <div className="rounded-lg bg-red-50 px-1 py-1 dark:bg-red-500/10">
+                                    <p className="text-[10px] text-red-700 dark:text-red-300">
+                                      {t("inventory.damaged.stock_damaged")}
+                                    </p>
+                                    <p className="text-xs font-bold tabular-nums text-red-800 dark:text-red-200">
+                                      {Number(product.damaged ?? 0).toLocaleString()}
+                                    </p>
+                                  </div>
+                                  <div className="rounded-lg bg-amber-50 px-1 py-1 dark:bg-amber-500/10">
+                                    <p className="text-[10px] text-amber-700 dark:text-amber-300">
+                                      {t("inventory.damaged.stock_replacement")}
+                                    </p>
+                                    <p className="text-xs font-bold tabular-nums text-amber-800 dark:text-amber-200">
+                                      {Number(product.replacement ?? 0).toLocaleString()}
+                                    </p>
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
               <div className="space-y-2">
                 {markLines.map((line, index) => (
                   <div
                     key={index}
                     className="grid grid-cols-1 gap-2 rounded-xl border border-gray-200 p-3 dark:border-slate-700 sm:grid-cols-[1fr_110px_auto]"
                   >
-                    <EntitySelector
-                      label={t("inventory.common.product")}
-                      items={productItems}
-                      selectedIds={line.product_id ? [line.product_id] : []}
-                      onChange={(ids) =>
-                        setMarkLines((current) =>
-                          current.map((row, rowIndex) =>
-                            rowIndex === index
-                              ? {
-                                  ...row,
-                                  product_id: ids.length ? String(ids[0]) : "",
-                                }
-                              : row
+                    <div className="min-w-0">
+                      <label
+                        htmlFor={`mark-product-${index}`}
+                        className="mb-1.5 block text-sm font-bold text-gray-700 dark:text-gray-300"
+                      >
+                        {t("inventory.common.product")} <span className="text-red-500">*</span>
+                      </label>
+                      <select
+                        id={`mark-product-${index}`}
+                        value={line.product_id}
+                        onChange={(event) =>
+                          setMarkLines((current) =>
+                            current.map((row, rowIndex) =>
+                              rowIndex === index
+                                ? { ...row, product_id: event.target.value }
+                                : row
+                            )
                           )
-                        )
-                      }
-                      placeholder={t("inventory.common.select_product")}
-                      searchPlaceholder={t("inventory.common.search")}
-                      emptyMessage={t("inventory.common.no_data")}
-                      noResultsMessage={t("inventory.common.no_data")}
-                      selectAllLabel={t("inventory.common.select_all")}
-                      clearLabel={t("inventory.common.clear")}
-                      selectedLabel={t("inventory.common.selected")}
-                      single
-                      portal
-                    />
+                        }
+                        disabled={markSaving}
+                        className="h-11 w-full cursor-pointer rounded-xl border border-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 lg:h-9"
+                      >
+                        <option value="">{t("inventory.common.select_product")}</option>
+                        {products.map((product) => (
+                          <option key={product.id} value={product.id}>
+                            {product.product_name}
+                            {product.product_code ? ` (${product.product_code})` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <div>
                       <label className="mb-1.5 block text-sm font-bold text-gray-700 dark:text-gray-300">
                         {t("inventory.common.quantity")}
@@ -1006,22 +1318,34 @@ export default function DamagedStockPage() {
                   <p className="text-xs text-red-500">{markFieldErrors.quantity}</p>
                 ) : null}
               </div>
-              <EntitySelector
-                label={t("inventory.common.reason")}
-                items={reasonItems}
-                selectedIds={markReason ? [markReason] : []}
-                onChange={(ids) => setMarkReason(ids.length ? String(ids[0]) : "")}
-                placeholder={t("inventory.damaged.select_reason")}
-                searchPlaceholder={t("inventory.common.search")}
-                emptyMessage={t("inventory.common.no_data")}
-                noResultsMessage={t("inventory.common.no_data")}
-                selectAllLabel={t("inventory.common.select_all")}
-                clearLabel={t("inventory.common.clear")}
-                selectedLabel={t("inventory.common.selected")}
-                error={markFieldErrors.reason}
-                single
-                portal
-              />
+              <div>
+                <label
+                  htmlFor="mark-reason"
+                  className="mb-1.5 block text-sm font-bold text-gray-700 dark:text-gray-300"
+                >
+                  {t("inventory.common.reason")} <span className="text-red-500">*</span>
+                </label>
+                <select
+                  id="mark-reason"
+                  value={markReason}
+                  onChange={(event) => {
+                    setMarkReason(event.target.value);
+                    setMarkFieldErrors((current) => ({ ...current, reason: "" }));
+                  }}
+                  disabled={markSaving}
+                  className="min-h-11 w-full cursor-pointer rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900"
+                >
+                  <option value="">{t("inventory.damaged.select_reason")}</option>
+                  {DAMAGE_REASON_VALUES.map((value) => (
+                    <option key={value} value={value}>
+                      {t(damageReasonKey(value))}
+                    </option>
+                  ))}
+                </select>
+                {markFieldErrors.reason ? (
+                  <p className="mt-1 text-xs text-red-600">{markFieldErrors.reason}</p>
+                ) : null}
+              </div>
               <div>
                 <label className="mb-1.5 block text-sm font-bold text-gray-700 dark:text-gray-300">
                   {t("inventory.common.notes")}

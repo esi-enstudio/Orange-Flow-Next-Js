@@ -333,6 +333,7 @@ LEAF_TO_API_PREFIXES: dict = {
     "/inventory/returns": ("/api/v1/inventory/returns",),
     "/inventory/damaged": (
         "/api/v1/inventory/damages",
+        "/api/v1/inventory/damaged/records",
         "/api/v1/inventory/damaged/returns",
     ),
     "/inventory/damaged/verification": (

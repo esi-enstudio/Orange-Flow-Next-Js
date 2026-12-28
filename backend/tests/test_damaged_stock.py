@@ -474,3 +474,122 @@ async def test_damaged_report_totals_match_ledger(api, data, db):
     assert row["returned_to_house"] == 1
     assert row["on_hand_employee"] == 1
     assert row["on_hand_house"] == 1
+
+
+async def test_damaged_records_paginates_combined_marks_and_returns(api, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(
+        data["house"], ALL_PERMISSIONS
+    )
+    await _receive_and_issue(client, data, 6)
+    for index in range(3):
+        res = await client.post(
+            "/api/v1/inventory/damages",
+            headers=_headers(data),
+            json={
+                "employee_id": data["employee"].id,
+                "reason": "handling",
+                "idempotency_key": f"dmg-record-{index}",
+                "lines": [{"product_id": data["product"].id, "quantity": 1}],
+            },
+        )
+        assert res.status_code == 201, res.text
+    for index in range(2):
+        res = await client.post(
+            "/api/v1/inventory/damaged/returns",
+            headers=_headers(data),
+            json={
+                "employee_id": data["employee"].id,
+                "product_id": data["product"].id,
+                "quantity": 1,
+                "idempotency_key": f"dmg-ret-record-{index}",
+            },
+        )
+        assert res.status_code == 201, res.text
+
+    seen = []
+    for page in (1, 2, 3):
+        res = await client.get(
+            "/api/v1/inventory/damaged/records",
+            headers=_headers(data),
+            params={"page": page, "per_page": 2},
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["pagination"]["total"] == 5
+        assert body["pagination"]["total_pages"] == 3
+        assert body["pagination"]["has_next"] == (page < 3)
+        assert len(body["data"]) == (1 if page == 3 else 2)
+        seen.extend((row["document_type"], row["status"]) for row in body["data"])
+
+    assert seen.count(("damage", "posted")) == 3
+    assert seen.count(("return", "submitted")) == 2
+
+
+async def test_damaged_records_filters_and_scopes(api, data):
+    app, client = api
+    app.dependency_overrides[get_current_user] = lambda: _user(
+        data["house"], ALL_PERMISSIONS
+    )
+    await _receive_and_issue(client, data, 3)
+    marked = await client.post(
+        "/api/v1/inventory/damages",
+        headers=_headers(data),
+        json={
+            "employee_id": data["employee"].id,
+            "reason": "handling",
+            "lines": [{"product_id": data["product"].id, "quantity": 2}],
+        },
+    )
+    assert marked.status_code == 201, marked.text
+    created = await client.post(
+        "/api/v1/inventory/damaged/returns",
+        headers=_headers(data),
+        json={
+            "employee_id": data["employee"].id,
+            "product_id": data["product"].id,
+            "quantity": 1,
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    posted = await client.get(
+        "/api/v1/inventory/damaged/records",
+        headers=_headers(data),
+        params={"status": "posted", "employee_id": data["employee"].id},
+    )
+    assert posted.status_code == 200, posted.text
+    assert [row["document_type"] for row in posted.json()["data"]] == ["damage"]
+
+    submitted = await client.get(
+        "/api/v1/inventory/damaged/records",
+        headers=_headers(data),
+        params={"status": "submitted"},
+    )
+    assert submitted.status_code == 200, submitted.text
+    assert [row["document_type"] for row in submitted.json()["data"]] == ["return"]
+
+    other_house = await client.get(
+        "/api/v1/inventory/damaged/records",
+        headers={"X-House-ID": str(data["other"].id)},
+    )
+    assert other_house.status_code == 403
+
+    profile = SimpleNamespace(id=data["other_employee"].id, employee_type="rso")
+    app.dependency_overrides[get_current_user] = lambda: _user(
+        data["house"],
+        ("inventory.damaged.view",),
+        profile=profile,
+    )
+    scoped = await client.get(
+        "/api/v1/inventory/damaged/records", headers=_headers(data)
+    )
+    assert scoped.status_code == 200, scoped.text
+    assert scoped.json()["data"] == []
+
+    app.dependency_overrides[get_current_user] = lambda: _user(data["house"], ())
+    no_perm = await client.get(
+        "/api/v1/inventory/damaged/records",
+        headers=_headers(data),
+    )
+    assert no_perm.status_code == 403

@@ -9,9 +9,10 @@ row so the report can always be reconciled against the balances.
 from datetime import date
 from typing import List, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.models.product import Product
 from app.models.stock import InventoryLedger, StockBalance, StockDocument, StockDocumentLine
@@ -154,6 +155,80 @@ async def mark_employee_damaged(
 
     await db.flush()
     return await inv._get_document(db, house_id, doc.id)
+
+
+async def list_damaged_documents(
+    db: AsyncSession,
+    *,
+    house_id: int,
+    page: int,
+    per_page: int,
+    search: Optional[str] = None,
+    status: Optional[str] = None,
+    employee_id: Optional[int] = None,
+    product_id: Optional[int] = None,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    scope_employee_id: Optional[int] = None,
+) -> tuple[list[StockDocument], int]:
+    """One paginated, house-scoped list of damage marks and damaged returns."""
+    filters = [
+        StockDocument.house_id == house_id,
+        StockDocument.is_deleted.is_(False),
+        or_(
+            StockDocument.document_type == "damage",
+            and_(
+                StockDocument.document_type == "return",
+                StockDocument.return_kind == "damaged",
+            ),
+        ),
+    ]
+    if search:
+        pattern = f"%{search.strip()}%"
+        filters.append(
+            or_(
+                StockDocument.document_no.ilike(pattern),
+                StockDocument.invoice_number.ilike(pattern),
+                StockDocument.supplier.ilike(pattern),
+            )
+        )
+    if status:
+        filters.append(StockDocument.status == status)
+    effective_employee = scope_employee_id or employee_id
+    if effective_employee:
+        filters.append(StockDocument.employee_id == effective_employee)
+    if product_id:
+        filters.append(
+            StockDocument.id.in_(
+                select(StockDocumentLine.document_id).where(
+                    StockDocumentLine.product_id == product_id
+                )
+            )
+        )
+    if date_from:
+        filters.append(StockDocument.business_date >= date_from)
+    if date_to:
+        filters.append(StockDocument.business_date <= date_to)
+
+    total = (
+        await db.execute(select(func.count(StockDocument.id)).where(*filters))
+    ).scalar() or 0
+    rows = (
+        await db.execute(
+            select(StockDocument)
+            .options(
+                selectinload(StockDocument.employee),
+                selectinload(StockDocument.verified_by_user),
+                selectinload(StockDocument.rejected_by_user),
+                selectinload(StockDocument.lines).selectinload(StockDocumentLine.product),
+            )
+            .where(*filters)
+            .order_by(StockDocument.created_at.desc(), StockDocument.id.desc())
+            .offset((page - 1) * per_page)
+            .limit(per_page)
+        )
+    ).scalars().all()
+    return list(rows), total
 
 
 _DAMAGE_MOVEMENT_TYPES = (
