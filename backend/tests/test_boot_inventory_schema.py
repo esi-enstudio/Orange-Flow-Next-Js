@@ -10,7 +10,10 @@ that must keep an upgraded database queryable:
 * applying the per-line payment-status revision, without which a sale submit
   fails with ``UndefinedColumnError`` on ``sale_lines.payment_status``;
 * widening ``sale_lines.unit_price`` so four-decimal lifting prices are not
-  rounded before the sale total is computed.
+  rounded before the sale total is computed;
+* applying the return-rejection revision, without which the ORM query behind
+  ``GET /api/v1/inventory/returns`` fails with ``UndefinedColumnError`` on
+  ``stock_documents.rejected_by``.
 """
 
 import pytest
@@ -363,4 +366,106 @@ async def test_init_db_registers_sale_line_payment_status_boot_step(monkeypatch)
     await db_service.init_db()
 
     assert called == ["sale_line_payment_status"]
+    assert db_service.STARTUP_FATAL_ERRORS == []
+
+
+@pytest.mark.asyncio
+async def test_return_reject_boot_migration_adds_columns_on_existing_database():
+    """Pre-revision deployments must gain the rejection columns on boot."""
+    from sqlalchemy import Column, MetaData, Table
+    from sqlalchemy.schema import CreateTable
+
+    from app.models.stock import StockDocument
+
+    engine = _fresh_engine()
+    try:
+        # SQLite cannot DROP COLUMN when a foreign key references it, so model
+        # the pre-revision table directly (as an older PostgreSQL deployment
+        # looks before 2026_12_28_return_reject). Foreign keys are omitted here
+        # because the revision only inspects column names and adds plain columns.
+        legacy = Table(
+            "stock_documents",
+            MetaData(),
+            *(
+                Column(
+                    column.name,
+                    column.type,
+                    nullable=column.nullable,
+                    primary_key=column.primary_key,
+                )
+                for column in StockDocument.__table__.columns
+                if column.name not in {"rejected_by", "rejected_at", "reject_reason"}
+            ),
+        )
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda sync_conn: sync_conn.execute(CreateTable(legacy)))
+            assert not {"rejected_by", "rejected_at", "reject_reason"} & await conn.run_sync(
+                _column_names, "stock_documents"
+            )
+
+        db_service.STARTUP_FATAL_ERRORS.clear()
+        await db_service._migrate_return_reject_columns(db_engine=engine)
+        # Replaying on every boot must be safe.
+        await db_service._migrate_return_reject_columns(db_engine=engine)
+
+        async with engine.begin() as conn:
+            columns = await conn.run_sync(_column_names, "stock_documents")
+        assert {"rejected_by", "rejected_at", "reject_reason"} <= columns
+        assert db_service.STARTUP_FATAL_ERRORS == []
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_init_db_registers_return_reject_boot_step(monkeypatch):
+    """A deploy without the init_db call keeps serving the incompatible schema."""
+    import app.services.database_backup_service as backup_service
+    import app.services.employee_documents as employee_documents
+    import app.services.house_documents as house_documents
+    import app.services.permission_sync as permission_sync
+
+    called: list[str] = []
+
+    async def noop(*args, **kwargs):
+        return None
+
+    def noop_sync(*args, **kwargs):
+        return None
+
+    for name in dir(db_service):
+        if name.startswith(("_migrate_", "_drop_", "_sync_")):
+            monkeypatch.setattr(db_service, name, noop)
+
+    async def record_step():
+        called.append("return_reject")
+
+    monkeypatch.setattr(db_service, "_migrate_return_reject_columns", record_step)
+    monkeypatch.setattr(employee_documents, "ensure_storage_dirs", noop_sync)
+    monkeypatch.setattr(employee_documents, "cleanup_stale_staging_files", noop_sync)
+    monkeypatch.setattr(house_documents, "ensure_storage_dir", noop_sync)
+    monkeypatch.setattr(permission_sync, "sync_permissions_from_config", noop)
+    monkeypatch.setattr(backup_service, "reconcile_running_backups", lambda *a, **k: 0)
+
+    class _SessionContext:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def commit(self):
+            return None
+
+    monkeypatch.setattr(db_service, "async_session", _SessionContext)
+
+    class _Connection:
+        async def run_sync(self, fn, *args, **kwargs):
+            return None
+
+    monkeypatch.setattr(db_service, "engine", _FakeEngine(_Connection()))
+    db_service.STARTUP_FATAL_ERRORS.clear()
+
+    await db_service.init_db()
+
+    assert called == ["return_reject"]
     assert db_service.STARTUP_FATAL_ERRORS == []

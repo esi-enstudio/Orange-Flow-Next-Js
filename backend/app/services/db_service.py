@@ -2954,6 +2954,23 @@ async def _migrate_counter_sales_employee_id(db_engine=None):
     )
 
 
+async def _migrate_return_reject_columns(db_engine=None):
+    """Add the return-rejection columns on existing deployments.
+
+    ``create_all`` adds no columns to an existing ``stock_documents`` table, so
+    the ORM selects ``rejected_by``, ``rejected_at`` and ``reject_reason`` and
+    every inventory returns query fails with ``UndefinedColumnError``. The
+    revision is always invoked; its guards make replay safe.
+    """
+    await _ensure_boot_column(
+        db_engine=db_engine,
+        table="stock_documents",
+        column="rejected_by",
+        migration_filename="2026_12_28_return_reject.py",
+        module_name="return_reject_migration",
+    )
+
+
 _INVENTORY_COST_TABLES = (
     "product_batches",
     "serial_units",
@@ -3480,6 +3497,7 @@ async def init_db():
         await _migrate_sale_line_payment_status()
         await _migrate_sale_line_unit_price_precision()
         await _migrate_counter_sales_employee_id()
+        await _migrate_return_reject_columns()
         await _migrate_billing_fail_closed()
         await _migrate_subscriptions_off_deleted_plans()
         await _migrate_bts_own_plan_module()

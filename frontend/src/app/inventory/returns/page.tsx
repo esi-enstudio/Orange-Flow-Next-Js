@@ -617,7 +617,7 @@ export default function StockReturnsPage() {
   if (!hasPermission("inventory.view")) return <AccessDenied />;
 
   return (
-    <div className="p-4 sm:p-6 space-y-5">
+    <div className="w-full min-w-0 space-y-5 pb-12">
       <div className="flex items-center gap-3 flex-wrap">
         <div className="p-2.5 bg-amber-100 dark:bg-amber-500/20 rounded-xl">
           <PackageSearch className="w-5 h-5 text-amber-600" />
