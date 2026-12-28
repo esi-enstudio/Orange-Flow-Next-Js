@@ -1,23 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
-  Check,
   Info,
   Loader2,
   Package,
   PackagePlus,
-  Pencil,
-  Plus,
-  Trash2,
-  X,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 
 import axios from "@/lib/api";
+import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
@@ -27,6 +23,17 @@ import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 import { FieldError, inputClass, money } from "@/components/finance/ui";
 
 const TODAY = new Date().toISOString().slice(0, 10);
+
+// Known categories keep a stable, business-first order; anything else follows
+// in alphabetical order after them.
+const CATEGORY_ORDER = ["sim", "scratch card", "device", "other"];
+
+function categoryLabelKey(category: string): string {
+  return category
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
 
 interface HouseOption {
   id: number;
@@ -55,11 +62,6 @@ interface ProductOption {
   mrp?: number | null;
   /** Reference price shown in the issue line table. */
   dd_lifting_price?: number | null;
-}
-
-interface DraftLine {
-  product: ProductOption;
-  quantity: string;
 }
 
 interface ITopUpBalanceRow {
@@ -95,12 +97,18 @@ function employeeNumber(employee: EmployeeOption): string | null {
   return null;
 }
 
-/** Type chip shown next to the employee name (RSO / BP / Supervisor). */
-function employeeTypeLabel(employee: EmployeeOption): string | undefined {
+/** Native select option text: "Rso · Name · 123" / "Bp · Name · 123". */
+function employeeOptionLabel(employee: EmployeeOption): string {
   const type = (employee.employee_type || "").trim().toLowerCase();
-  if (!type || type === "unknown") return undefined;
-  if (type === "rso" || type === "bp") return type.toUpperCase();
-  return type.charAt(0).toUpperCase() + type.slice(1);
+  const typeLabel =
+    type && type !== "unknown"
+      ? type.charAt(0).toUpperCase() + type.slice(1)
+      : "";
+  const name =
+    employee.employee_name || employee.dms_code || `#${employee.id}`;
+  const digits = (employeeNumber(employee) || "").replace(/\D/g, "");
+  const last3 = digits ? digits.slice(-3) : "";
+  return [typeLabel, name, last3].filter(Boolean).join(" · ");
 }
 
 /** Whole units only; anything else previews as zero until the user fixes it. */
@@ -146,7 +154,7 @@ export default function NewStockIssuePage() {
   const [employeeId, setEmployeeId] = useState("");
   const [businessDate, setBusinessDate] = useState(TODAY);
   const [notes, setNotes] = useState("");
-  const [lines, setLines] = useState<DraftLine[]>([]);
+  const [quantities, setQuantities] = useState<Record<number, string>>({});
   const [itopupAmount, setItopupAmount] = useState("");
   const [motherBalance, setMotherBalance] = useState<number | null>(null);
   const [holderBalance, setHolderBalance] = useState<number | null>(null);
@@ -155,20 +163,6 @@ export default function NewStockIssuePage() {
   const [employeeStockLoading, setEmployeeStockLoading] = useState(false);
   const [employeeStockError, setEmployeeStockError] = useState(false);
   const [employeeStockRetry, setEmployeeStockRetry] = useState(0);
-
-  // Staged product entry: the product and quantity live here until the user
-  // presses Add, which appends a row to the product table below.
-  const [draftProductId, setDraftProductId] = useState<number | "">("");
-  const [draftQuantity, setDraftQuantity] = useState("");
-
-  // Inline row edit: only one added product's quantity can be edited at a time.
-  const [editingProductId, setEditingProductId] = useState<number | null>(null);
-  const [editQuantity, setEditQuantity] = useState("");
-
-  // Focus flow: selecting a product moves focus to the quantity field, and a
-  // successful Add sends focus back to the product selector for the next row.
-  const addProductRef = useRef<HTMLDivElement>(null);
-  const draftQtyRef = useRef<HTMLInputElement>(null);
 
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -222,11 +216,7 @@ export default function NewStockIssuePage() {
   // both are scoped to the previous house.
   useEffect(() => {
     setEmployeeId("");
-    setLines([]);
-    setDraftProductId("");
-    setDraftQuantity("");
-    setEditingProductId(null);
-    setEditQuantity("");
+    setQuantities({});
     setItopupAmount("");
     setFieldErrors({});
     setFormError(null);
@@ -368,6 +358,28 @@ export default function NewStockIssuePage() {
       0
     ) ?? 0;
 
+  // Employees split into RSO / BP / Other groups for the native select.
+  const employeeGroups = useMemo(() => {
+    const buckets: Record<"rso" | "bp" | "other", EmployeeOption[]> = {
+      rso: [],
+      bp: [],
+      other: [],
+    };
+    for (const employee of employees) {
+      const type = (employee.employee_type || "").trim().toLowerCase();
+      if (type === "rso") buckets.rso.push(employee);
+      else if (type === "bp") buckets.bp.push(employee);
+      else buckets.other.push(employee);
+    }
+    return (["rso", "bp", "other"] as const)
+      .filter((key) => buckets[key].length > 0)
+      .map((key) => ({
+        key,
+        label: t(`inventory.issues.employee_groups.${key}`),
+        items: buckets[key],
+      }));
+  }, [employees, t]);
+
   const houseItems = useMemo(
     () =>
       houses.map((house) => ({
@@ -378,180 +390,72 @@ export default function NewStockIssuePage() {
     [houses]
   );
 
-  const employeeItems = useMemo(
-    () =>
-      employees.map((employee) => ({
-        id: employee.id,
-        label: employee.employee_name || employee.dms_code || `#${employee.id}`,
-        sublabel: [employee.dms_code, employeeNumber(employee)]
-          .filter(Boolean)
-          .join(" • "),
-        badge: employeeTypeLabel(employee),
-      })),
-    [employees]
-  );
-
-  const productItems = useMemo(() => {
-    const selected = new Set(lines.map((line) => line.product.id));
-    return products
-      .filter((product) => !selected.has(product.id))
-      .map((product) => ({
-        id: product.id,
-        label: product.product_name,
-        sublabel: product.product_code || undefined,
-        badge: t("inventory.issues.stock_badge", {
-          qty: product.available_qty ?? 0,
-        }),
-        group: product.category,
+  // Available products grouped by category, in a stable business-first order,
+  // then alphabetical by product name inside each category.
+  const groupedProducts = useMemo(() => {
+    const groups = new Map<string, ProductOption[]>();
+    for (const product of products) {
+      const category = (product.category || "other").trim() || "other";
+      const list = groups.get(category);
+      if (list) list.push(product);
+      else groups.set(category, [product]);
+    }
+    const orderIndex = (category: string) => {
+      const index = CATEGORY_ORDER.indexOf(category.toLowerCase());
+      return index === -1 ? CATEGORY_ORDER.length : index;
+    };
+    return Array.from(groups.entries())
+      .sort(([a], [b]) => {
+        const diff = orderIndex(a) - orderIndex(b);
+        return diff !== 0 ? diff : a.localeCompare(b);
+      })
+      .map(([category, items]) => ({
+        category,
+        products: [...items].sort((a, b) =>
+          a.product_name.localeCompare(b.product_name)
+        ),
       }));
-  }, [lines, products, t]);
+  }, [products]);
+
+  const categoryLabel = (category: string) => {
+    const key = `inventory.issues.categories.${categoryLabelKey(category)}`;
+    const label = t(key);
+    return label === key ? category : label;
+  };
+
+  // Products that have a quantity typed in. Blank inputs are ignored, so the
+  // user only fills the products they are actually issuing.
+  const selectedProducts = useMemo(
+    () =>
+      products
+        .map((product) => ({
+          product,
+          raw: (quantities[product.id] ?? "").trim(),
+        }))
+        .filter((item) => item.raw !== ""),
+    [products, quantities]
+  );
 
   const totalQuantity = useMemo(
     () =>
-      lines.reduce((sum, line) => sum + parsedQuantity(line.quantity), 0),
-    [lines]
+      selectedProducts.reduce(
+        (sum, item) => sum + parsedQuantity(item.raw),
+        0
+      ),
+    [selectedProducts]
   );
 
   const totalAmount = useMemo(
     () =>
-      lines.reduce(
-        (sum, line) =>
+      selectedProducts.reduce(
+        (sum, item) =>
           sum +
-          parsedQuantity(line.quantity) *
-            Number(line.product.dd_lifting_price ?? 0),
+          parsedQuantity(item.raw) *
+            Number(item.product.dd_lifting_price ?? 0),
         0
       ),
-    [lines]
+    [selectedProducts]
   );
-
-  // Append the staged product to the table. Validation happens here so an
-  // invalid row can never reach the list or the submitted payload. Returns true
-  // only when a row was actually added, which drives the focus hand-off.
-  const addDraftLine = (): boolean => {
-    if (!draftProductId) {
-      setFieldErrors((current) => ({
-        ...current,
-        lines: t("inventory.issues.select_product_required"),
-      }));
-      return false;
-    }
-    const product = products.find((item) => item.id === draftProductId);
-    if (!product) return false;
-    if (lines.some((line) => line.product.id === product.id)) {
-      setFieldErrors((current) => ({
-        ...current,
-        lines: t("inventory.issues.product_already_added"),
-      }));
-      return false;
-    }
-
-    const raw = draftQuantity.trim();
-    const quantity = Number(raw);
-    const available = product.available_qty ?? 0;
-    if (!raw || !Number.isInteger(quantity) || quantity <= 0) {
-      setFieldErrors((current) => ({
-        ...current,
-        draft_qty: t("inventory.common.invalid_quantity"),
-      }));
-      return false;
-    }
-    if (quantity > available) {
-      setFieldErrors((current) => ({
-        ...current,
-        draft_qty: t("inventory.common.insufficient_quantity", { available }),
-      }));
-      return false;
-    }
-
-    setLines((current) => [
-      ...current,
-      { product, quantity: String(quantity) },
-    ]);
-    setDraftProductId("");
-    setDraftQuantity("");
-    setFieldErrors((current) => ({
-      ...current,
-      lines: "",
-      draft_qty: "",
-    }));
-    return true;
-  };
-
-  // The selector remounts after each Add (keyed by row count), so focus is
-  // queued for the next tick when the fresh trigger exists in the DOM.
-  const focusAddProduct = () => {
-    window.setTimeout(() => {
-      addProductRef.current
-        ?.querySelector<HTMLButtonElement>("button")
-        ?.focus();
-    }, 0);
-  };
-
-  const removeLine = (productId: number) => {
-    setLines((current) =>
-      current.filter((line) => line.product.id !== productId)
-    );
-
-    if (editingProductId === productId) {
-      setEditingProductId(null);
-      setEditQuantity("");
-    }
-    setFieldErrors((current) => ({ ...current, [`qty_${productId}`]: "" }));
-  };
-
-  const startEditLine = (line: DraftLine) => {
-    setEditingProductId(line.product.id);
-    setEditQuantity(line.quantity);
-    setFieldErrors((current) => ({
-      ...current,
-      [`qty_${line.product.id}`]: "",
-    }));
-  };
-
-  const cancelEditLine = (productId: number) => {
-    setEditingProductId(null);
-    setEditQuantity("");
-    setFieldErrors((current) => ({ ...current, [`qty_${productId}`]: "" }));
-  };
-
-  // Saving an inline edit re-runs the same quantity validation as Add, so an
-  // invalid edited quantity can never reach the submitted payload.
-  const saveEditLine = (line: DraftLine) => {
-    const raw = editQuantity.trim();
-    const quantity = Number(raw);
-    const available = line.product.available_qty ?? 0;
-    if (!raw || !Number.isInteger(quantity) || quantity <= 0) {
-      setFieldErrors((current) => ({
-        ...current,
-        [`qty_${line.product.id}`]: t("inventory.common.invalid_quantity"),
-      }));
-      return;
-    }
-    if (quantity > available) {
-      setFieldErrors((current) => ({
-        ...current,
-        [`qty_${line.product.id}`]: t(
-          "inventory.common.insufficient_quantity",
-          { available }
-        ),
-      }));
-      return;
-    }
-
-    setLines((current) =>
-      current.map((item) =>
-        item.product.id === line.product.id
-          ? { ...item, quantity: String(quantity) }
-          : item
-      )
-    );
-    setEditingProductId(null);
-    setEditQuantity("");
-    setFieldErrors((current) => ({
-      ...current,
-      [`qty_${line.product.id}`]: "",
-    }));
-  };
 
   const validate = () => {
     const errors: FieldErrors = {};
@@ -576,20 +480,17 @@ export default function NewStockIssuePage() {
         available: money(motherBalance),
       });
     }
-    if (lines.length === 0 && itopupValue <= 0) {
+    if (selectedProducts.length === 0 && itopupValue <= 0) {
       errors.lines = t("inventory.common.required_product");
     }
 
-    for (const line of lines) {
-      const raw = line.quantity.trim();
+    for (const { product, raw } of selectedProducts) {
       const quantity = Number(raw);
-      const available = line.product.available_qty ?? 0;
-      if (!raw || !Number.isInteger(quantity) || quantity <= 0) {
-        errors[`qty_${line.product.id}`] = t(
-          "inventory.common.invalid_quantity"
-        );
+      const available = product.available_qty ?? 0;
+      if (!Number.isInteger(quantity) || quantity <= 0) {
+        errors[`qty_${product.id}`] = t("inventory.common.invalid_quantity");
       } else if (quantity > available) {
-        errors[`qty_${line.product.id}`] = t(
+        errors[`qty_${product.id}`] = t(
           "inventory.common.insufficient_quantity",
           { available }
         );
@@ -615,9 +516,9 @@ export default function NewStockIssuePage() {
           notes: notes.trim() || null,
           itopup_amount:
             itopupAmount.trim() === "" ? 0 : Number(itopupAmount),
-          lines: lines.map((line) => ({
-            product_id: line.product.id,
-            quantity: Number(line.quantity),
+          lines: selectedProducts.map(({ product, raw }) => ({
+            product_id: product.id,
+            quantity: Number(raw),
           })),
           idempotency_key: idempotencyKey,
         },
@@ -766,42 +667,58 @@ export default function NewStockIssuePage() {
                 portal
               />
 
-              <EntitySelector
-                label={t("inventory.common.employee")}
-                items={employeeItems}
-                selectedIds={employeeId ? [Number(employeeId)] : []}
-                onChange={(ids) => {
-                  setEmployeeId(ids[0] != null ? String(ids[0]) : "");
-                  setLines([]);
-                  setDraftProductId("");
-                  setDraftQuantity("");
-                  setEditingProductId(null);
-                  setEditQuantity("");
-                  setItopupAmount("");
-                  setFieldErrors((current) => ({
-                    ...current,
-                    employee_id: "",
-                  }));
-                }}
-                placeholder={
-                  houseId
-                    ? t("inventory.common.select_employee")
-                    : t("inventory.issues.select_house_first")
-                }
-                searchPlaceholder={t("inventory.common.employee_search")}
-                emptyMessage={
-                  formLoading
-                    ? t("inventory.common.loading")
-                    : t("inventory.issues.no_employees")
-                }
-                noResultsMessage={t("inventory.issues.no_employees_search")}
-                clearLabel={t("inventory.common.clear")}
-                error={fieldErrors.employee_id}
-                disabled={saving || !houseId || formLoading}
-                required
-                single
-                portal
-              />
+              <div>
+                <label
+                  htmlFor="issue-employee"
+                  className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5"
+                >
+                  {t("inventory.common.employee")}
+                  <span className="text-red-500"> *</span>
+                </label>
+                <select
+                  id="issue-employee"
+                  value={employeeId}
+                  onChange={(event) => {
+                    setEmployeeId(event.target.value);
+                    setQuantities({});
+                    setItopupAmount("");
+                    setFieldErrors((current) => ({
+                      ...current,
+                      employee_id: "",
+                    }));
+                  }}
+                  disabled={saving || !houseId || formLoading}
+                  className={cn(
+                    "w-full h-11 lg:h-9 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-sm cursor-pointer outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50 disabled:cursor-not-allowed",
+                    fieldErrors.employee_id &&
+                      "border-red-300 dark:border-red-500/40"
+                  )}
+                >
+                  <option value="">
+                    {formLoading
+                      ? t("inventory.common.loading")
+                      : !houseId
+                        ? t("inventory.issues.select_house_first")
+                        : employees.length === 0
+                          ? t("inventory.issues.no_employees")
+                          : t("inventory.common.select_employee")}
+                  </option>
+                  {employeeGroups.map((group) => (
+                    <optgroup key={group.key} label={group.label}>
+                      {group.items.map((employee) => (
+                        <option key={employee.id} value={employee.id}>
+                          {employeeOptionLabel(employee)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+                {fieldErrors.employee_id ? (
+                  <p className="mt-1 text-xs text-red-600 dark:text-red-400">
+                    {fieldErrors.employee_id}
+                  </p>
+                ) : null}
+              </div>
 
               <div>
                 <label
@@ -837,6 +754,7 @@ export default function NewStockIssuePage() {
           )}
         </section>
 
+          {employeeId ? (
           <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 xl:col-start-3 xl:row-start-1 xl:row-span-2">
             <div className="mb-3">
               <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
@@ -847,13 +765,7 @@ export default function NewStockIssuePage() {
               </p>
             </div>
 
-            {!employeeId ? (
-              <div className="rounded-xl border border-dashed border-gray-200 px-4 py-6 text-center dark:border-slate-700">
-                <p className="text-sm font-semibold text-gray-700 dark:text-gray-200">
-                  {t("inventory.common.select_employee")}
-                </p>
-              </div>
-            ) : employeeStockLoading ? (
+            {employeeStockLoading ? (
               <div className="space-y-2 animate-pulse">
                 {Array.from({ length: 3 }).map((_, index) => (
                   <div
@@ -956,6 +868,7 @@ export default function NewStockIssuePage() {
               </div>
             ) : null}
           </section>
+          ) : null}
 
           {employeeId ? (
           <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 xl:col-span-2 xl:row-start-2">
@@ -968,328 +881,147 @@ export default function NewStockIssuePage() {
               </h2>
             </div>
 
-          {/* One row: product, quantity, Add */}
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-[minmax(0,1fr)_9rem_auto] md:items-start md:gap-3">
-            <div ref={addProductRef}>
-              <EntitySelector
-                key={lines.length}
-                label={t("inventory.issues.add_product")}
-                items={productItems}
-                selectedIds={draftProductId ? [draftProductId] : []}
-                onChange={(ids) => {
-                  setDraftProductId(ids[0] != null ? Number(ids[0]) : "");
-                  setFieldErrors((current) => ({ ...current, lines: "" }));
-                  if (ids[0] != null) {
-                    // Let the selector finish closing, then move the caret to the
-                    // quantity field so the next keystroke types the quantity.
-                    window.setTimeout(() => draftQtyRef.current?.focus(), 0);
-                  }
-                }}
-                placeholder={
-                  !employeeId
-                    ? t("inventory.common.select_employee")
-                    : houseId
-                      ? t("inventory.issues.products_placeholder")
-                      : t("inventory.issues.select_house_first")
-                }
-                searchPlaceholder={t("inventory.issues.product_search")}
-                emptyMessage={
-                  formLoading
-                    ? t("inventory.common.loading")
-                    : t("inventory.issues.no_products")
-                }
-                noResultsMessage={t("inventory.issues.no_products_search")}
-                clearLabel={t("inventory.common.clear")}
-                error={fieldErrors.lines}
-                disabled={saving || !houseId || !employeeId || formLoading}
-                required
-                single
-                portal
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="issue-draft-qty"
-                className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5"
-              >
-                {t("inventory.common.quantity")}
-              </label>
-              <input
-                id="issue-draft-qty"
-                ref={draftQtyRef}
-                type="number"
-                min={1}
-                step={1}
-                inputMode="numeric"
-                value={draftQuantity}
-                onChange={(event) => {
-                  setDraftQuantity(event.target.value);
-                  setFieldErrors((current) => ({ ...current, draft_qty: "" }));
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    if (addDraftLine()) focusAddProduct();
-                  }
-                }}
-                disabled={saving || !houseId || !employeeId || formLoading}
-                placeholder={t("inventory.common.quantity")}
-                className="w-full h-11 lg:h-9 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-sm cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
-              />
-              {fieldErrors.draft_qty ? (
-                <p className="mt-1 text-xs text-red-600 dark:text-red-400">
-                  {fieldErrors.draft_qty}
-                </p>
-              ) : null}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (addDraftLine()) focusAddProduct();
-              }}
-              disabled={saving || !houseId || !employeeId || formLoading}
-              className="inline-flex h-11 lg:h-9 w-full md:w-auto md:mt-[26px] items-center justify-center gap-1.5 rounded-xl bg-primary-600 px-4 text-sm font-semibold text-white hover:bg-primary-700 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-            >
-              <Plus className="w-4 h-4" />
-              {t("inventory.issues.add_button")}
-            </button>
-          </div>
-          <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1.5">
+          <p className="text-[11px] text-gray-500 dark:text-gray-400 mb-3">
             {t("inventory.issues.products_help")}
           </p>
 
-          <div className="mt-3">
-            {formLoading ? (
-              <div className="space-y-2 animate-pulse">
-                {Array.from({ length: 3 }).map((_, index) => (
-                  <div
-                    key={index}
-                    className="rounded-xl border border-gray-100 dark:border-slate-800 p-3 space-y-2"
-                  >
-                    <div className="h-3 w-40 bg-gray-200 dark:bg-slate-700 rounded-md" />
-                    <div className="h-11 bg-gray-100 dark:bg-slate-800 rounded-xl" />
-                  </div>
-                ))}
-              </div>
-            ) : lines.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-gray-200 dark:border-slate-700 p-5 sm:p-6 text-center">
-                <Package className="w-8 h-8 mx-auto text-gray-300 dark:text-slate-600" />
-                <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
-                  {t("inventory.issues.products_empty")}
-                </p>
-                <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                  {t("inventory.issues.products_empty_desc")}
-                </p>
-              </div>
-            ) : (
-              <>
-                {/* Line-item table: shown at every width, scrolls inside the card on small screens */}
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[640px] border-collapse text-sm">
-                    <thead>
-                      <tr className="bg-gray-50 dark:bg-slate-800/60">
-                        <th
-                          scope="col"
-                          className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-left font-semibold text-gray-600 dark:text-gray-300"
-                        >
-                          {t("inventory.common.product")}
-                        </th>
-                        <th
-                          scope="col"
-                          className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-left font-semibold text-gray-600 dark:text-gray-300"
-                        >
-                          {t("inventory.issues.product_code")}
-                        </th>
-                        <th
-                          scope="col"
-                          className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-right font-semibold text-gray-600 dark:text-gray-300"
-                        >
-                          {t("inventory.issues.dd_lifting_price")}
-                        </th>
-                        <th
-                          scope="col"
-                          className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-right font-semibold text-gray-600 dark:text-gray-300"
-                        >
-                          {t("inventory.issues.current_stock")}
-                        </th>
-                        <th
-                          scope="col"
-                          className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-right font-semibold text-gray-600 dark:text-gray-300"
-                        >
-                          {t("inventory.common.quantity")}
-                        </th>
-                        <th
-                          scope="col"
-                          className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-right font-semibold text-gray-600 dark:text-gray-300"
-                        >
-                          {t("inventory.issues.amount")}
-                        </th>
-                        <th
-                          scope="col"
-                          className="border border-gray-200 dark:border-slate-700 px-2 py-2"
-                        >
-                          <span className="sr-only">
-                            {t("inventory.issues.row_actions")}
-                          </span>
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {lines.map((line) => {
-                        const errorKey = `qty_${line.product.id}`;
-                        const quantity = parsedQuantity(line.quantity);
-                        const ddPrice = Number(
-                          line.product.dd_lifting_price ?? 0
-                        );
-                        const hasDdPrice = ddPrice > 0;
-                        const lineAmount = quantity * ddPrice;
+          {fieldErrors.lines ? (
+            <p className="mb-2 text-xs text-red-600 dark:text-red-400">
+              {fieldErrors.lines}
+            </p>
+          ) : null}
 
-                        return (
-                          <tr key={line.product.id}>
-                            <td className="border border-gray-200 dark:border-slate-700 px-2 py-1">
-                              <p className="font-medium text-gray-900 dark:text-gray-100">
-                                {line.product.product_name}
-                              </p>
-                            </td>
-                            <td className="border border-gray-200 dark:border-slate-700 px-2 py-1">
-                              <span className="text-[11px] font-mono text-gray-500 dark:text-gray-400">
-                                {line.product.product_code || "—"}
-                              </span>
-                            </td>
-                            <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-right tabular-nums text-gray-700 dark:text-gray-200">
-                              {hasDdPrice ? (
-                                formatAmount(ddPrice)
-                              ) : (
-                                <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                                  {t("inventory.issues.dd_price_not_set")}
-                                </span>
-                              )}
-                            </td>
-                            <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-right tabular-nums text-gray-700 dark:text-gray-200">
-                              {(line.product.available_qty ?? 0).toLocaleString()}
-                            </td>
-                            <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-right tabular-nums text-gray-900 dark:text-gray-100">
-                              {editingProductId === line.product.id ? (
-                                <div className="flex items-center justify-end gap-1">
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    step={1}
-                                    inputMode="numeric"
-                                    value={editQuantity}
-                                    onChange={(event) => {
-                                      setEditQuantity(event.target.value);
-                                      setFieldErrors((current) => ({
-                                        ...current,
-                                        [errorKey]: "",
-                                      }));
-                                    }}
-                                    onKeyDown={(event) => {
-                                      if (event.key === "Enter") {
-                                        event.preventDefault();
-                                        saveEditLine(line);
-                                      } else if (event.key === "Escape") {
-                                        event.preventDefault();
-                                        cancelEditLine(line.product.id);
-                                      }
-                                    }}
-                                    disabled={saving}
-                                    aria-label={t(
-                                      "inventory.issues.edit_quantity"
-                                    )}
-                                    className="h-9 w-20 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-right text-sm tabular-nums outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => saveEditLine(line)}
-                                    disabled={saving}
-                                    title={t("inventory.common.save")}
-                                    aria-label={t("inventory.common.save")}
-                                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-                                  >
-                                    <Check className="w-4 h-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => cancelEditLine(line.product.id)}
-                                    disabled={saving}
-                                    title={t("inventory.common.cancel")}
-                                    aria-label={t("inventory.common.cancel")}
-                                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-                                  >
-                                    <X className="w-4 h-4" />
-                                  </button>
-                                </div>
-                              ) : (
-                                quantity.toLocaleString()
-                              )}
-                              {fieldErrors[errorKey] ? (
-                                <p className="text-[11px] text-red-600 dark:text-red-400">
-                                  {fieldErrors[errorKey]}
-                                </p>
-                              ) : null}
-                            </td>
-                            <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-right font-semibold tabular-nums text-primary-700 dark:text-primary-300">
-                              {hasDdPrice ? formatAmount(lineAmount) : "—"}
-                            </td>
-                            <td className="border border-gray-200 dark:border-slate-700 px-2 py-1 text-center">
-                              <div className="flex items-center justify-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => startEditLine(line)}
-                                  disabled={saving || editingProductId !== null}
-                                  title={t("inventory.issues.edit_quantity")}
-                                  aria-label={t("inventory.issues.edit_quantity")}
-                                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-                                >
-                                  <Pencil className="w-4 h-4" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => removeLine(line.product.id)}
-                                  disabled={saving}
-                                  title={t("inventory.issues.remove_product")}
-                                  aria-label={t("inventory.issues.remove_product")}
-                                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                    <tfoot>
-                      <tr className="bg-gray-50 dark:bg-slate-800/60">
-                        <td
-                          colSpan={2}
-                          className="border border-gray-200 dark:border-slate-700 px-2 py-2 font-bold text-gray-900 dark:text-gray-100"
-                        >
-                          {t("inventory.issues.total_row")}
-                        </td>
-                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-right font-bold tabular-nums text-gray-900 dark:text-gray-100">
-                          —
-                        </td>
-                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-right font-bold tabular-nums text-gray-900 dark:text-gray-100">
-                          —
-                        </td>
-                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-right font-bold tabular-nums text-gray-900 dark:text-gray-100">
-                          {totalQuantity.toLocaleString()}
-                        </td>
-                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-2 text-right font-bold tabular-nums text-primary-700 dark:text-primary-300">
-                          {formatAmount(totalAmount)}
-                        </td>
-                        <td className="border border-gray-200 dark:border-slate-700 px-2 py-2" />
-                      </tr>
-                    </tfoot>
-                  </table>
+          {formLoading ? (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 animate-pulse">
+              {Array.from({ length: 4 }).map((_, index) => (
+                <div
+                  key={index}
+                  className="rounded-xl border border-gray-100 dark:border-slate-800 p-3 space-y-2"
+                >
+                  <div className="h-3 w-40 bg-gray-200 dark:bg-slate-700 rounded-md" />
+                  <div className="h-11 bg-gray-100 dark:bg-slate-800 rounded-xl" />
                 </div>
-              </>
-            )}
-          </div>
+              ))}
+            </div>
+          ) : products.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-gray-200 dark:border-slate-700 p-5 sm:p-6 text-center">
+              <Package className="w-8 h-8 mx-auto text-gray-300 dark:text-slate-600" />
+              <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
+                {t("inventory.issues.no_products")}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {groupedProducts.map((group) => (
+                <div key={group.category}>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-gray-800 dark:text-gray-100">
+                      {categoryLabel(group.category)}
+                    </h3>
+                    <span className="text-[11px] text-gray-500 dark:text-gray-400">
+                      {t("inventory.issues.products_count", {
+                        count: group.products.length,
+                      })}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {group.products.map((product) => {
+                      const errorKey = `qty_${product.id}`;
+                      const available = product.available_qty ?? 0;
+                      const inputId = `issue-qty-${product.id}`;
+                      const value = quantities[product.id] ?? "";
+                      return (
+                        <div
+                          key={product.id}
+                          className={cn(
+                            "rounded-xl border p-3 bg-white dark:bg-slate-900",
+                            fieldErrors[errorKey]
+                              ? "border-red-300 dark:border-red-500/40"
+                              : value.trim() !== ""
+                                ? "border-primary-300 dark:border-primary-500/40"
+                                : "border-gray-200 dark:border-slate-700"
+                          )}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+                                {product.product_name}
+                              </p>
+                              <p className="mt-0.5 text-[11px] font-mono text-gray-500 dark:text-gray-400">
+                                {product.product_code || "—"}
+                              </p>
+                            </div>
+                            <div className="shrink-0 text-right">
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                                {t("inventory.issues.current_qty")}
+                              </p>
+                              <p className="text-sm font-bold tabular-nums text-gray-900 dark:text-gray-100">
+                                {available.toLocaleString()}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="mt-2">
+                            <label htmlFor={inputId} className="sr-only">
+                              {t("inventory.common.quantity")}
+                            </label>
+                            <input
+                              id={inputId}
+                              type="number"
+                              min={1}
+                              max={available}
+                              step={1}
+                              inputMode="numeric"
+                              value={value}
+                              onChange={(event) => {
+                                const next = event.target.value;
+                                setQuantities((current) => ({
+                                  ...current,
+                                  [product.id]: next,
+                                }));
+                                setFieldErrors((current) => ({
+                                  ...current,
+                                  [errorKey]: "",
+                                  lines: "",
+                                }));
+                              }}
+                              disabled={saving}
+                              placeholder={t("inventory.common.quantity")}
+                              className="w-full h-11 lg:h-9 rounded-xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-sm tabular-nums cursor-text outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
+                            />
+                          </div>
+                          {fieldErrors[errorKey] ? (
+                            <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                              {fieldErrors[errorKey]}
+                            </p>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl bg-gray-50 dark:bg-slate-800/50 px-3 py-2.5 text-xs sm:text-sm">
+                <span className="font-semibold text-gray-700 dark:text-gray-200">
+                  {t("inventory.issues.selected_products", {
+                    count: selectedProducts.length,
+                  })}
+                </span>
+                <span className="text-gray-600 dark:text-gray-300">
+                  {t("inventory.issues.total_quantity")}:{" "}
+                  <span className="font-bold tabular-nums text-gray-900 dark:text-gray-100">
+                    {totalQuantity.toLocaleString()}
+                  </span>
+                </span>
+                <span className="text-gray-600 dark:text-gray-300">
+                  {t("inventory.issues.total_amount")}:{" "}
+                  <span className="font-bold tabular-nums text-primary-700 dark:text-primary-300">
+                    {formatAmount(totalAmount)}
+                  </span>
+                </span>
+              </div>
+            </div>
+          )}
 
           {canITopUp ? (
             <div className="mt-4 border-t border-gray-100 pt-4 dark:border-slate-800">
@@ -1354,6 +1086,8 @@ export default function NewStockIssuePage() {
           ) : null}
         </div>
 
+        {employeeId ? (
+        <>
         <div className="grid grid-cols-1 xl:grid-cols-3">
           <section className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 xl:col-span-2">
             <label
@@ -1409,6 +1143,8 @@ export default function NewStockIssuePage() {
             </button>
           </div>
         </div>
+        </>
+        ) : null}
       </form>
     </div>
   );
