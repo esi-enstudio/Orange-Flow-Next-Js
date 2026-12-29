@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Trash2,
   Wallet,
+  X,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 import apiClient from "@/lib/api";
@@ -283,9 +284,59 @@ export default function BillingPage() {
   const pendingPaymentFor = (invoiceId: number) =>
     payments.find((p) => p.invoice_id === invoiceId && p.status === "pending") || null;
   const isPayable = (inv: Invoice) => inv.status === "issued" || inv.status === "unpaid";
+  const canManageInvoice = (inv: Invoice) =>
+    isSuperAdmin &&
+    isPayable(inv) &&
+    !payments.some(
+      (payment) =>
+        payment.invoice_id === inv.id &&
+        ["pending", "needs_info"].includes(payment.status)
+    );
   const hasOpenInvoice = invoices.some((invoice) =>
     ["issued", "unpaid", "partially_paid"].includes(invoice.status)
   );
+
+  const runInvoiceAction = async () => {
+    if (!action?.id || !houseId) return;
+    setBusy(true);
+    try {
+      if (action.kind === "delete_invoice") {
+        await apiClient.delete(`v1/billing/invoices/${action.id}`, {
+          headers: houseHeader,
+        });
+        toast.success(t("billing.invoice_deleted"));
+      } else {
+        await apiClient.post(
+          `v1/billing/invoices/${action.id}/reject`,
+          {},
+          { headers: houseHeader }
+        );
+        toast.success(t("billing.invoice_rejected"));
+      }
+      setAction(null);
+      await loadData();
+    } catch (err: unknown) {
+      const error = err as {
+        response?: {
+          data?: { detail?: { code?: string }; error_code?: string };
+        };
+      };
+      const code =
+        error.response?.data?.detail?.code ??
+        error.response?.data?.error_code;
+      const message =
+        code === "INVOICE_PAID_IMMUTABLE"
+          ? t("billing.invoice_paid_immutable")
+          : code === "INVOICE_HAS_ACTIVE_PAYMENT"
+            ? t("billing.invoice_has_active_payment")
+            : code === "INVOICE_NOT_OPEN"
+              ? t("billing.invoice_not_open")
+              : t("billing.invoice_action_failed");
+      toast.error(message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const activeActions = useMemo(() => {
     if (!sub) return { show: [] as string[] };
@@ -500,7 +551,7 @@ export default function BillingPage() {
 
                 {/* Desktop */}
                 <div className="hidden lg:block overflow-x-auto scrollbar-custom">
-                  <table className="w-full text-left min-w-[700px] whitespace-nowrap">
+                  <table className="w-full text-left min-w-[900px] whitespace-nowrap">
                     <thead>
                       <tr className="bg-gray-50/50 dark:bg-slate-800/50 text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest border-b border-gray-100 dark:border-slate-800">
                         <th className="px-6 py-4">{t("billing.invoice_no")}</th>
@@ -567,6 +618,36 @@ export default function BillingPage() {
                                 )}
                                 {t("billing.invoice_pdf")}
                               </button>
+                              {canManageInvoice(inv) && (
+                                <>
+                                  <button
+                                    onClick={() =>
+                                      setAction({
+                                        kind: "reject_invoice",
+                                        id: inv.id,
+                                        no: inv.invoice_no,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-gray-200 rounded-lg text-xs font-bold hover:bg-gray-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                    {t("billing.reject_invoice")}
+                                  </button>
+                                  <button
+                                    onClick={() =>
+                                      setAction({
+                                        kind: "delete_invoice",
+                                        id: inv.id,
+                                        no: inv.invoice_no,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] bg-white dark:bg-slate-800 border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 rounded-lg text-xs font-bold hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    {t("billing.delete_invoice")}
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -633,6 +714,36 @@ export default function BillingPage() {
                             )}
                             {t("billing.invoice_pdf")}
                           </button>
+                          {canManageInvoice(inv) && (
+                            <>
+                              <button
+                                onClick={() =>
+                                  setAction({
+                                    kind: "reject_invoice",
+                                    id: inv.id,
+                                    no: inv.invoice_no,
+                                  })
+                                }
+                                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 min-h-[44px] bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-gray-200 rounded-xl text-sm font-bold cursor-pointer"
+                              >
+                                <X className="w-4 h-4" />
+                                {t("billing.reject_invoice")}
+                              </button>
+                              <button
+                                onClick={() =>
+                                  setAction({
+                                    kind: "delete_invoice",
+                                    id: inv.id,
+                                    no: inv.invoice_no,
+                                  })
+                                }
+                                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 min-h-[44px] bg-white dark:bg-slate-800 border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 rounded-xl text-sm font-bold cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                                {t("billing.delete_invoice")}
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1008,6 +1119,28 @@ export default function BillingPage() {
         title="Delete Payment Method"
         message={`Are you sure you want to delete payment method "${action?.no || ""}"?`}
         confirmText="Delete"
+        loading={busy}
+      />
+      <ConfirmationModal
+        isOpen={action?.kind === "delete_invoice" || action?.kind === "reject_invoice"}
+        onClose={() => setAction(null)}
+        onConfirm={runInvoiceAction}
+        type={action?.kind === "delete_invoice" ? "danger" : "warning"}
+        title={
+          action?.kind === "delete_invoice"
+            ? t("billing.delete_invoice")
+            : t("billing.reject_invoice")
+        }
+        message={
+          action?.kind === "delete_invoice"
+            ? t("billing.delete_invoice_confirm", { no: action?.no || "" })
+            : t("billing.reject_invoice_confirm", { no: action?.no || "" })
+        }
+        confirmText={
+          action?.kind === "delete_invoice"
+            ? t("billing.delete_invoice")
+            : t("billing.reject_invoice")
+        }
         loading={busy}
       />
     </div>

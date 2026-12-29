@@ -162,6 +162,11 @@ async def pay_invoice_manually(
     Returns ``{"invoice", "subscription", "payment", "already_paid"}``.
     Raises :class:`ManualPaymentError` on validation failures.
     """
+    await db.execute(
+        select(Invoice.id).where(Invoice.id == invoice.id).with_for_update()
+    )
+    await db.refresh(invoice)
+
     if invoice.status == INVOICE_STATUS_PAID:
         payment = await _existing_payment(db, invoice.id)
         return {
@@ -170,10 +175,16 @@ async def pay_invoice_manually(
             "payment": payment,
             "already_paid": True,
         }
-    if invoice.status == INVOICE_STATUS_VOID:
+    if invoice.is_deleted or invoice.status == INVOICE_STATUS_VOID:
         raise ManualPaymentError(
             "This invoice is void and cannot be paid",
             code="INVOICE_VOID",
+            status_code=409,
+        )
+    if invoice.status not in (INVOICE_STATUS_ISSUED, INVOICE_STATUS_UNPAID):
+        raise ManualPaymentError(
+            "This invoice cannot be paid",
+            code="INVOICE_NOT_PAYABLE",
             status_code=409,
         )
 

@@ -25,9 +25,22 @@ from app.routers.deps import (
 )
 from app.models.house import House
 from app.models.invoice import (
-    Invoice, INVOICE_STATUS_ISSUED, INVOICE_STATUS_UNPAID,
+    Invoice,
+    INVOICE_STATUS_ISSUED,
+    INVOICE_STATUS_UNPAID,
+    INVOICE_STATUS_PAID,
+    INVOICE_STATUS_PARTIALLY_PAID,
+    INVOICE_STATUS_VOID,
 )
-from app.models.payment import Payment, PAYMENT_STATUS_SUCCEEDED
+from app.models.payment import (
+    Payment,
+    PAYMENT_STATUS_SUCCEEDED,
+    PAYMENT_STATUS_PENDING,
+    PAYMENT_STATUS_NEEDS_INFO,
+    PAYMENT_STATUS_FAILED,
+    PAYMENT_STATUS_REFUNDED,
+    PAYMENT_STATUS_PARTIALLY_REFUNDED,
+)
 from app.models.payment_method import PaymentMethod, PAYMENT_METHOD_TYPES
 from app.models.user import User
 from app.services import entitlement, invoice_pdf, payment_requests
@@ -54,6 +67,14 @@ async def _require_super_admin(current_user: User = Depends(get_current_user)) -
     return current_user
 
 
+async def _require_super_admin_invoice_actions(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    if not is_super_admin_user(current_user):
+        raise HTTPException(status_code=403, detail="Only Super Admin can manage invoices")
+    return current_user
+
+
 def _invoice_payload(invoice: Invoice) -> dict:
     return {
         "id": invoice.id,
@@ -72,6 +93,73 @@ def _invoice_payload(invoice: Invoice) -> dict:
         # Shown to the tenant as the payment-order deadline.
         "submission_deadline": invoice.due_date,
     }
+
+
+async def _get_open_invoice_for_admin_action(
+    db: AsyncSession, invoice_id: int, house_id: int
+) -> Invoice:
+    locked_id = (await db.execute(
+        select(Invoice.id).where(
+            Invoice.id == invoice_id,
+            Invoice.house_id == house_id,
+            Invoice.is_deleted == False,  # noqa: E712
+        ).with_for_update()
+    )).scalar_one_or_none()
+    if locked_id is None:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    invoice = (await db.execute(
+        select(Invoice)
+        .where(
+            Invoice.id == invoice_id,
+            Invoice.house_id == house_id,
+            Invoice.is_deleted == False,  # noqa: E712
+        )
+        .execution_options(populate_existing=True)
+    )).scalar_one_or_none()
+    if invoice is None:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    if (
+        invoice.status in (INVOICE_STATUS_PAID, INVOICE_STATUS_PARTIALLY_PAID)
+        or invoice.paid_at is not None
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "INVOICE_PAID_IMMUTABLE", "message": "Paid invoices cannot be changed"},
+        )
+    if invoice.status not in (INVOICE_STATUS_ISSUED, INVOICE_STATUS_UNPAID):
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "INVOICE_NOT_OPEN", "message": "Only open invoices can be changed"},
+        )
+
+    payment_statuses = (await db.execute(
+        select(Payment.status).where(
+            Payment.invoice_id == invoice_id,
+            Payment.is_deleted == False,  # noqa: E712
+        )
+    )).scalars().all()
+    paid_payment_statuses = {
+        PAYMENT_STATUS_SUCCEEDED,
+        PAYMENT_STATUS_REFUNDED,
+        PAYMENT_STATUS_PARTIALLY_REFUNDED,
+    }
+    if any(status in paid_payment_statuses for status in payment_statuses):
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "INVOICE_PAID_IMMUTABLE", "message": "Paid invoices cannot be changed"},
+        )
+    if any(status != PAYMENT_STATUS_FAILED for status in payment_statuses):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "INVOICE_HAS_ACTIVE_PAYMENT",
+                "message": "Resolve payment requests before changing this invoice",
+            },
+        )
+
+    return invoice
 
 
 def _payment_payload(p: Payment) -> dict:
@@ -163,6 +251,67 @@ async def invoice_detail(
     data = _invoice_payload(invoice)
     data["payments"] = [_payment_payload(p) for p in payments]
     return {"success": True, "data": data}
+
+
+@router.delete("/invoices/{invoice_id}")
+async def delete_invoice(
+    invoice_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(_require_super_admin_invoice_actions),
+):
+    house_id = await _house_id(current_user, house_context)
+    invoice = await _get_open_invoice_for_admin_action(db, invoice_id, house_id)
+    old_values = {"status": invoice.status, "is_deleted": invoice.is_deleted}
+    invoice.status = INVOICE_STATUS_VOID
+    invoice.is_deleted = True
+    invoice.deleted_at = now_naive()
+    invoice.deleted_by = current_user.id
+    await log_activity(
+        db=db,
+        user_id=current_user.id,
+        user_name=current_user.name,
+        module="billing",
+        action="delete",
+        record_id=invoice.id,
+        record_identifier=invoice.invoice_no,
+        old_values=old_values,
+        new_values={
+            "status": INVOICE_STATUS_VOID,
+            "is_deleted": True,
+            "deleted_by": current_user.id,
+        },
+        request=request,
+    )
+    return {"success": True, "message": "Invoice deleted successfully"}
+
+
+@router.post("/invoices/{invoice_id}/reject")
+async def reject_invoice(
+    invoice_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    house_context: Optional[int] = Depends(get_house_context),
+    current_user: User = Depends(_require_super_admin_invoice_actions),
+):
+    house_id = await _house_id(current_user, house_context)
+    invoice = await _get_open_invoice_for_admin_action(db, invoice_id, house_id)
+    previous_status = invoice.status
+    invoice.status = INVOICE_STATUS_VOID
+    await log_activity(
+        db=db,
+        user_id=current_user.id,
+        user_name=current_user.name,
+        module="billing",
+        action="reject",
+        record_id=invoice.id,
+        record_identifier=invoice.invoice_no,
+        old_values={"status": previous_status},
+        new_values={"status": INVOICE_STATUS_VOID},
+        request=request,
+    )
+    return {"success": True, "message": "Invoice rejected successfully"}
 
 
 @router.get("/invoices/{invoice_id}/pdf")

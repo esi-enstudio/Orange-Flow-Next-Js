@@ -327,7 +327,7 @@ export default function HousesPage() {
             <p className="text-gray-500 dark:text-gray-400 font-medium">{t('houses.no_houses')}</p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 items-start">
             {houses.map((house) => (
               <HouseCard
                 key={house.id}

@@ -41,6 +41,7 @@ from app.models.invoice import (
     INVOICE_STATUS_ISSUED,
     INVOICE_STATUS_UNPAID,
     INVOICE_STATUS_PAID,
+    INVOICE_STATUS_VOID,
 )
 from app.models.payment import (
     Payment,
@@ -429,6 +430,14 @@ async def submit_request(
     """Create a pending payment for an invoice. No activation happens here."""
     if invoice.house_id != house_id:
         raise PaymentRequestError("Invoice not found", code="INVOICE_NOT_FOUND", status_code=404)
+    await _lock_invoice_row(db, invoice.id)
+    await db.refresh(invoice)
+    if invoice.house_id != house_id:
+        raise PaymentRequestError("Invoice not found", code="INVOICE_NOT_FOUND", status_code=404)
+    if invoice.is_deleted or invoice.status == INVOICE_STATUS_VOID:
+        raise PaymentRequestError(
+            "This invoice cannot be paid", code="INVOICE_NOT_PAYABLE", status_code=409
+        )
     if invoice.status == INVOICE_STATUS_PAID:
         raise PaymentRequestError(
             "This invoice is already paid", code="INVOICE_ALREADY_PAID", status_code=409
@@ -806,6 +815,12 @@ async def approve_request(
         raise PaymentRequestError(
             "This invoice is already paid",
             code="INVOICE_ALREADY_PAID",
+            status_code=409,
+        )
+    if invoice.is_deleted or invoice.status not in _PAID_INVOICE_STATUSES:
+        raise PaymentRequestError(
+            "This invoice cannot be paid",
+            code="INVOICE_NOT_PAYABLE",
             status_code=409,
         )
 
