@@ -271,6 +271,23 @@ export default function TransactionsReportPage() {
     }
   }, [authLoading, hasPermission]);
 
+  useEffect(() => {
+    if (authLoading || !hasPermission("transactions.view")) return;
+
+    const defaultHouseId = selectedHouse
+      ? String(selectedHouse.id)
+      : houses[0]
+        ? String(houses[0].id)
+        : "";
+    if (!defaultHouseId) return;
+
+    setSelectedHouseId((current) => current || defaultHouseId);
+    setDraftHouseId((current) => current || defaultHouseId);
+    setTimeMode((current) => current || "month");
+    setDraftTimeMode((current) => current || "month");
+    setHasAppliedFilters(true);
+  }, [authLoading, hasPermission, selectedHouse, houses]);
+
   const fetchEntities = useCallback(
     async (
       type: EntityType,
