@@ -737,168 +737,175 @@ export default function MotherStockPage() {
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-3 lg:items-stretch">
-            {/* Stock by product — a bordered table that stands on its own, no section wrapper. */}
+          <div className="flex flex-col gap-3 sm:gap-4 lg:grid lg:grid-cols-3 lg:items-start">
             <div
               className={cn(
-                "min-w-0",
+                "contents lg:block lg:space-y-4",
                 canViewItopup ? "lg:col-span-2" : "lg:col-span-3"
               )}
             >
-              {summaryLoading ? (
-                <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
-                  <table className="w-full border-collapse text-sm">
-                    <thead className="bg-gray-50 text-[11px] uppercase text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
-                      <tr>
-                        {Array.from({ length: 6 }).map((_, index) => (
-                          <th key={index} className="border border-gray-200 px-2 py-2 dark:border-slate-700">
-                            <div className="h-3 w-full animate-pulse rounded bg-gray-200 dark:bg-slate-700" />
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {Array.from({ length: 4 }).map((_, rowIndex) => (
-                        <tr key={rowIndex}>
-                          {Array.from({ length: 6 }).map((__, columnIndex) => (
-                            <td key={columnIndex} className="border border-gray-200 px-2 py-3 dark:border-slate-700">
-                              <div className="h-3 w-full animate-pulse rounded bg-gray-100 dark:bg-slate-800" />
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : summary?.by_product?.length ? (
-                <>
-                  <div className="mb-2 flex flex-col gap-1 rounded-xl border border-gray-200 px-2 py-1 sm:flex-row sm:items-center sm:justify-between dark:border-slate-700">
-                    <div className="flex flex-wrap items-center gap-x-3">
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                        {t("inventory.mother_stock.price_basis_label")}
-                      </span>
-                      <Switch
-                        checked={priceBasis === "mrp"}
-                        onCheckedChange={() => setPriceBasis("mrp")}
-                        label={t("inventory.mother_stock.price_basis_mrp")}
-                      />
-                      <Switch
-                        checked={priceBasis === "dd"}
-                        onCheckedChange={() => setPriceBasis("dd")}
-                        label={t("inventory.mother_stock.price_basis_dd")}
-                      />
-                    </div>
-                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      {t("inventory.mother_stock.amount_note")}
-                    </p>
-                  </div>
-                  <h2 className="mb-2 text-sm font-bold text-gray-900 dark:text-gray-100">
-                    {t("inventory.mother_stock.house_stock_title")}
-                  </h2>
+              {/* Stock by product — a bordered table that stands on its own, no section wrapper. */}
+              <div className="order-1 min-w-0 lg:order-none">
+                {summaryLoading ? (
                   <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
                     <table className="w-full border-collapse text-sm">
                       <thead className="bg-gray-50 text-[11px] uppercase text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
                         <tr>
-                          <th className="border border-gray-200 px-2 py-2 text-left dark:border-slate-700">
-                            {t("inventory.common.product")}
-                          </th>
-                          <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
-                            {t("inventory.status.available")}
-                          </th>
-                          <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
-                            {t("inventory.status.assigned")}
-                          </th>
-                          <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
-                            {t("inventory.mother_stock.damaged")}
-                          </th>
-                          <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
-                            {t("inventory.common.total")}
-                          </th>
-                          <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
-                            {t("inventory.mother_stock.amount")}
-                          </th>
+                          {Array.from({ length: 6 }).map((_, index) => (
+                            <th key={index} className="border border-gray-200 px-2 py-2 dark:border-slate-700">
+                              <div className="h-3 w-full animate-pulse rounded bg-gray-200 dark:bg-slate-700" />
+                            </th>
+                          ))}
                         </tr>
                       </thead>
                       <tbody>
-                        {summary.by_product.map((product) => (
-                          <tr
-                            key={product.product_id}
-                            className="hover:bg-gray-50/60 dark:hover:bg-slate-800/40"
-                          >
-                            <td className="border border-gray-200 px-2 py-1 dark:border-slate-700">
-                              <p className="font-medium">{product.product_name}</p>
-                              <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                                {product.product_code}
-                              </p>
-                            </td>
-                            <td className="border border-gray-200 px-2 py-1 text-right font-semibold text-green-600 dark:border-slate-700">
-                              {formatQty(product.available)}
-                            </td>
-                            <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
-                              {formatQty(product.assigned)}
-                            </td>
-                            <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
-                              {formatQty(product.quarantine)}
-                            </td>
-                            <td className="border border-gray-200 px-2 py-1 text-right font-semibold dark:border-slate-700">
-                              {formatQty(product.total)}
-                            </td>
-                            <td className="border border-gray-200 px-2 py-1 text-right whitespace-nowrap dark:border-slate-700">
-                              {`BDT ${formatBDT(product.total * priceFor(product))}`}
-                            </td>
+                        {Array.from({ length: 4 }).map((_, rowIndex) => (
+                          <tr key={rowIndex}>
+                            {Array.from({ length: 6 }).map((__, columnIndex) => (
+                              <td key={columnIndex} className="border border-gray-200 px-2 py-3 dark:border-slate-700">
+                                <div className="h-3 w-full animate-pulse rounded bg-gray-100 dark:bg-slate-800" />
+                              </td>
+                            ))}
                           </tr>
                         ))}
                       </tbody>
-                      <tfoot className="bg-gray-50 dark:bg-slate-800/50">
-                        <tr>
-                          <td className="border border-gray-200 px-2 py-2 font-bold dark:border-slate-700">
-                            {t("inventory.common.total")}
-                          </td>
-                          <td className="border border-gray-200 px-2 py-2 text-right font-bold dark:border-slate-700">
-                            {formatQty(productTotals.available)}
-                          </td>
-                          <td className="border border-gray-200 px-2 py-2 text-right font-bold dark:border-slate-700">
-                            {formatQty(productTotals.assigned)}
-                          </td>
-                          <td className="border border-gray-200 px-2 py-2 text-right font-bold dark:border-slate-700">
-                            {formatQty(productTotals.quarantine)}
-                          </td>
-                          <td className="border border-gray-200 px-2 py-2 text-right font-bold dark:border-slate-700">
-                            {formatQty(productTotals.total)}
-                          </td>
-                          <td className="border border-gray-200 px-2 py-2 text-right font-bold whitespace-nowrap dark:border-slate-700">
-                            {`BDT ${formatBDT(productTotals.amount)}`}
-                          </td>
-                        </tr>
-                      </tfoot>
                     </table>
                   </div>
-                </>
-              ) : (
-                <div className="rounded-xl border border-gray-200 px-4 py-10 text-center dark:border-slate-700">
-                  <Warehouse className="mx-auto h-9 w-9 text-gray-300 dark:text-slate-600" aria-hidden="true" />
-                  <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
-                    {t("inventory.mother_stock.empty")}
-                  </p>
-                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    {t("inventory.mother_stock.empty_desc")}
-                  </p>
-                  {canReceive ? (
-                    <Link
-                      href="/inventory/receiving"
-                      className="mt-3 inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-primary-600 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-primary-700"
-                    >
-                      <Plus className="h-4 w-4" aria-hidden="true" />
-                      {t("inventory.mother_stock.add_house_stock")}
-                    </Link>
-                  ) : null}
-                </div>
-              )}
+                ) : summary?.by_product?.length ? (
+                  <>
+                    <div className="mb-2 flex flex-col gap-1 rounded-xl border border-gray-200 px-2 py-1 sm:flex-row sm:items-center sm:justify-between dark:border-slate-700">
+                      <div className="flex flex-wrap items-center gap-x-3">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                          {t("inventory.mother_stock.price_basis_label")}
+                        </span>
+                        <Switch
+                          checked={priceBasis === "mrp"}
+                          onCheckedChange={() => setPriceBasis("mrp")}
+                          label={t("inventory.mother_stock.price_basis_mrp")}
+                        />
+                        <Switch
+                          checked={priceBasis === "dd"}
+                          onCheckedChange={() => setPriceBasis("dd")}
+                          label={t("inventory.mother_stock.price_basis_dd")}
+                        />
+                      </div>
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                        {t("inventory.mother_stock.amount_note")}
+                      </p>
+                    </div>
+                    <h2 className="mb-2 text-sm font-bold text-gray-900 dark:text-gray-100">
+                      {t("inventory.mother_stock.house_stock_title")}
+                    </h2>
+                    <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
+                      <table className="w-full border-collapse text-sm">
+                        <thead className="bg-gray-50 text-[11px] uppercase text-gray-500 dark:bg-slate-800/50 dark:text-gray-400">
+                          <tr>
+                            <th className="border border-gray-200 px-2 py-2 text-left dark:border-slate-700">
+                              {t("inventory.common.product")}
+                            </th>
+                            <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                              {t("inventory.status.available")}
+                            </th>
+                            <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                              {t("inventory.status.assigned")}
+                            </th>
+                            <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                              {t("inventory.mother_stock.damaged")}
+                            </th>
+                            <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                              {t("inventory.common.total")}
+                            </th>
+                            <th className="border border-gray-200 px-2 py-2 text-right dark:border-slate-700">
+                              {t("inventory.mother_stock.amount")}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {summary.by_product.map((product) => (
+                            <tr
+                              key={product.product_id}
+                              className="hover:bg-gray-50/60 dark:hover:bg-slate-800/40"
+                            >
+                              <td className="border border-gray-200 px-2 py-1 dark:border-slate-700">
+                                <p className="font-medium">{product.product_name}</p>
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                                  {product.product_code}
+                                </p>
+                              </td>
+                              <td className="border border-gray-200 px-2 py-1 text-right font-semibold text-green-600 dark:border-slate-700">
+                                {formatQty(product.available)}
+                              </td>
+                              <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                                {formatQty(product.assigned)}
+                              </td>
+                              <td className="border border-gray-200 px-2 py-1 text-right dark:border-slate-700">
+                                {formatQty(product.quarantine)}
+                              </td>
+                              <td className="border border-gray-200 px-2 py-1 text-right font-semibold dark:border-slate-700">
+                                {formatQty(product.total)}
+                              </td>
+                              <td className="border border-gray-200 px-2 py-1 text-right whitespace-nowrap dark:border-slate-700">
+                                {`BDT ${formatBDT(product.total * priceFor(product))}`}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                        <tfoot className="bg-gray-50 dark:bg-slate-800/50">
+                          <tr>
+                            <td className="border border-gray-200 px-2 py-2 font-bold dark:border-slate-700">
+                              {t("inventory.common.total")}
+                            </td>
+                            <td className="border border-gray-200 px-2 py-2 text-right font-bold dark:border-slate-700">
+                              {formatQty(productTotals.available)}
+                            </td>
+                            <td className="border border-gray-200 px-2 py-2 text-right font-bold dark:border-slate-700">
+                              {formatQty(productTotals.assigned)}
+                            </td>
+                            <td className="border border-gray-200 px-2 py-2 text-right font-bold dark:border-slate-700">
+                              {formatQty(productTotals.quarantine)}
+                            </td>
+                            <td className="border border-gray-200 px-2 py-2 text-right font-bold dark:border-slate-700">
+                              {formatQty(productTotals.total)}
+                            </td>
+                            <td className="border border-gray-200 px-2 py-2 text-right font-bold whitespace-nowrap dark:border-slate-700">
+                              {`BDT ${formatBDT(productTotals.amount)}`}
+                            </td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                  </>
+                ) : (
+                  <div className="rounded-xl border border-gray-200 px-4 py-10 text-center dark:border-slate-700">
+                    <Warehouse className="mx-auto h-9 w-9 text-gray-300 dark:text-slate-600" aria-hidden="true" />
+                    <p className="mt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
+                      {t("inventory.mother_stock.empty")}
+                    </p>
+                    <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      {t("inventory.mother_stock.empty_desc")}
+                    </p>
+                    {canReceive ? (
+                      <Link
+                        href="/inventory/receiving"
+                        className="mt-3 inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-primary-600 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-primary-700"
+                      >
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                        {t("inventory.mother_stock.add_house_stock")}
+                      </Link>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+
+              <div className="order-3 min-w-0 space-y-4 lg:order-none">
+                {renderEmployeeStock(t("inventory.mother_stock.rso_stock_title"), rsoEmployees)}
+                {renderEmployeeStock(t("inventory.mother_stock.bp_stock_title"), bpEmployees)}
+              </div>
             </div>
 
             {/* Employee iTopUp balances — small companion card. */}
             {canViewItopup ? (
-              <div className="min-w-0 self-start rounded-2xl border border-gray-100 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="order-2 min-w-0 self-start rounded-2xl border border-gray-100 bg-white p-4 lg:order-none lg:col-start-3 lg:row-start-1 dark:border-slate-800 dark:bg-slate-900">
                 <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100">
                   {t("inventory.mother_stock.itopup_employee_title")}
                 </h2>
@@ -958,18 +965,6 @@ export default function MotherStockPage() {
                 )}
               </div>
             ) : null}
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <div
-              className={cn(
-                "space-y-4",
-                canViewItopup ? "lg:col-span-2" : "lg:col-span-3"
-              )}
-            >
-              {renderEmployeeStock(t("inventory.mother_stock.rso_stock_title"), rsoEmployees)}
-              {renderEmployeeStock(t("inventory.mother_stock.bp_stock_title"), bpEmployees)}
-            </div>
           </div>
 
         </>

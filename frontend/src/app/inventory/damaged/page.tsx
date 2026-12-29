@@ -10,10 +10,8 @@ import {
   ChevronUp,
   Home,
   Plus,
-  RefreshCw,
   Search,
   SlidersHorizontal,
-  Trash2,
   X,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
@@ -125,11 +123,6 @@ interface Summary {
   by_employee?: SummaryEmployee[];
 }
 
-interface MarkLine {
-  product_id: string;
-  quantity: string;
-}
-
 interface FilterValues {
   employeeId: string;
   status: string;
@@ -180,9 +173,7 @@ export default function DamagedStockPage() {
   const [markEmployee, setMarkEmployee] = useState("");
   const [markReason, setMarkReason] = useState("");
   const [markNotes, setMarkNotes] = useState("");
-  const [markLines, setMarkLines] = useState<MarkLine[]>([
-    { product_id: "", quantity: "" },
-  ]);
+  const [markQuantities, setMarkQuantities] = useState<Record<number, string>>({});
   const [markError, setMarkError] = useState<string | null>(null);
   const [markFieldErrors, setMarkFieldErrors] = useState<Record<string, string>>({});
 
@@ -424,7 +415,7 @@ export default function DamagedStockPage() {
     setMarkEmployee("");
     setMarkReason("");
     setMarkNotes("");
-    setMarkLines([{ product_id: "", quantity: "" }]);
+    setMarkQuantities({});
     setMarkError(null);
     setMarkFieldErrors({});
     setMarkOpen(true);
@@ -456,17 +447,35 @@ export default function DamagedStockPage() {
       return;
     }
     const lines: { product_id: number; quantity: number }[] = [];
-    for (const line of markLines) {
-      if (!line.product_id) {
-        setMarkFieldErrors({ lines: t("inventory.common.required_product") });
-        return;
+    const quantityErrors: Record<string, string> = {};
+    for (const [rawProductId, rawQuantity] of Object.entries(markQuantities)) {
+      if (rawQuantity.trim() === "") continue;
+      const productId = Number(rawProductId);
+      const quantity = Number.parseInt(rawQuantity, 10);
+      if (
+        !Number.isFinite(quantity) ||
+        quantity <= 0 ||
+        String(quantity) !== rawQuantity.trim()
+      ) {
+        quantityErrors[`qty_${productId}`] = t("inventory.damaged.invalid_quantity");
+        continue;
       }
-      const quantity = Number.parseInt(line.quantity, 10);
-      if (!Number.isFinite(quantity) || quantity <= 0) {
-        setMarkFieldErrors({ quantity: t("inventory.damaged.invalid_quantity") });
-        return;
+      const available = Number(
+        (markEmployeeStock?.products ?? []).find(
+          (item) => item.product_id === productId
+        )?.good ?? 0
+      );
+      if (quantity > available) {
+        quantityErrors[`qty_${productId}`] = t("inventory.damaged.mark_insufficient", {
+          available,
+        });
+        continue;
       }
-      lines.push({ product_id: Number(line.product_id), quantity });
+      lines.push({ product_id: productId, quantity });
+    }
+    if (Object.keys(quantityErrors).length > 0) {
+      setMarkFieldErrors(quantityErrors);
+      return;
     }
     if (lines.length === 0) {
       setMarkFieldErrors({ lines: t("inventory.common.required_product") });
@@ -688,46 +697,36 @@ export default function DamagedStockPage() {
       </header>
 
       <div className="overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-col gap-3 border-b border-gray-100 px-4 py-3 dark:border-slate-800 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <div className="relative min-w-0 flex-1 sm:max-w-xs">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-              <input
-                type="text"
-                value={search}
-                onChange={(event) => {
-                  setSearch(event.target.value);
-                  setPage(1);
-                }}
-                placeholder={t("inventory.common.search_placeholder")}
-                className="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 dark:border-slate-700 dark:bg-slate-800 dark:text-gray-100"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setDraftFilters(filters);
-                setFiltersOpen(true);
+        <div className="flex items-center justify-end gap-2 border-b border-gray-100 px-4 py-3 dark:border-slate-800">
+          <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setPage(1);
               }}
-              title={t("inventory.damaged.filter.open")}
-              aria-label={t("inventory.damaged.filter.open")}
-              className="relative shrink-0 cursor-pointer rounded-lg border border-gray-200 bg-white p-2.5 text-gray-600 transition-colors hover:border-primary-400 hover:text-primary-600 dark:border-slate-700 dark:bg-slate-800 dark:text-gray-300"
-            >
-              <SlidersHorizontal className="h-4 w-4" />
-              {activeFilterCount > 0 ? (
-                <span className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-primary-600 text-[10px] font-semibold text-white">
-                  {activeFilterCount}
-                </span>
-              ) : null}
-            </button>
+              placeholder={t("inventory.common.search_placeholder")}
+              className="min-h-11 w-full cursor-text rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 outline-none focus:ring-2 focus:ring-primary-500/40 dark:border-slate-700 dark:bg-slate-800 dark:text-gray-100"
+            />
           </div>
           <button
             type="button"
-            onClick={fetchLists}
-            className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-50 dark:border-slate-700 dark:text-gray-300 dark:hover:bg-slate-800"
+            onClick={() => {
+              setDraftFilters(filters);
+              setFiltersOpen(true);
+            }}
+            title={t("inventory.damaged.filter.open")}
+            aria-label={t("inventory.damaged.filter.open")}
+            className="relative inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 transition-colors hover:border-primary-400 hover:text-primary-600 dark:border-slate-700 dark:bg-slate-800 dark:text-gray-300"
           >
-            <RefreshCw className="h-4 w-4" />
-            {t("inventory.common.refresh")}
+            <SlidersHorizontal className="h-4 w-4" />
+            {activeFilterCount > 0 ? (
+              <span className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-primary-600 text-[10px] font-semibold text-white">
+                {activeFilterCount}
+              </span>
+            ) : null}
           </button>
         </div>
 
@@ -1075,6 +1074,7 @@ export default function DamagedStockPage() {
                     onChange={(event) => {
                       setMarkHouseId(event.target.value);
                       setMarkEmployee("");
+                      setMarkQuantities({});
                       setMarkFieldErrors((current) => ({
                         ...current,
                         house_id: "",
@@ -1108,6 +1108,7 @@ export default function DamagedStockPage() {
                     value={markEmployee}
                     onChange={(event) => {
                       setMarkEmployee(event.target.value);
+                      setMarkQuantities({});
                       setMarkFieldErrors((current) => ({ ...current, employee_id: "" }));
                     }}
                     disabled={markSaving || !markHouseId || markEmployeesLoading}
@@ -1138,84 +1139,138 @@ export default function DamagedStockPage() {
 
               {markEmployee ? (
                 <div className="rounded-xl border border-gray-100 bg-gray-50/60 p-3 dark:border-slate-800 dark:bg-slate-800/30">
-                  <h3 className="mb-2 text-sm font-bold text-gray-900 dark:text-gray-100">
+                  <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">
                     {t("inventory.damaged.employee_stock_title")}
                   </h3>
+                  <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                    {t("inventory.damaged.mark_qty_help")}
+                  </p>
+                  {markFieldErrors.lines ? (
+                    <p className="mt-2 text-xs text-red-600 dark:text-red-400">
+                      {markFieldErrors.lines}
+                    </p>
+                  ) : null}
                   {markEmployeeStockLoading ? (
-                    <div className="grid grid-cols-1 gap-2 animate-pulse sm:grid-cols-2">
+                    <div className="mt-2 grid grid-cols-1 gap-2 animate-pulse sm:grid-cols-2">
                       {Array.from({ length: 4 }).map((_, index) => (
                         <div
                           key={index}
                           className="space-y-2 rounded-xl border border-gray-100 p-3 dark:border-slate-800"
                         >
                           <div className="h-3 w-32 rounded bg-gray-200 dark:bg-slate-700" />
-                          <div className="h-2.5 w-20 rounded bg-gray-100 dark:bg-slate-800" />
+                          <div className="h-11 rounded-xl bg-gray-100 dark:bg-slate-800" />
                         </div>
                       ))}
                     </div>
                   ) : markStockGroups.length === 0 ? (
-                    <p className="rounded-xl border border-dashed border-gray-200 p-4 text-center text-sm text-gray-500 dark:border-slate-700 dark:text-gray-400">
+                    <p className="mt-2 rounded-xl border border-dashed border-gray-200 p-4 text-center text-sm text-gray-500 dark:border-slate-700 dark:text-gray-400">
                       {t("inventory.damaged.employee_stock_empty")}
                     </p>
                   ) : (
-                    <div className="space-y-3">
+                    <div className="mt-2 space-y-3">
                       {markStockGroups.map((group) => (
                         <div key={group.category}>
                           <h4 className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">
                             {categoryLabel(group.category)}
                           </h4>
                           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            {group.products.map((product) => (
-                              <div
-                                key={product.product_id}
-                                className="rounded-xl border border-gray-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900"
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="min-w-0">
-                                    <p className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
-                                      {product.product_name || `#${product.product_id}`}
-                                    </p>
-                                    <p className="mt-0.5 font-mono text-[11px] text-gray-500 dark:text-gray-400">
-                                      {product.product_code || "—"}
-                                    </p>
+                            {group.products.map((product) => {
+                              const errorKey = `qty_${product.product_id}`;
+                              const inputId = `mark-qty-${product.product_id}`;
+                              const value = markQuantities[product.product_id] ?? "";
+                              const good = Number(product.good ?? 0);
+                              return (
+                                <div
+                                  key={product.product_id}
+                                  className={`rounded-xl border bg-white p-3 dark:bg-slate-900 ${
+                                    markFieldErrors[errorKey]
+                                      ? "border-red-300 dark:border-red-500/40"
+                                      : value.trim() !== ""
+                                        ? "border-primary-300 dark:border-primary-500/40"
+                                        : "border-gray-200 dark:border-slate-700"
+                                  }`}
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <p className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+                                        {product.product_name || `#${product.product_id}`}
+                                      </p>
+                                      <p className="mt-0.5 font-mono text-[11px] text-gray-500 dark:text-gray-400">
+                                        {product.product_code || "—"}
+                                      </p>
+                                    </div>
+                                    <div className="shrink-0 text-right">
+                                      <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                                        {t("inventory.common.total")}
+                                      </p>
+                                      <p className="text-sm font-bold tabular-nums text-gray-900 dark:text-gray-100">
+                                        {Number(product.total ?? 0).toLocaleString()}
+                                      </p>
+                                    </div>
                                   </div>
-                                  <div className="shrink-0 text-right">
-                                    <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                                      {t("inventory.common.total")}
-                                    </p>
-                                    <p className="text-sm font-bold tabular-nums text-gray-900 dark:text-gray-100">
-                                      {Number(product.total ?? 0).toLocaleString()}
-                                    </p>
+                                  <div className="mt-2 grid grid-cols-3 gap-1 text-center">
+                                    <div className="rounded-lg bg-emerald-50 px-1 py-1 dark:bg-emerald-500/10">
+                                      <p className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                                        {t("inventory.damaged.stock_good")}
+                                      </p>
+                                      <p className="text-xs font-bold tabular-nums text-emerald-800 dark:text-emerald-200">
+                                        {good.toLocaleString()}
+                                      </p>
+                                    </div>
+                                    <div className="rounded-lg bg-red-50 px-1 py-1 dark:bg-red-500/10">
+                                      <p className="text-[10px] text-red-700 dark:text-red-300">
+                                        {t("inventory.damaged.stock_damaged")}
+                                      </p>
+                                      <p className="text-xs font-bold tabular-nums text-red-800 dark:text-red-200">
+                                        {Number(product.damaged ?? 0).toLocaleString()}
+                                      </p>
+                                    </div>
+                                    <div className="rounded-lg bg-amber-50 px-1 py-1 dark:bg-amber-500/10">
+                                      <p className="text-[10px] text-amber-700 dark:text-amber-300">
+                                        {t("inventory.damaged.stock_replacement")}
+                                      </p>
+                                      <p className="text-xs font-bold tabular-nums text-amber-800 dark:text-amber-200">
+                                        {Number(product.replacement ?? 0).toLocaleString()}
+                                      </p>
+                                    </div>
                                   </div>
+                                  <div className="mt-2">
+                                    <label htmlFor={inputId} className="sr-only">
+                                      {t("inventory.common.quantity")}
+                                    </label>
+                                    <input
+                                      id={inputId}
+                                      type="number"
+                                      min={1}
+                                      max={good}
+                                      step={1}
+                                      inputMode="numeric"
+                                      value={value}
+                                      onChange={(event) => {
+                                        const next = event.target.value;
+                                        setMarkQuantities((current) => ({
+                                          ...current,
+                                          [product.product_id]: next,
+                                        }));
+                                        setMarkFieldErrors((current) => ({
+                                          ...current,
+                                          [errorKey]: "",
+                                          lines: "",
+                                        }));
+                                      }}
+                                      disabled={markSaving}
+                                      placeholder={t("inventory.common.quantity")}
+                                      className="min-h-11 w-full cursor-text rounded-xl border border-gray-200 bg-white px-3 text-sm tabular-nums outline-none focus:ring-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900"
+                                    />
+                                  </div>
+                                  {markFieldErrors[errorKey] ? (
+                                    <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                                      {markFieldErrors[errorKey]}
+                                    </p>
+                                  ) : null}
                                 </div>
-                                <div className="mt-2 grid grid-cols-3 gap-1 text-center">
-                                  <div className="rounded-lg bg-emerald-50 px-1 py-1 dark:bg-emerald-500/10">
-                                    <p className="text-[10px] text-emerald-700 dark:text-emerald-300">
-                                      {t("inventory.damaged.stock_good")}
-                                    </p>
-                                    <p className="text-xs font-bold tabular-nums text-emerald-800 dark:text-emerald-200">
-                                      {Number(product.good ?? 0).toLocaleString()}
-                                    </p>
-                                  </div>
-                                  <div className="rounded-lg bg-red-50 px-1 py-1 dark:bg-red-500/10">
-                                    <p className="text-[10px] text-red-700 dark:text-red-300">
-                                      {t("inventory.damaged.stock_damaged")}
-                                    </p>
-                                    <p className="text-xs font-bold tabular-nums text-red-800 dark:text-red-200">
-                                      {Number(product.damaged ?? 0).toLocaleString()}
-                                    </p>
-                                  </div>
-                                  <div className="rounded-lg bg-amber-50 px-1 py-1 dark:bg-amber-500/10">
-                                    <p className="text-[10px] text-amber-700 dark:text-amber-300">
-                                      {t("inventory.damaged.stock_replacement")}
-                                    </p>
-                                    <p className="text-xs font-bold tabular-nums text-amber-800 dark:text-amber-200">
-                                      {Number(product.replacement ?? 0).toLocaleString()}
-                                    </p>
-                                  </div>
-                                </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       ))}
@@ -1223,101 +1278,6 @@ export default function DamagedStockPage() {
                   )}
                 </div>
               ) : null}
-
-              <div className="space-y-2">
-                {markLines.map((line, index) => (
-                  <div
-                    key={index}
-                    className="grid grid-cols-1 gap-2 rounded-xl border border-gray-200 p-3 dark:border-slate-700 sm:grid-cols-[1fr_110px_auto]"
-                  >
-                    <div className="min-w-0">
-                      <label
-                        htmlFor={`mark-product-${index}`}
-                        className="mb-1.5 block text-sm font-bold text-gray-700 dark:text-gray-300"
-                      >
-                        {t("inventory.common.product")} <span className="text-red-500">*</span>
-                      </label>
-                      <select
-                        id={`mark-product-${index}`}
-                        value={line.product_id}
-                        onChange={(event) =>
-                          setMarkLines((current) =>
-                            current.map((row, rowIndex) =>
-                              rowIndex === index
-                                ? { ...row, product_id: event.target.value }
-                                : row
-                            )
-                          )
-                        }
-                        disabled={markSaving}
-                        className="h-11 w-full cursor-pointer rounded-xl border border-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 lg:h-9"
-                      >
-                        <option value="">{t("inventory.common.select_product")}</option>
-                        {products.map((product) => (
-                          <option key={product.id} value={product.id}>
-                            {product.product_name}
-                            {product.product_code ? ` (${product.product_code})` : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-1.5 block text-sm font-bold text-gray-700 dark:text-gray-300">
-                        {t("inventory.common.quantity")}
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={line.quantity}
-                        onChange={(event) =>
-                          setMarkLines((current) =>
-                            current.map((row, rowIndex) =>
-                              rowIndex === index
-                                ? { ...row, quantity: event.target.value }
-                                : row
-                            )
-                          )
-                        }
-                        className="h-11 w-full rounded-xl border border-gray-200 bg-white px-3 text-sm dark:border-slate-800 dark:bg-slate-900 lg:h-9"
-                      />
-                    </div>
-                    <div className="flex items-end">
-                      <button
-                        type="button"
-                        disabled={markLines.length === 1}
-                        onClick={() =>
-                          setMarkLines((current) =>
-                            current.filter((_, rowIndex) => rowIndex !== index)
-                          )
-                        }
-                        aria-label={t("inventory.damaged.remove_product")}
-                        className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl border border-gray-200 text-gray-500 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 lg:h-9 lg:w-9"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setMarkLines((current) => [
-                      ...current,
-                      { product_id: "", quantity: "" },
-                    ])
-                  }
-                  className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-gray-300 px-3 text-sm text-gray-600 dark:border-slate-600 dark:text-gray-300"
-                >
-                  <Plus className="h-4 w-4" />
-                  {t("inventory.damaged.add_product")}
-                </button>
-                {markFieldErrors.lines ? (
-                  <p className="text-xs text-red-500">{markFieldErrors.lines}</p>
-                ) : null}
-                {markFieldErrors.quantity ? (
-                  <p className="text-xs text-red-500">{markFieldErrors.quantity}</p>
-                ) : null}
-              </div>
               <div>
                 <label
                   htmlFor="mark-reason"

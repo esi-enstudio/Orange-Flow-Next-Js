@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import apiClient from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { Plus, Home, SlidersHorizontal, Search } from "lucide-react";
-import { cn } from "@/lib/utils";
 import { toast } from "react-hot-toast";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import { useLanguage } from "@/i18n/useLanguage";
@@ -65,7 +64,7 @@ export default function HousesPage() {
   const [houses, setHouses] = useState<House[]>([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
-  const [showFilters, setShowFilters] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [filters, setFilters] = useState<HouseFilters>({ ...defaultFilters });
 
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
@@ -178,7 +177,7 @@ export default function HousesPage() {
       toast.success(`${house.name} is now ${newStatus ? t('common.active') : t('common.inactive')}`);
       fetchHouses();
     } catch (err) {
-      toast.error("Failed to update status");
+      toast.error(t('houses.toast_status_failed'));
     }
   };
 
@@ -243,12 +242,25 @@ export default function HousesPage() {
     }
   }, [authLoading, hasPermission, fetchHouses]);
 
+  const activeFilterCount = [
+    filters.cluster,
+    filters.region,
+    filters.wh_region,
+    filters.district,
+    filters.is_active !== null,
+  ].filter(Boolean).length;
+
+  const resetFilters = () => {
+    setFilters((current) => ({ ...defaultFilters, search: current.search }));
+    setPage(1);
+  };
+
   if (!authLoading && !hasPermission("houses.view")) {
     return <AccessDenied />;
   }
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500 p-6">
+    <div className="w-full min-w-0 space-y-6 animate-in fade-in duration-500">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5">
@@ -257,41 +269,47 @@ export default function HousesPage() {
           </div>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 transition-colors">{t('houses.description')}</p>
         </div>
-        <button
-          onClick={openAddModal}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-gradient-to-r from-primary-600 to-primary-700 text-white rounded-xl text-sm font-bold hover:shadow-lg hover:shadow-primary-500/20 transition-all cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          {t('houses.add_new')}
-        </button>
+        {hasPermission("houses.create") ? (
+          <button
+            onClick={openAddModal}
+            className="inline-flex min-h-11 items-center justify-center gap-2 px-5 py-2.5 bg-gradient-to-r from-primary-600 to-primary-700 text-white rounded-xl text-sm font-bold hover:shadow-lg hover:shadow-primary-500/20 transition-all cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            {t('houses.add_new')}
+          </button>
+        ) : null}
       </div>
 
       <div className="relative">
-        <div className="flex items-center gap-3 mb-6 bg-white dark:bg-slate-900 p-2 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm transition-colors duration-300">
-          <button
-            onClick={() => setShowFilters(!showFilters)}
-            className={cn(
-              "p-2.5 rounded-xl border transition-all cursor-pointer",
-              showFilters
-                ? "bg-primary-50 dark:bg-primary-500/10 border-primary-200 dark:border-primary-500/30 text-primary-600"
-                : "bg-gray-50 dark:bg-slate-800 border-gray-200 dark:border-slate-700 text-gray-400 hover:text-gray-600"
-            )}
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-          </button>
-          <div className="relative flex-1 max-w-sm">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 dark:text-gray-500" />
+        <div className="flex items-center justify-end gap-2 mb-6 bg-white dark:bg-slate-900 p-2 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm transition-colors duration-300">
+          <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400 dark:text-gray-500" />
             <input
               type="text"
               placeholder={t('houses.search_placeholder')}
-              className="w-full pl-10 pr-4 py-2.5 bg-gray-50 dark:bg-slate-800 border-none rounded-xl text-sm focus:ring-2 focus:ring-primary-500 transition-all dark:text-gray-100 outline-none"
+              aria-label={t('houses.search_placeholder')}
+              className="min-h-11 w-full cursor-text rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 outline-none focus:ring-2 focus:ring-primary-500/40 dark:border-slate-700 dark:bg-slate-800 dark:text-gray-100"
               value={filters.search}
               onChange={(e) => {
-                setFilters({ ...filters, search: e.target.value });
+                setFilters((current) => ({ ...current, search: e.target.value }));
                 setPage(1);
               }}
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setFiltersOpen(true)}
+            title={t('houses.filter_open')}
+            aria-label={t('houses.filter_open')}
+            className="relative inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 transition-colors hover:border-primary-400 hover:text-primary-600 dark:border-slate-700 dark:bg-slate-800 dark:text-gray-300"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+            {activeFilterCount > 0 ? (
+              <span className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-primary-600 text-[10px] font-semibold text-white">
+                {activeFilterCount}
+              </span>
+            ) : null}
+          </button>
         </div>
 
         {/* Grid List */}
@@ -326,6 +344,16 @@ export default function HousesPage() {
           </div>
         )}
       </div>
+      <HouseMasterFilter
+        open={filtersOpen}
+        onClose={() => setFiltersOpen(false)}
+        filters={filters}
+        onApply={(next) => {
+          setFilters(next);
+          setPage(1);
+        }}
+        onReset={resetFilters}
+      />
       <ConfirmationModal
         isOpen={isConfirmOpen}
         onClose={() => setIsConfirmOpen(false)}

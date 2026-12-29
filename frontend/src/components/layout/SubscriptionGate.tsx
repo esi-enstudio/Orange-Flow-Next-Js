@@ -77,8 +77,17 @@ const TONE = {
   },
 };
 
-const fmtDate = (value?: string | null) =>
-  value ? String(value).slice(0, 10) : null;
+const fmtDate = (value: string | null | undefined, language: "en" | "bn") => {
+  if (!value) return null;
+  const raw = String(value).slice(0, 10);
+  const parsed = new Date(`${raw}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  return parsed.toLocaleDateString(language === "bn" ? "bn-BD" : "en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+};
 
 /**
  * Global gate for houses that may not use the product at all.
@@ -107,7 +116,7 @@ export function SubscriptionGate({ children }: { children?: ReactNode }) {
   const lastRefreshRef = useRef(0);
   const pathname = usePathname();
   const router = useRouter();
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const { logout, user, hasPermission } = useAuth();
   const { accessBlock, entitlements, refresh } = useEntitlements();
 
@@ -148,7 +157,7 @@ export function SubscriptionGate({ children }: { children?: ReactNode }) {
   const houseName = block.houseName || t("common.access_blocked_this_house");
   const houseCode = block.houseCode;
   const houseLabel = houseCode && block.houseName ? `${block.houseName} (${houseCode})` : houseName;
-  const expiredOn = fmtDate(block.planEndDate);
+  const expiredOn = fmtDate(block.planEndDate, language);
 
   const details: { label: string; value: string }[] = [];
   if (block.houseName || block.houseCode) {

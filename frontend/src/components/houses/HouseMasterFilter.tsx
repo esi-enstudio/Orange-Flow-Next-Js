@@ -1,20 +1,15 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
-import {
-  Search,
-  ChevronDown,
-  X,
-  Filter,
-  RotateCcw,
-  MapPin,
-  Layers,
-  Globe,
-  Activity,
-} from "lucide-react";
-import { cn } from "@/lib/utils";
+import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { RotateCcw, X } from "lucide-react";
+
 import apiClient from "@/lib/api";
+import { useLanguage } from "@/i18n/useLanguage";
 import type { HouseFilters } from "@/types/house";
+import EntitySelector, {
+  type SelectorItem,
+} from "@/app/zoom-in/_components/EntitySelector";
 
 interface FilterOptions {
   clusters: string[];
@@ -23,222 +18,228 @@ interface FilterOptions {
   districts: string[];
 }
 
+const EMPTY_OPTIONS: FilterOptions = {
+  clusters: [],
+  regions: [],
+  wh_regions: [],
+  districts: [],
+};
+
 interface Props {
+  open: boolean;
+  onClose: () => void;
   filters: HouseFilters;
-  onChange: (filters: HouseFilters) => void;
-  onClear: () => void;
+  onApply: (filters: HouseFilters) => void;
+  onReset: () => void;
 }
 
-function FilterSection({ title, icon: Icon, children, defaultOpen = true }: { title: string; icon: any; children: React.ReactNode; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const [maxHeight, setMaxHeight] = useState(defaultOpen ? "500px" : "0px");
+export default function HouseMasterFilter({
+  open,
+  onClose,
+  filters,
+  onApply,
+  onReset,
+}: Props) {
+  const { t } = useLanguage();
+  const [options, setOptions] = useState<FilterOptions>(EMPTY_OPTIONS);
+  const [draft, setDraft] = useState<HouseFilters>(filters);
 
   useEffect(() => {
-    if (contentRef.current) {
-      setMaxHeight(open ? `${contentRef.current.scrollHeight}px` : "0px");
-    }
-  }, [open, children]);
-
-  return (
-    <div className="border-b dark:border-slate-800 last:border-b-0">
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className="w-full flex items-center justify-between px-4 py-2.5 text-[11px] font-bold text-gray-500 uppercase tracking-widest hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors"
-      >
-        <div className="flex items-center gap-2">
-          <Icon className="w-3.5 h-3.5" />
-          <span>{title}</span>
-        </div>
-        <div className={cn("transition-transform duration-300", open ? "rotate-180" : "rotate-0")}>
-          <ChevronDown className="w-3.5 h-3.5" />
-        </div>
-      </button>
-      <div className="overflow-hidden transition-all duration-300 ease-in-out" style={{ maxHeight }}>
-        <div ref={contentRef} className="px-4 pb-3 space-y-2.5">
-          {children}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function SelectFilter({
-  value,
-  onChange,
-  options,
-  placeholder,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  options: string[];
-  placeholder: string;
-}) {
-  return (
-    <select
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      className="w-full p-2 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 transition-all appearance-none"
-    >
-      <option value="">{placeholder}</option>
-      {options.map((opt) => (
-        <option key={opt} value={opt}>{opt}</option>
-      ))}
-    </select>
-  );
-}
-
-export default function HouseMasterFilter({ filters, onChange, onClear }: Props) {
-  const [options, setOptions] = useState<FilterOptions>({
-    clusters: [],
-    regions: [],
-    wh_regions: [],
-    districts: [],
-  });
+    if (!open) return;
+    let cancelled = false;
+    apiClient
+      .get<FilterOptions>("/houses/filter-options")
+      .then((res) => {
+        if (!cancelled && res.data) setOptions(res.data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   useEffect(() => {
-    apiClient.get<FilterOptions>("/houses/filter-options").then((res) => {
-      if (res.data) setOptions(res.data);
-    }).catch(() => {});
-  }, []);
+    if (open) setDraft(filters);
+  }, [open, filters]);
 
-  const update = useCallback(
-    (key: keyof HouseFilters, value: any) => {
-      onChange({ ...filters, [key]: value });
-    },
-    [filters, onChange]
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, onClose]);
+
+  const toItems = (values: string[]): SelectorItem[] =>
+    values.map((value) => ({ id: value, label: value }));
+
+  const statusItems: SelectorItem[] = [
+    { id: "active", label: t("houses.filter_status_active") },
+    { id: "inactive", label: t("houses.filter_status_inactive") },
+  ];
+
+  const sharedProps = {
+    searchPlaceholder: t("houses.filter_search"),
+    emptyMessage: t("houses.filter_no_data"),
+    noResultsMessage: t("houses.filter_no_results"),
+    selectAllLabel: t("houses.filter_select_all"),
+    clearLabel: t("houses.filter_clear"),
+    selectedLabel: t("houses.filter_selected"),
+    single: true,
+    closeOnSelect: true,
+    showSelectAll: false,
+    portal: true,
+  };
+
+  const hasAppliedDrawerFilters = Boolean(
+    filters.cluster ||
+      filters.region ||
+      filters.wh_region ||
+      filters.district ||
+      filters.is_active !== null
   );
 
-  const activeCount = Object.entries(filters).filter(([key, val]) => {
-    if (key === "search") return (val as string).length > 0;
-    if (val === null || val === "") return false;
-    return true;
-  }).length;
-
-  const chipList: { label: string; onRemove: () => void }[] = [];
-  if (filters.cluster) chipList.push({ label: `Cluster: ${filters.cluster}`, onRemove: () => update("cluster", "") });
-  if (filters.region) chipList.push({ label: `Region: ${filters.region}`, onRemove: () => update("region", "") });
-  if (filters.wh_region) chipList.push({ label: `WH Region: ${filters.wh_region}`, onRemove: () => update("wh_region", "") });
-  if (filters.district) chipList.push({ label: `District: ${filters.district}`, onRemove: () => update("district", "") });
-  if (filters.is_active !== null) chipList.push({ label: `Status: ${filters.is_active ? "Active" : "Inactive"}`, onRemove: () => update("is_active", null) });
-
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-2xl border dark:border-slate-800 shadow-sm overflow-hidden">
-      {/* Header */}
-      <div className="px-4 py-3 border-b dark:border-slate-800 flex items-center justify-between bg-gray-50/50 dark:bg-slate-900/50">
-        <div className="flex items-center gap-2">
-          <Filter className="w-4 h-4 text-primary-500" />
-          <span className="text-sm font-bold dark:text-gray-100">Filters</span>
-          {activeCount > 0 && (
-            <span className="text-[10px] font-bold bg-primary-100 dark:bg-primary-500/20 text-primary-700 dark:text-primary-300 px-2 py-0.5 rounded-full">
-              {activeCount}
-            </span>
-          )}
-        </div>
-        {activeCount > 0 && (
-          <button
-            type="button"
-            onClick={onClear}
-            className="text-[11px] font-bold text-red-500 hover:text-red-600 flex items-center gap-1 transition-colors"
+    <AnimatePresence>
+      {open ? (
+        <>
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={onClose}
+            className="fixed inset-0 z-[100] bg-black/30 backdrop-blur-sm"
+          />
+          <motion.aside
+            initial={{ x: "100%" }}
+            animate={{ x: 0 }}
+            exit={{ x: "100%" }}
+            transition={{ type: "spring", damping: 25, stiffness: 200 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("houses.filter_title")}
+            className="fixed inset-y-0 right-0 z-[101] flex w-full flex-col bg-white shadow-2xl dark:bg-slate-900 sm:max-w-md"
           >
-            <RotateCcw className="w-3 h-3" />
-            Clear all
-          </button>
-        )}
-      </div>
-
-      {/* Active chips */}
-      {chipList.length > 0 && (
-        <div className="px-4 py-2 border-b dark:border-slate-800 flex flex-wrap gap-1.5">
-          {chipList.map((chip, i) => (
-            <span
-              key={i}
-              className="inline-flex items-center gap-1 px-2 py-0.5 bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 rounded-full text-[10px] font-bold"
-            >
-              {chip.label}
-              <button type="button" onClick={chip.onRemove} className="hover:text-red-500 transition-colors">
-                <X className="w-3 h-3" />
+            <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-5 py-4 dark:border-slate-800">
+              <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                {t("houses.filter_title")}
+              </h2>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={t("houses.filter_close")}
+                className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-lg text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
               </button>
-            </span>
-          ))}
-        </div>
-      )}
+            </div>
 
-      {/* Filter sections */}
-      <div className="divide-y dark:divide-slate-800">
-        {/* Search */}
-        <div className="px-4 py-2.5">
-          <div className="relative group">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 group-focus-within:text-primary-500 transition-colors" />
-            <input
-              type="text"
-              placeholder="Search houses..."
-              className="w-full pl-8 pr-3 py-1.5 bg-gray-50 dark:bg-slate-800 border border-transparent rounded-lg text-xs dark:text-gray-200 outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 transition-all"
-              value={filters.search}
-              onChange={(e) => update("search", e.target.value)}
-            />
-          </div>
-        </div>
+            <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              <EntitySelector
+                label={t("houses.filter_cluster")}
+                items={toItems(options.clusters)}
+                selectedIds={draft.cluster ? [draft.cluster] : []}
+                onChange={(ids) =>
+                  setDraft((current) => ({
+                    ...current,
+                    cluster: ids.length ? String(ids[0]) : "",
+                  }))
+                }
+                placeholder={t("houses.filter_all_clusters")}
+                {...sharedProps}
+              />
+              <EntitySelector
+                label={t("houses.filter_region")}
+                items={toItems(options.regions)}
+                selectedIds={draft.region ? [draft.region] : []}
+                onChange={(ids) =>
+                  setDraft((current) => ({
+                    ...current,
+                    region: ids.length ? String(ids[0]) : "",
+                  }))
+                }
+                placeholder={t("houses.filter_all_regions")}
+                {...sharedProps}
+              />
+              <EntitySelector
+                label={t("houses.filter_wh_region")}
+                items={toItems(options.wh_regions)}
+                selectedIds={draft.wh_region ? [draft.wh_region] : []}
+                onChange={(ids) =>
+                  setDraft((current) => ({
+                    ...current,
+                    wh_region: ids.length ? String(ids[0]) : "",
+                  }))
+                }
+                placeholder={t("houses.filter_all_wh_regions")}
+                {...sharedProps}
+              />
+              <EntitySelector
+                label={t("houses.filter_district")}
+                items={toItems(options.districts)}
+                selectedIds={draft.district ? [draft.district] : []}
+                onChange={(ids) =>
+                  setDraft((current) => ({
+                    ...current,
+                    district: ids.length ? String(ids[0]) : "",
+                  }))
+                }
+                placeholder={t("houses.filter_all_districts")}
+                {...sharedProps}
+              />
+              <EntitySelector
+                label={t("houses.filter_status")}
+                items={statusItems}
+                selectedIds={
+                  draft.is_active === null
+                    ? []
+                    : [draft.is_active ? "active" : "inactive"]
+                }
+                onChange={(ids) => {
+                  const value = ids.length ? String(ids[0]) : "";
+                  setDraft((current) => ({
+                    ...current,
+                    is_active:
+                      value === "active"
+                        ? true
+                        : value === "inactive"
+                          ? false
+                          : null,
+                  }));
+                }}
+                placeholder={t("houses.filter_all_status")}
+                {...sharedProps}
+              />
+            </div>
 
-        {/* Location Filters */}
-        <FilterSection title="Location" icon={MapPin}>
-          <SelectFilter
-            value={filters.cluster}
-            onChange={(v) => update("cluster", v)}
-            options={options.clusters}
-            placeholder="All clusters"
-          />
-          <SelectFilter
-            value={filters.region}
-            onChange={(v) => update("region", v)}
-            options={options.regions}
-            placeholder="All regions"
-          />
-          <SelectFilter
-            value={filters.wh_region}
-            onChange={(v) => update("wh_region", v)}
-            options={options.wh_regions}
-            placeholder="All WH regions"
-          />
-          <SelectFilter
-            value={filters.district}
-            onChange={(v) => update("district", v)}
-            options={options.districts}
-            placeholder="All districts"
-          />
-        </FilterSection>
-
-        {/* Status */}
-        <FilterSection title="Status" icon={Activity} defaultOpen={false}>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => update("is_active", filters.is_active === true ? null : true)}
-              className={cn(
-                "flex-1 p-2 text-[11px] font-bold rounded-lg border transition-all",
-                filters.is_active === true
-                  ? "bg-green-500 border-green-500 text-white"
-                  : "bg-gray-50 dark:bg-slate-800 border-transparent text-gray-500 hover:border-green-300"
-              )}
-            >
-              Active
-            </button>
-            <button
-              type="button"
-              onClick={() => update("is_active", filters.is_active === false ? null : false)}
-              className={cn(
-                "flex-1 p-2 text-[11px] font-bold rounded-lg border transition-all",
-                filters.is_active === false
-                  ? "bg-red-500 border-red-500 text-white"
-                  : "bg-gray-50 dark:bg-slate-800 border-transparent text-gray-500 hover:border-red-300"
-              )}
-            >
-              Inactive
-            </button>
-          </div>
-        </FilterSection>
-      </div>
-    </div>
+            <div className="flex items-center gap-2 border-t border-gray-100 px-5 py-4 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  onReset();
+                  onClose();
+                }}
+                disabled={!hasAppliedDrawerFilters}
+                className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-gray-200 px-4 text-sm font-medium text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-gray-300 dark:hover:bg-slate-800"
+              >
+                <RotateCcw className="h-4 w-4" />
+                {t("houses.filter_reset")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onApply(draft);
+                  onClose();
+                }}
+                className="min-h-11 flex-1 cursor-pointer rounded-lg bg-primary-600 px-6 text-sm font-medium text-white hover:bg-primary-700"
+              >
+                {t("houses.filter_apply")}
+              </button>
+            </div>
+          </motion.aside>
+        </>
+      ) : null}
+    </AnimatePresence>
   );
 }

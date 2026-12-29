@@ -330,6 +330,18 @@ export default function NewStockIssuePage() {
       0
     ) ?? 0;
 
+  const employeeStockTotalDamaged =
+    employeeStock?.products.reduce(
+      (sum, product) => sum + Number(product.damaged || 0),
+      0
+    ) ?? 0;
+
+  const employeeStockTotalReplacement =
+    employeeStock?.products.reduce(
+      (sum, product) => sum + Number(product.replacement || 0),
+      0
+    ) ?? 0;
+
   const employeeStockTotalAmount =
     employeeStock?.products.reduce(
       (sum, product) =>
@@ -737,13 +749,31 @@ export default function NewStockIssuePage() {
             </div>
 
             {employeeStockLoading ? (
-              <div className="space-y-2 animate-pulse">
-                {Array.from({ length: 3 }).map((_, index) => (
-                  <div
-                    key={index}
-                    className="h-11 rounded-xl bg-gray-100 dark:bg-slate-800"
-                  />
-                ))}
+              <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-700">
+                <div className="animate-pulse">
+                  <div className="grid grid-cols-[minmax(0,1fr)_4rem_4rem_4rem_5rem] gap-2 border-b border-gray-200 bg-gray-50 px-2 py-2 dark:border-slate-700 dark:bg-slate-800/60">
+                    {Array.from({ length: 5 }).map((_, index) => (
+                      <div
+                        key={index}
+                        className="h-3 rounded bg-gray-200 dark:bg-slate-700"
+                      />
+                    ))}
+                  </div>
+                  {Array.from({ length: 3 }).map((_, rowIndex) => (
+                    <div
+                      key={rowIndex}
+                      className="grid grid-cols-[minmax(0,1fr)_4rem_4rem_4rem_5rem] items-center gap-2 border-b border-gray-200 px-2 py-2 last:border-b-0 dark:border-slate-700"
+                    >
+                      <div className="h-3 w-32 rounded bg-gray-200 dark:bg-slate-700" />
+                      {Array.from({ length: 4 }).map((_, colIndex) => (
+                        <div
+                          key={colIndex}
+                          className="ml-auto h-3 w-10 rounded bg-gray-100 dark:bg-slate-800"
+                        />
+                      ))}
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : employeeStockError ? (
               <div className="rounded-xl border border-red-100 px-4 py-5 text-center dark:border-red-500/20">
@@ -775,7 +805,13 @@ export default function NewStockIssuePage() {
                         {t("inventory.issues.employee_stock_product")}
                       </th>
                       <th className="border border-gray-200 px-2 py-2 text-right font-semibold text-gray-600 dark:border-slate-700 dark:text-gray-300">
-                        {t("inventory.issues.employee_stock_qty")}
+                        {t("inventory.issues.employee_stock_good")}
+                      </th>
+                      <th className="border border-gray-200 px-2 py-2 text-right font-semibold text-gray-600 dark:border-slate-700 dark:text-gray-300">
+                        {t("inventory.issues.employee_stock_damaged")}
+                      </th>
+                      <th className="border border-gray-200 px-2 py-2 text-right font-semibold text-gray-600 dark:border-slate-700 dark:text-gray-300">
+                        {t("inventory.issues.employee_stock_replacement")}
                       </th>
                       <th className="border border-gray-200 px-2 py-2 text-right font-semibold text-gray-600 dark:border-slate-700 dark:text-gray-300">
                         {t("inventory.issues.employee_stock_amount")}
@@ -799,6 +835,12 @@ export default function NewStockIssuePage() {
                           {Number(product.good || 0).toLocaleString()}
                         </td>
                         <td className="border border-gray-200 px-2 py-1 text-right font-semibold tabular-nums text-gray-900 dark:border-slate-700 dark:text-gray-100">
+                          {Number(product.damaged || 0).toLocaleString()}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 text-right font-semibold tabular-nums text-gray-900 dark:border-slate-700 dark:text-gray-100">
+                          {Number(product.replacement || 0).toLocaleString()}
+                        </td>
+                        <td className="border border-gray-200 px-2 py-1 text-right font-semibold tabular-nums text-gray-900 dark:border-slate-700 dark:text-gray-100">
                           {product.dd_lifting_price != null &&
                           Number(product.dd_lifting_price) > 0
                             ? formatAmount(
@@ -817,6 +859,12 @@ export default function NewStockIssuePage() {
                       </td>
                       <td className="border border-gray-200 px-2 py-2 text-right font-bold tabular-nums text-gray-900 dark:border-slate-700 dark:text-gray-100">
                         {employeeStockTotalQuantity.toLocaleString()}
+                      </td>
+                      <td className="border border-gray-200 px-2 py-2 text-right font-bold tabular-nums text-gray-900 dark:border-slate-700 dark:text-gray-100">
+                        {employeeStockTotalDamaged.toLocaleString()}
+                      </td>
+                      <td className="border border-gray-200 px-2 py-2 text-right font-bold tabular-nums text-gray-900 dark:border-slate-700 dark:text-gray-100">
+                        {employeeStockTotalReplacement.toLocaleString()}
                       </td>
                       <td className="border border-gray-200 px-2 py-2 text-right font-bold tabular-nums text-primary-700 dark:border-slate-700 dark:text-primary-300">
                         {formatAmount(employeeStockTotalAmount)}
