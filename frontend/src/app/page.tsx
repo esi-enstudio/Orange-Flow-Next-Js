@@ -8,19 +8,18 @@ import {
   MapPin, 
   Users, 
   TrendingUp, 
-  ArrowUpRight, 
-  ArrowDownRight,
   ListTodo,
-  Plus,
   ChevronRight,
   Circle,
   CheckCircle2,
   XCircle,
   Clock,
   Building2,
+  LayoutDashboard,
 } from "lucide-react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
+import { PageHeader, SectionHeader, StatCard, Surface } from "@/components/ui/surface";
 import { useLanguage } from "@/i18n/useLanguage";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 
@@ -122,37 +121,37 @@ export default function Dashboard() {
   const activeHouse = houses.find((h) => String(h.id) === selectedHouseId);
 
   const statCards = [
-    { 
-      title: t('dashboard.today_ga'), 
-      value: stats?.today_activations || 0, 
-      icon: TrendingUp, 
-      color: "bg-primary-500", 
-      trend: "-3%", 
-      isUp: false 
+    {
+      title: t('dashboard.today_ga'),
+      value: stats?.today_activations || 0,
+      icon: TrendingUp,
+      tone: "primary" as const,
+      trend: "-3%",
+      isUp: false,
     },
-    { 
-      title: t('dashboard.total_retailers'), 
-      value: stats?.total_retailers || 0, 
-      icon: Store, 
-      color: "bg-blue-500", 
-      trend: "+12%", 
-      isUp: true 
+    {
+      title: t('dashboard.total_retailers'),
+      value: stats?.total_retailers || 0,
+      icon: Store,
+      tone: "emerald" as const,
+      trend: "+12%",
+      isUp: true,
     },
-    { 
-      title: t('dashboard.active_bts'), 
-      value: stats?.total_bts || 0, 
-      icon: MapPin, 
-      color: "bg-green-500", 
-      trend: "+5%", 
-      isUp: true 
+    {
+      title: t('dashboard.active_bts'),
+      value: stats?.total_bts || 0,
+      icon: MapPin,
+      tone: "amber" as const,
+      trend: "+5%",
+      isUp: true,
     },
-    { 
-      title: t('dashboard.employees'), 
-      value: stats?.total_employees || 0, 
-      icon: Users, 
-      color: "bg-purple-500", 
-      trend: "stable", 
-      isUp: true 
+    {
+      title: t('dashboard.employees'),
+      value: stats?.total_employees || 0,
+      icon: Users,
+      tone: "slate" as const,
+      trend: "stable",
+      isUp: true,
     },
   ];
 
@@ -176,107 +175,102 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-8 animate-in fade-in duration-500">
-      {/* Welcome Section */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="flex flex-wrap items-center gap-2 text-2xl font-bold tracking-tight text-gray-900 dark:text-gray-100 transition-colors">
-            {activeHouse ? activeHouse.name : t('dashboard.overview')}
-            {activeHouse?.code && (
-              <span className="rounded-md bg-primary-50 px-2 py-0.5 text-xs font-semibold text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
-                {activeHouse.code}
-              </span>
-            )}
-          </h1>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 transition-colors">
-            {t('dashboard.welcome').replace('{name}', user?.name || t('common.user'))}
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          {houses.length > 1 && (
+      <PageHeader
+        icon={LayoutDashboard}
+        title={activeHouse ? activeHouse.name : t('dashboard.overview')}
+        titleBadge={
+          activeHouse?.code ? (
+            <span className="rounded-md bg-primary-50 px-2 py-0.5 text-xs font-semibold text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
+              {activeHouse.code}
+            </span>
+          ) : undefined
+        }
+        subtitle={t('dashboard.welcome').replace('{name}', user?.name || t('common.user'))}
+        breadcrumbLabel={t('common.breadcrumb_home')}
+        breadcrumbs={[{ label: t('dashboard.overview') }]}
+        actions={
+          houses.length > 1 ? (
             <div className="relative">
-              <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+              <Building2 className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <select
                 value={selectedHouseId}
                 onChange={(e) => setSelectedHouseId(e.target.value)}
-                className="pl-9 pr-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-lg text-sm font-medium text-gray-900 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm outline-none focus:ring-2 focus:ring-primary-500 appearance-none cursor-pointer"
+                className="cursor-pointer appearance-none rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-8 text-sm font-medium text-slate-900 shadow-sm outline-none transition-colors hover:bg-slate-50 focus:ring-2 focus:ring-primary-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
               >
                 {houses.map((h) => (
                   <option key={h.id} value={h.id}>{h.display_name}</option>
                 ))}
               </select>
             </div>
-          )}
-        </div>
-      </div>
+          ) : undefined
+        }
+      />
 
       {/* Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-6">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 md:gap-5">
         {statCards.map((card, i) => (
-          <div key={i} className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm hover:shadow-md transition-all duration-300">
-            <div className="flex justify-between items-start mb-4">
-              <div className={cn("p-3 rounded-xl text-white shadow-lg", card.color)}>
-                <card.icon className="w-6 h-6" />
-              </div>
-              <div className={cn(
-                "flex items-center gap-1 text-xs font-bold px-2 py-1 rounded-full",
-                card.isUp ? "bg-green-50 dark:bg-green-500/10 text-green-600 dark:text-green-400" : "bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400"
-              )}>
-                {card.trend !== "stable" && (card.isUp ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />)}
-                {card.trend}
-              </div>
-            </div>
-            <div>
-              <p className="text-sm font-medium text-gray-500 dark:text-gray-400 transition-colors">{card.title}</p>
-              <h3 className="text-2xl font-bold text-gray-900 dark:text-gray-100 mt-1 transition-colors">{card.value.toLocaleString()}</h3>
-              {(card.title === t('dashboard.total_retailers') || card.title === t('dashboard.employees')) && (
-                <div className="flex items-center gap-4 mt-2 pt-2 border-t border-gray-100 dark:border-slate-800">
-                  <span className="flex items-center gap-1.5 text-sm font-semibold text-green-600 dark:text-green-400">
-                    <CheckCircle2 className="w-4 h-4" />
+          <StatCard
+            key={i}
+            label={card.title}
+            value={card.value.toLocaleString()}
+            icon={card.icon}
+            tone={card.tone}
+            trend={
+              card.trend !== "stable"
+                ? { label: card.trend, positive: card.isUp }
+                : undefined
+            }
+            footer={
+              card.title === t('dashboard.total_retailers') || card.title === t('dashboard.employees') ? (
+                <>
+                  <span className="flex items-center gap-1.5 text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+                    <CheckCircle2 className="h-4 w-4" />
                     {card.title === t('dashboard.total_retailers') ? (stats?.active_retailers?.toLocaleString() || 0) : (stats?.active_employees?.toLocaleString() || 0)}
                   </span>
-                  <span className="flex items-center gap-1.5 text-sm font-semibold text-red-600 dark:text-red-400">
-                    <XCircle className="w-4 h-4" />
+                  <span className="flex items-center gap-1.5 text-sm font-semibold text-rose-600 dark:text-rose-400">
+                    <XCircle className="h-4 w-4" />
                     {card.title === t('dashboard.total_retailers') ? (stats?.inactive_retailers?.toLocaleString() || 0) : (stats?.inactive_employees?.toLocaleString() || 0)}
                   </span>
+                </>
+              ) : card.title === t('dashboard.today_ga') && stats?.product_breakdown && Object.keys(stats.product_breakdown).length > 0 ? (
+                <div className="grid w-full grid-cols-2 gap-x-4 gap-y-1">
+                  {Object.entries(stats.product_breakdown).map(([code, count]) => (
+                    <div key={code} className="flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      <span>{code}</span>
+                      <span className="num font-bold text-slate-900 dark:text-slate-100">{count}</span>
+                    </div>
+                  ))}
                 </div>
-              )}
-              {card.title === t('dashboard.today_ga') && stats?.product_breakdown && Object.keys(stats.product_breakdown).length > 0 && (
-                <div className="mt-2 pt-2 border-t border-gray-100 dark:border-slate-800">
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-                    {Object.entries(stats.product_breakdown).map(([code, count]) => (
-                      <div key={code} className="flex items-center justify-between font-medium text-gray-700 dark:text-gray-300" style={{fontSize: '0.6rem'}}>
-                        <span>{code}</span>
-                        <span className="font-bold text-gray-900 dark:text-gray-100">{count}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+              ) : undefined
+            }
+          />
         ))}
       </div>
 
       {/* To-Do Widget */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm overflow-hidden transition-colors duration-300">
-          <div className="p-6 border-b border-gray-50 dark:border-slate-800 flex items-center justify-between">
-            <h2 className="font-bold text-lg flex items-center gap-2 dark:text-gray-100">
-              <ListTodo className="w-5 h-5 text-primary-600 dark:text-primary-400" />
-              {t('todos.my_tasks')}
-              {pendingTodos.length > 0 && (
-                <span className="text-xs font-bold bg-primary-50 dark:bg-primary-500/10 text-primary-600 dark:text-primary-400 px-2 py-0.5 rounded-full">
-                  {pendingTodos.length}
-                </span>
-              )}
-            </h2>
-            <Link
-              href="/todos"
-              className="text-primary-600 dark:text-primary-400 text-sm font-semibold flex items-center gap-1 hover:underline"
-            >
-              {t('dashboard.view_all')} <ChevronRight className="w-4 h-4" />
-            </Link>
-          </div>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+        <Surface className="lg:col-span-2">
+          <SectionHeader
+            icon={ListTodo}
+            title={
+              <span className="flex items-center gap-2">
+                {t('todos.my_tasks')}
+                {pendingTodos.length > 0 && (
+                  <span className="rounded-full bg-primary-50 px-2 py-0.5 text-xs font-bold text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
+                    {pendingTodos.length}
+                  </span>
+                )}
+              </span>
+            }
+            action={
+              <Link
+                href="/todos"
+                className="flex items-center gap-1 text-sm font-semibold text-primary-600 hover:underline dark:text-primary-400"
+              >
+                {t('dashboard.view_all')} <ChevronRight className="h-4 w-4" />
+              </Link>
+            }
+          />
           <div className="divide-y divide-gray-50 dark:divide-slate-800">
             {todos.length === 0 && (
               <div className="p-8 text-center text-sm text-gray-400 dark:text-gray-500">
@@ -322,17 +316,12 @@ export default function Dashboard() {
               </div>
             ))}
           </div>
-        </div>
+        </Surface>
 
         {/* Quick Add / Summary */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm flex flex-col transition-colors duration-300">
-          <div className="p-6 border-b border-gray-50 dark:border-slate-800">
-            <h2 className="font-bold text-lg flex items-center gap-2 dark:text-gray-100">
-              <Clock className="w-5 h-5 text-primary-600 dark:text-primary-400" />
-              {t('todos.summary')}
-            </h2>
-          </div>
-          <div className="p-6 space-y-4 flex-1">
+        <Surface className="flex flex-col">
+          <SectionHeader icon={Clock} title={t('todos.summary')} />
+          <div className="flex-1 space-y-4 p-6">
             <div className="flex justify-between items-center">
               <span className="text-sm text-gray-500 dark:text-gray-400">{t('todos.total')}</span>
               <span className="text-lg font-bold text-gray-900 dark:text-gray-100">{todos.length}</span>
@@ -343,22 +332,17 @@ export default function Dashboard() {
             </div>
             <div className="flex justify-between items-center">
               <span className="text-sm text-gray-500 dark:text-gray-400">{t('todos.completed')}</span>
-              <span className="text-lg font-bold text-green-500">{todos.length - pendingTodos.length}</span>
+              <span className="num text-lg font-bold text-emerald-500">{todos.length - pendingTodos.length}</span>
             </div>
           </div>
-        </div>
+        </Surface>
       </div>
 
       {/* Daily Activations Chart */}
       {dailyData.length > 0 && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm p-6 transition-colors duration-300">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="font-bold text-lg flex items-center gap-2 dark:text-gray-100">
-              <TrendingUp className="w-5 h-5 text-primary-600 dark:text-primary-400" />
-              Daily Activations (Running Month)
-            </h2>
-          </div>
-          <div className="h-64">
+        <Surface>
+          <SectionHeader icon={TrendingUp} title={t('dashboard.activations_chart')} />
+          <div className="h-64 p-6">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={dailyData} margin={{ top: 5, right: 5, left: -20, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke={isDark ? "#334155" : "#e5e7eb"} />
@@ -382,11 +366,11 @@ export default function Dashboard() {
                   }}
                   labelFormatter={(val: any) => new Date(String(val)).toLocaleDateString("en", { weekday: "short", month: "short", day: "numeric" })}
                 />
-                <Bar dataKey="count" radius={[6, 6, 0, 0]} fill="#f97316" maxBarSize={40} />
+                <Bar dataKey="count" radius={[6, 6, 0, 0]} fill="var(--clr-primary-600)" maxBarSize={40} />
               </BarChart>
             </ResponsiveContainer>
           </div>
-        </div>
+        </Surface>
       )}
     </div>
   );

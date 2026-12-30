@@ -31,6 +31,7 @@ import PageGuideModal from "@/components/PageGuideModal";
 import { useLanguage } from "@/i18n/useLanguage";
 import EntitySelector from "@/app/zoom-in/_components/EntitySelector";
 import { houseHeaders } from "@/app/retailers/retailer-marking/types";
+import { PageHeader, Surface } from "@/components/ui/surface";
 
 interface Retailer {
   id: number;
@@ -521,21 +522,22 @@ export default function RetailersPage() {
   }));
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">{t('retailers.title')}</h1>
-            <PageGuideModal pageKey="retailers" />
-          </div>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 transition-colors">{t('retailers.description')}</p>
-        </div>
-        <div className="flex flex-wrap gap-3">
+    <div className="w-full min-w-0 space-y-5 animate-in fade-in duration-500">
+      <PageHeader
+        icon={Store}
+        title={t('retailers.title')}
+        subtitle={t('retailers.description')}
+        breadcrumbLabel={t('common.breadcrumb_home')}
+        breadcrumbs={[{ label: t('retailers.title') }]}
+        guide={<PageGuideModal pageKey="retailers" />}
+        actions={
+          <>
+            <div className="flex flex-wrap gap-2">
           <input type="file" ref={fileInputRef} onChange={handleFileChange} className="hidden" accept=".xlsx, .xls" />
           <button
             onClick={handleImportClick}
             disabled={isImporting}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-gray-200 rounded-lg text-sm font-bold hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-gray-200 rounded-xl text-sm font-bold hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             {isImporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
             {t('retailers.import_list')}
@@ -543,7 +545,7 @@ export default function RetailersPage() {
           <button
             onClick={handleDmsRetailerListExport}
             disabled={!hasPermission("retailers.sync") || isExporting}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-gray-200 rounded-lg text-sm font-bold hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm cursor-pointer disabled:cursor-not-allowed"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-gray-200 rounded-xl text-sm font-bold hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm cursor-pointer disabled:cursor-not-allowed"
           >
             {isExporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
             {t('retailers.dms_export')}
@@ -551,13 +553,15 @@ export default function RetailersPage() {
           <button
             onClick={handleExport}
             disabled={isExporting}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-gray-200 rounded-lg text-sm font-bold hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-gray-200 rounded-xl text-sm font-bold hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             {isExporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
             {t('retailers.export_list')}
           </button>
-        </div>
-      </div>
+            </div>
+          </>
+        }
+      />
 
       {isImporting && (
         <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-primary-100 dark:border-primary-500/20 shadow-xl animate-in slide-in-from-top-4 duration-300">
@@ -575,15 +579,15 @@ export default function RetailersPage() {
           </div>
           <div className="w-full h-2 bg-gray-100 dark:bg-slate-800 rounded-full overflow-hidden">
             <div
-              className="h-full bg-primary-500 transition-all duration-500 ease-out shadow-[0_0_10px_rgba(249,115,22,0.5)]"
+              className="h-full bg-primary-500 transition-all duration-500 ease-out shadow-[0_0_10px_rgba(79,70,229,0.45)]"
               style={{ width: `${importProgress}%` }}
             />
           </div>
         </div>
       )}
 
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm overflow-hidden transition-colors duration-300">
-        <div className="p-4 border-b border-gray-50 dark:border-slate-800">
+      <Surface>
+        <div className="border-b border-slate-100 p-4 dark:border-slate-800">
           <div className="flex flex-row gap-2 md:gap-4 justify-between items-center">
             <div className="flex items-center gap-2 min-w-0">
               <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t('retailers.title')}</h2>
@@ -836,7 +840,7 @@ export default function RetailersPage() {
             </div>
           </>
         )}
-      </div>
+      </Surface>
 
       {viewingRetailer && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm animate-in fade-in duration-200">

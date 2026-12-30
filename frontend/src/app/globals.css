@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
+  --font-sans: "Inter", "Hind Siliguri", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -46,7 +46,7 @@
   --card-foreground: #0f172a;
   --popover: #ffffff;
   --popover-foreground: #0f172a;
-  --primary: #7c3aed;
+  --primary: #4f46e5;
   --primary-foreground: #ffffff;
   --secondary: #f1f5f9;
   --secondary-foreground: #1e293b;
@@ -58,13 +58,28 @@
   --destructive-foreground: #ffffff;
   --border: #e2e8f0;
   --input: #e2e8f0;
-  --ring: #7c3aed;
+  --ring: #6366f1;
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
   --chart-4: oklch(0.828 0.189 84.429);
   --chart-5: oklch(0.769 0.188 70.08);
 
+  /* Brand palette — matches the V1.2 design reference (indigo). */
+  --clr-primary-50: #eef2ff;
+  --clr-primary-100: #e0e7ff;
+  --clr-primary-200: #c7d2fe;
+  --clr-primary-300: #a5b4fc;
+  --clr-primary-400: #818cf8;
+  --clr-primary-500: #6366f1;
+  --clr-primary-600: #4f46e5;
+  --clr-primary-700: #4338ca;
+  --clr-primary-800: #3730a3;
+  --clr-primary-900: #312e81;
+}
+
+/* Violet keeps the previous default palette when the user picks it in Settings. */
+[data-primary="violet"] {
   --clr-primary-50: #f5f3ff;
   --clr-primary-100: #ede9fe;
   --clr-primary-200: #ddd6fe;
@@ -75,6 +90,8 @@
   --clr-primary-700: #6d28d9;
   --clr-primary-800: #5b21b6;
   --clr-primary-900: #4c1d95;
+  --primary: #7c3aed;
+  --ring: #8b5cf6;
 }
 
 [data-primary="blue"] {
@@ -159,7 +176,7 @@
   --card-foreground: #f8fafc;
   --popover: #1e293b;
   --popover-foreground: #f8fafc;
-  --primary: #a78bfa;
+  --primary: #818cf8;
   --primary-foreground: #020617;
   --secondary: #1e293b;
   --secondary-foreground: #f8fafc;
@@ -176,6 +193,12 @@
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
+}
+
+.dark[data-primary="violet"] {
+  --primary: #a78bfa;
+  --primary-foreground: #020617;
+  --ring: #8b5cf6;
 }
 
 .dark[data-primary="blue"] {
@@ -216,6 +239,7 @@
   body {
     background-color: var(--background);
     color: var(--foreground);
+    font-family: var(--font-sans);
     @apply antialiased;
   }
 
@@ -266,6 +290,11 @@
   .dark .sidebar-scrollbar:hover::-webkit-scrollbar-thumb { background: #475569; }
 }
 
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;
@@ -273,6 +302,11 @@
 }
 
 @layer utilities {
+  /* Tabular, monospace-free figures for money and quantity values. */
+  .num { font-variant-numeric: tabular-nums; }
+
+  .fade-in { animation: fade-in 0.3s ease-out; }
+
   .scrollbar-hide::-webkit-scrollbar { display: none; }
   .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
 

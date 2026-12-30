@@ -121,7 +121,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#f97316",
+  themeColor: "#4f46e5",
 };
 
 export default async function RootLayout({
@@ -134,6 +134,14 @@ export default async function RootLayout({
 
   return (
     <html lang={lang} suppressHydrationWarning>
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link
+          rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap"
+        />
+      </head>
       <body suppressHydrationWarning className="antialiased text-gray-900 dark:text-gray-100">
         <PWARegister />
         {process.env.NODE_ENV === "development" ? (

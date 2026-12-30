@@ -2,6 +2,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
 export const PRIMARY_COLORS = [
+  { id: "indigo", label: "Indigo", hex: "#4f46e5" },
   { id: "violet", label: "Violet", hex: "#7c3aed" },
   { id: "blue", label: "Blue", hex: "#2563eb" },
   { id: "emerald", label: "Emerald", hex: "#059669" },
@@ -20,7 +21,7 @@ interface ColorContextValue {
 const ColorContext = createContext<ColorContextValue | undefined>(undefined);
 
 export function ColorProvider({ children }: { children: ReactNode }) {
-  const [primaryColor, setPrimaryColorState] = useState<PrimaryColor>("violet");
+  const [primaryColor, setPrimaryColorState] = useState<PrimaryColor>("indigo");
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {

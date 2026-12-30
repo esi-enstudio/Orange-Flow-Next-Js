@@ -35,6 +35,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
+import { PageHeader } from "@/components/ui/surface";
 import { InventoryStatusBadge } from "@/components/inventory/InventoryStatusBadge";
 import { apiError, formatDate, houseHeaders } from "@/components/inventory/helpers";
 import { money } from "@/components/finance/ui";
@@ -308,52 +309,17 @@ export default function DailySalesPage() {
 
   return (
     <div className="w-full min-w-0 space-y-3 pb-12 sm:space-y-6">
-      <header className="border-b border-gray-200 pb-4 dark:border-slate-800">
-        <nav
-          aria-label={t("field_sales.common.breadcrumb_label")}
-          className="-mt-2 mb-4 text-[13px]"
-        >
-          <ol className="flex flex-wrap items-center gap-1.5 text-gray-500 dark:text-gray-400">
-            <li>
-              <Link
-                href="/"
-                className="inline-flex items-center gap-1.5 transition-colors hover:text-gray-700 dark:hover:text-gray-200"
-              >
-                <Home aria-hidden="true" className="size-4" />
-                {t("field_sales.common.breadcrumb_home")}
-              </Link>
-            </li>
-            <li aria-hidden="true">
-              <ChevronRight className="size-3.5" />
-            </li>
-            <li>{t("nav.field_sales")}</li>
-            <li aria-hidden="true">
-              <ChevronRight className="size-3.5" />
-            </li>
-            <li aria-current="page" className="font-medium text-gray-700 dark:text-gray-300">
-              {t("field_sales.daily.title")}
-            </li>
-          </ol>
-        </nav>
-
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="flex items-start gap-3">
-            <div className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
-              <ClipboardList aria-hidden="true" className="size-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-xl font-bold text-gray-900 dark:text-gray-100 sm:text-2xl">
-                  {t("field_sales.daily.title")}
-                </h1>
-                <PageGuideModal pageKey="field_sales.daily" />
-              </div>
-              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                {t("field_sales.daily.description")}
-              </p>
-            </div>
-          </div>
-
+      <PageHeader
+        icon={ClipboardList}
+        title={t("field_sales.daily.title")}
+        subtitle={t("field_sales.daily.description")}
+        breadcrumbLabel={t("field_sales.common.breadcrumb_home")}
+        breadcrumbs={[
+          { label: t("nav.field_sales") },
+          { label: t("field_sales.daily.title") },
+        ]}
+        guide={<PageGuideModal pageKey="field_sales.daily" />}
+        actions={
           <div className="flex w-full items-center gap-2 sm:w-auto sm:shrink-0">
             <button
               onClick={fetchSales}
@@ -379,8 +345,8 @@ export default function DailySalesPage() {
               </button>
             ) : null}
           </div>
-        </div>
-      </header>
+        }
+      />
 
       {!houseId ? (
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-500/10 dark:text-amber-200">

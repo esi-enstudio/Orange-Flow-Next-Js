@@ -3,6 +3,7 @@ export type Language = 'en' | 'bn';
 export const translations = {
   en: {
     common: {
+      breadcrumb_home: "Home",
       fullscreen: {
         focus_on: "Focus mode on",
         focus_off: "Focus mode off",
@@ -681,6 +682,7 @@ export const translations = {
       active: "Active",
       activity_feed: "Activity Feed",
       see_all: "See all activity",
+      activations_chart: "Daily Activations (Running Month)",
     },
     todos: {
       title: "To-Do List",
@@ -7557,6 +7559,7 @@ export const translations = {
   },
   bn: {
     common: {
+      breadcrumb_home: "হোম",
       fullscreen: {
         focus_on: "ফোকাস মোড চালু",
         focus_off: "ফোকাস মোড বন্দ",
@@ -8229,6 +8232,7 @@ employees: "Employees",
       active: "Active",
       activity_feed: "Activity Feed",
       see_all: "See All Activity",
+      activations_chart: "দৈনিক অ্যাক্টিভেশন (চলমান মাস)",
     },
     todos: {
       title: "To-Do List",

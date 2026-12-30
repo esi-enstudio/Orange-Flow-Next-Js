@@ -76,7 +76,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
               {brand.logo ? (
                 <Image src={brand.logo} alt="" width={32} height={32} unoptimized className="h-8 w-8 shrink-0 rounded-lg object-cover" />
               ) : (
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-orange-500 shadow-lg shadow-orange-200 dark:shadow-none">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary-600 shadow-lg shadow-primary-200 dark:shadow-none">
                   <span className="text-lg font-bold text-white">{brand.app_name.charAt(0)}</span>
                 </div>
               )}
@@ -98,7 +98,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
 
           <div className="flex flex-shrink-0 items-center gap-2 sm:gap-3">
             <div className="hidden md:flex items-center gap-3">
-               <Link href="/sync" className="p-2 text-gray-400 hover:text-purple-500 hover:bg-purple-50 dark:hover:bg-purple-500/10 rounded-xl transition-all" title="DMS Sync">
+               <Link href="/sync" className="p-2 text-gray-400 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-primary-500/10 rounded-xl transition-all" title="DMS Sync">
                  <CloudDownload className="w-5 h-5" />
                </Link>
                 <LanguageSwitcher />

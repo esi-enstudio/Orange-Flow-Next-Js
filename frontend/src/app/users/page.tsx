@@ -43,6 +43,7 @@ import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import UserMasterFilter, { defaultFilters } from "@/components/users/UserMasterFilter";
 import type { User, Role, House, UserFilters } from "@/types/user";
+import { PageHeader, Surface } from "@/components/ui/surface";
 
 export default function UsersPage() {
   const { selectedHouse, hasPermission, loading: authLoading } = useAuth();
@@ -396,19 +397,20 @@ export default function UsersPage() {
   }
 
   return (
-    <div className="-mx-2 -mt-2 sm:mx-0 sm:mt-0 space-y-3 sm:space-y-6 animate-in fade-in duration-500">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">{t('users.title')}</h1>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 transition-colors">{t('users.description')}</p>
-        </div>
-        <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:gap-3">
+    <div className="w-full min-w-0 space-y-3 sm:space-y-6 animate-in fade-in duration-500">
+      <PageHeader
+        icon={Users}
+        title={t('users.title')}
+        subtitle={t('users.description')}
+        breadcrumbLabel={t('common.breadcrumb_home')}
+        breadcrumbs={[{ label: t('users.title') }]}
+        actions={
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:gap-2">
           {hasPermission("users.export") && (
             <button 
               onClick={handleExport}
               disabled={isExporting}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-gray-200 rounded-lg text-sm font-bold hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-gray-200 rounded-xl text-sm font-bold hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
             >
               {isExporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
               {t('users.export_list')}
@@ -420,7 +422,7 @@ export default function UsersPage() {
               <button 
                 onClick={handleImportClick}
                 disabled={isImporting}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-gray-200 rounded-lg text-sm font-bold hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-gray-200 rounded-xl text-sm font-bold hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
               >
                 {isImporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
                 {t('users.import_list')}
@@ -430,14 +432,15 @@ export default function UsersPage() {
           {hasPermission("users.create") && (
             <button 
               onClick={openAddModal}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg text-sm font-bold hover:bg-primary-700 transition-colors shadow-lg shadow-primary-200 dark:shadow-none cursor-pointer"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-xl text-sm font-bold hover:bg-primary-700 transition-colors shadow-lg shadow-primary-200 dark:shadow-none cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               {t('users.add_new')}
             </button>
           )}
-        </div>
-      </div>
+          </div>
+        }
+      />
 
       {/* Import Progress & Results */}
       {isImporting && (
@@ -465,7 +468,7 @@ export default function UsersPage() {
             
             <div className="w-full h-2 bg-gray-100 dark:bg-slate-800 rounded-full overflow-hidden mb-4">
                 <div 
-                    className="h-full bg-primary-500 transition-all duration-500 ease-out shadow-[0_0_10px_rgba(249,115,22,0.5)]" 
+                    className="h-full bg-primary-500 transition-all duration-500 ease-out shadow-[0_0_10px_rgba(79,70,229,0.45)]" 
                     style={{ width: `${importProgress}%` }}
                 />
             </div>
@@ -487,9 +490,9 @@ export default function UsersPage() {
 
       {/* Stats Summary */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 md:gap-6">
-        <StatCard title={t('users.total_users')} value={users.length} icon={Users} color="bg-blue-500" />
-        <StatCard title={t('users.active_users')} value={users.filter(u => u.status === "Active").length} icon={UserCheck} color="bg-green-500" />
-        <StatCard title={t('users.system_roles')} value={roles.length} icon={Shield} color="bg-purple-500" />
+        <StatCard title={t('users.total_users')} value={users.length} icon={Users} tone="primary" />
+        <StatCard title={t('users.active_users')} value={users.filter(u => u.status === "Active").length} icon={UserCheck} tone="emerald" />
+        <StatCard title={t('users.system_roles')} value={roles.length} icon={Shield} tone="amber" />
       </div>
 
       {/* DataTable Container */}
@@ -510,8 +513,8 @@ export default function UsersPage() {
           </>
         )}
 
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm overflow-hidden transition-colors duration-300">
-        <div className="p-3 sm:p-4 border-b border-gray-50 dark:border-slate-800 flex items-center gap-2 sm:gap-3">
+      <Surface>
+        <div className="flex items-center gap-2 border-b border-slate-100 p-3 sm:gap-3 sm:p-4 dark:border-slate-800">
           <button
             onClick={() => setShowFilters(!showFilters)}
             className={cn(
@@ -743,7 +746,7 @@ export default function UsersPage() {
             </div>
           </>
         )}
-      </div>
+      </Surface>
       </div>
 
       {/* User Add/Edit Modal */}
@@ -899,15 +902,21 @@ export default function UsersPage() {
 }
 
 // Stats Card Component
-function StatCard({ title, value, icon: Icon, color }: any) {
+function StatCard({ title, value, icon: Icon, tone = "primary" }: any) {
+  const tileTone =
+    tone === "emerald"
+      ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400"
+      : tone === "amber"
+        ? "bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400"
+        : "bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400";
   return (
-    <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-gray-100 dark:border-slate-800 shadow-sm flex items-center gap-4 transition-all hover:shadow-md">
-      <div className={cn("p-3 rounded-xl text-white shadow-lg", color)}>
-        <Icon className="w-6 h-6" />
+    <div className="flex items-center gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition-all hover:shadow-md sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+      <div className={cn("flex h-11 w-11 shrink-0 items-center justify-center rounded-xl", tileTone)}>
+        <Icon className="h-5 w-5" />
       </div>
-      <div>
-        <p className="text-xs text-gray-500 dark:text-gray-400 font-bold uppercase tracking-widest">{title}</p>
-        <p className="text-2xl font-black text-gray-900 dark:text-gray-100">{value}</p>
+      <div className="min-w-0">
+        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{title}</p>
+        <p className="num text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">{value}</p>
       </div>
     </div>
   );

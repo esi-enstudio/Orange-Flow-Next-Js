@@ -22,6 +22,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
+import { PageHeader } from "@/components/ui/surface";
 import { HouseSwitcher } from "@/components/houses/HouseSwitcher";
 import { Switch } from "@/components/ui/Switch";
 import { apiError, houseHeaders } from "@/components/inventory/helpers";
@@ -555,56 +556,29 @@ export default function MotherStockPage() {
 
   return (
     <div className="w-full min-w-0 space-y-3 sm:space-y-5">
-      <header className="space-y-3 pb-3 border-b border-gray-100 dark:border-slate-800">
-        <nav
-          aria-label={t("inventory.common.breadcrumb_label")}
-          className="text-xs text-gray-500 dark:text-gray-400"
-        >
-          <ol className="flex flex-wrap items-center gap-1.5">
-            <li>
-              <Link href="/" className="inline-flex items-center gap-1 transition-colors hover:text-gray-700 dark:hover:text-gray-200">
-                <Home aria-hidden="true" className="w-3.5 h-3.5" />
-                {t("inventory.common.breadcrumb_home")}
-              </Link>
-            </li>
-            <li aria-hidden="true"><ChevronRight className="w-3.5 h-3.5" /></li>
-            <li>{t("nav.inventory")}</li>
-            <li aria-hidden="true"><ChevronRight className="w-3.5 h-3.5" /></li>
-            <li aria-current="page" className="font-medium text-gray-700 dark:text-gray-200">
-              {t("inventory.mother_stock.title")}
-            </li>
-          </ol>
-        </nav>
-
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="flex items-start gap-2 sm:gap-3 min-w-0 flex-1">
-            <div className="w-10 h-10 rounded-xl bg-green-100 dark:bg-green-500/20 flex items-center justify-center shrink-0">
-              <Warehouse className="w-5 h-5 text-green-600" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 min-w-0">
-                <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-gray-100 truncate">
-                  {t("inventory.mother_stock.title")}
-                </h1>
-                <PageGuideModal pageKey="inventory.mother_stock" />
-              </div>
-              <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-0.5">
-                {t("inventory.mother_stock.description")}
-              </p>
-            </div>
-          </div>
-          {hasMultipleHouses ? (
+      <PageHeader
+        icon={Warehouse}
+        title={t("inventory.mother_stock.title")}
+        subtitle={t("inventory.mother_stock.description")}
+        breadcrumbLabel={t("inventory.common.breadcrumb_home")}
+        breadcrumbs={[
+          { label: t("nav.inventory") },
+          { label: t("inventory.mother_stock.title") },
+        ]}
+        guide={<PageGuideModal pageKey="inventory.mother_stock" />}
+        actions={
+          hasMultipleHouses ? (
             <div className="flex shrink-0 items-center justify-end">
-              <div className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 rounded-xl border border-gray-200 bg-white pl-3 pr-1 dark:border-slate-800 dark:bg-slate-900">
-                <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
+              <div className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 rounded-xl border border-slate-200 bg-white pl-3 pr-1 dark:border-slate-800 dark:bg-slate-900">
+                <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
                   {t("common.house_switcher_label")}
                 </span>
                 <HouseSwitcher />
               </div>
             </div>
-          ) : null}
-        </div>
-      </header>
+          ) : undefined
+        }
+      />
 
       {!houseId ? (
         <div className="rounded-2xl border border-amber-200 dark:border-amber-700 bg-amber-50 dark:bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-200">

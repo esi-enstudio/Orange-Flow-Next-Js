@@ -20,6 +20,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/useLanguage";
 import { AccessDenied } from "@/components/ui/AccessDenied";
 import PageGuideModal from "@/components/PageGuideModal";
+import { PageHeader } from "@/components/ui/surface";
 import {
   EmptyState,
   Field,
@@ -242,23 +243,19 @@ export default function CashbookPage() {
   if (!hasPermission("finance.view")) return <AccessDenied />;
 
   return (
-    <div className="p-4 sm:p-6 space-y-5">
-      <div className="flex items-start gap-3 flex-wrap">
-        <div className="p-2.5 bg-violet-100 dark:bg-violet-500/20 rounded-xl">
-          <Wallet className="w-5 h-5 text-violet-600 dark:text-violet-300" />
-        </div>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-xl font-bold text-gray-900 dark:text-gray-100">
-              {t("finance.cashbook.title")}
-            </h1>
-            <PageGuideModal pageKey="finance.cashbook" />
-          </div>
-          <p className="text-sm text-gray-500 dark:text-gray-400">
-            {t("finance.cashbook.description")}
-          </p>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
+    <div className="w-full min-w-0 space-y-5 pb-12">
+      <PageHeader
+        icon={Wallet}
+        title={t("finance.cashbook.title")}
+        subtitle={t("finance.cashbook.description")}
+        breadcrumbLabel={t("common.breadcrumb_home")}
+        breadcrumbs={[
+          { label: t("nav.finance") },
+          { label: t("finance.cashbook.title") },
+        ]}
+        guide={<PageGuideModal pageKey="finance.cashbook" />}
+        actions={
+          <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={() => fetchBook(true)}
@@ -285,8 +282,9 @@ export default function CashbookPage() {
               {t("finance.cashbook.new_entry")}
             </button>
           ) : null}
-        </div>
-      </div>
+          </div>
+        }
+      />
 
       {!houseId ? (
         <div className="rounded-2xl border border-amber-200 dark:border-amber-700 bg-amber-50 dark:bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-200">
