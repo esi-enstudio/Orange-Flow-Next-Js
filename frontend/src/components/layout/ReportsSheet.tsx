@@ -13,7 +13,6 @@ import type { LucideIcon } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useLanguage } from "@/i18n/useLanguage";
 import { useAuth } from "@/context/AuthContext";
-import { useEntitlements } from "@/context/EntitlementsContext";
 
 type ReportLink = {
   title: string;
@@ -52,10 +51,9 @@ export function ReportsSheet({ open, onClose }: ReportsSheetProps) {
   const pathname = usePathname();
   const { t } = useLanguage();
   const { hasPermission } = useAuth();
-  const { hasModule, hasPage } = useEntitlements();
 
   const visibleItems = reportItems.filter(item => {
-    if (!hasModule(item.moduleKey || "reports") || !hasPage(item.href)) return false;
+
     if (item.permissions && item.permissions.length > 0) {
       return item.permissions.some(p => hasPermission(p));
     }

@@ -21,7 +21,6 @@ from app.models.sim_issue import SimIssue
 from app.models.house_target import HouseTarget
 from app.models.supervisor_target import SupervisorTarget
 from app.models.rso_target import RSOTarget
-from app.models.subscription import SubscriptionPackage, HouseSubscription
 from app.models.mela import Mela, MelaEligibleBTS
 from app.models.product import Product, ProductCodeHistory
 from app.models.lifting import LiftingRecord, LiftingProduct
@@ -81,10 +80,6 @@ from app.models.whatsapp_delivery_log import WhatsAppDeliveryLog
 from app.models.whatsapp_contact import WhatsAppContact
 from app.models.whatsapp_connection import WhatsappConnection, whatsapp_connection_houses
 from app.models.telegram_bot import TelegramBot, telegram_bot_houses
-from app.models.invoice import Invoice
-from app.models.payment import Payment, Refund
-from app.models.payment_method import PaymentMethod
-from app.models.subscription_change_log import SubscriptionChangeLog
 from app.models.database_backup import DatabaseBackup
 from app.models.restore_point import RestorePoint
 from app.models.notification import Notification

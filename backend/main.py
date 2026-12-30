@@ -88,7 +88,6 @@ from app.services.db_service import init_db
 from app.core.automation_engine import engine
 from app.core.automation_lock import automation_locks
 from app.routers import admin_controller, admin_setup_controller
-from app.middleware.plan_module_guard import PlanModuleGuard
 
 # --- Routers ---
 from app.routers.auth import router as auth_router
@@ -145,11 +144,7 @@ from app.routers.ga_query import router as ga_query_router
 from app.routers.report_builder import router as report_builder_router
 from app.routers.otp import router as otp_router
 from app.routers.system_logs import router as system_logs_router
-from app.routers.plans import router as plans_router
-from app.routers.subscriptions import router as subscriptions_router
-from app.routers.billing import router as billing_router
 from app.routers.notifications import router as notifications_router
-from app.routers.admin_billing import router as admin_billing_router
 from app.routers.deploy import router as deploy_router
 from app.routers.database_backups import router as database_backups_router
 from app.routers.restore_points import router as restore_points_router
@@ -230,11 +225,7 @@ app.include_router(ga_query_router)
 app.include_router(report_builder_router)
 app.include_router(otp_router)
 app.include_router(system_logs_router)
-app.include_router(plans_router)
-app.include_router(subscriptions_router)
-app.include_router(billing_router)
 app.include_router(notifications_router)
-app.include_router(admin_billing_router)
 app.include_router(deploy_router)
 app.include_router(database_backups_router)
 app.include_router(restore_points_router)
@@ -255,10 +246,6 @@ async def security_headers(request: Request, call_next):
     return response
 
 app.add_middleware(BaseHTTPMiddleware, dispatch=security_headers)
-app.add_middleware(PlanModuleGuard)
-# Added after PlanModuleGuard and before CORS so processing order is
-# CORS (outermost, headers on every response) -> MaintenanceGuard -> plan
-# guard -> security headers. The 503 body carries its own security headers.
 from app.middleware.maintenance_guard import MaintenanceGuard  # noqa: E402
 app.add_middleware(MaintenanceGuard)
 app.add_middleware(
@@ -531,8 +518,8 @@ async def main():
             from app.services.db_service import STARTUP_FATAL_ERRORS
             if STARTUP_FATAL_ERRORS:
                 # A security-critical migration failed (e.g. the fail-closed
-                # billing rollout). Serving traffic now would lock tenants out
-                # or leave access policy half-applied. Fail fast, do not retry.
+                # A security-critical migration failed. Serving traffic now would leave
+                # the system half-applied. Fail fast, do not retry.
                 logger.critical(
                     "Refusing to start: %s", "; ".join(STARTUP_FATAL_ERRORS)
                 )
@@ -622,10 +609,6 @@ async def main():
 
         if settings.WA_GATEWAY_ENABLED:
             background_tasks.append(asyncio.create_task(whatsapp_schedule_runner()))
-
-        if settings.BILLING_ENABLED:
-            from app.services.billing_runner import billing_loop
-            background_tasks.append(asyncio.create_task(billing_loop()))
 
         background_tasks.append(asyncio.create_task(system_monitoring_scheduler()))
         background_tasks.append(asyncio.create_task(live_c2c_daily_cleanup_scheduler()))

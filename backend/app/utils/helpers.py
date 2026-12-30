@@ -147,9 +147,8 @@ def get_house_full_profile_text(h):
     def clean(val):
         return str(val) if val and str(val).lower() != 'nan' else "N/A"
     
-    # Status and subscription date formatting
+    # Status formatting
     status = "Active ✅" if h.is_active else "Deactive ❌"
-    sub_date = h.subscription_date.strftime('%d-%m-%Y') if h.subscription_date else "N/A"
 
     return (
         f"🏢 <b>House Profile Details</b>\n"
@@ -174,6 +173,5 @@ def get_house_full_profile_text(h):
         f"🔹 House ID: <code>{clean(h.dms_house_id)}</code>\n\n"
         
         f"<b>📅 Subscription:</b>\n"
-        f"🔹 Expiry: <b>{sub_date}</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━"
     )

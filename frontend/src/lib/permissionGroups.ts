@@ -105,7 +105,6 @@ export function actionKindOf(action: string): PermissionLabels["kind"] {
 }
 
 export function permissionLabel(name: string): string {
-  if (name === "subscription.renew") return "Renew Plan BTN";
 
   const moduleKey = moduleKeyOfPermission(name);
   const action = actionOfPermission(name);
@@ -157,10 +156,7 @@ export const MODULE_DISPLAY_OVERRIDES: Record<string, string> = {
   telegram: "Telegram Bots",
   otp: "OTP Monitor",
   system_logs: "System Logs",
-  subscription: "Subscription",
-  billing: "Billing",
   plans: "Plans",
-  payments: "Payments",
   deploy: "Deploy",
   imports: "Imports",
   settings: "Settings",

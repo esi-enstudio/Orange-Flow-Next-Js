@@ -6,13 +6,11 @@ import { ThemeProvider } from "@/components/ThemeProvider";
 import { AuthProvider } from "@/context/AuthContext";
 import { ColorProvider } from "@/context/ColorContext";
 import { BrandProvider } from "@/context/BrandContext";
-import { EntitlementsProvider } from "@/context/EntitlementsContext";
 import { ModuleAccessGuard } from "@/components/layout/ModuleAccessGuard";
 import { FullscreenProvider } from "@/context/FullscreenContext";
 import { MaintenanceProvider } from "@/context/MaintenanceContext";
 import { MaintenanceGate } from "@/components/layout/MaintenanceGate";
 import { MaintenanceBanner } from "@/components/layout/MaintenanceBanner";
-import { SubscriptionGate } from "@/components/layout/SubscriptionGate";
 import { Toaster } from "react-hot-toast";
 import { Suspense } from "react";
 import PageProgressIndicator from "@/components/ui/PageProgressIndicator";
@@ -161,18 +159,14 @@ export default async function RootLayout({
               <MaintenanceProvider>
               <NetworkStatusNotifier />
               <MaintenanceGate>
-              <EntitlementsProvider>
               <FullscreenProvider>
               <DynamicPageTitle />
-              <SubscriptionGate>
                 <DashboardLayout>
                   <ModuleAccessGuard>
                     {children}
                   </ModuleAccessGuard>
                 </DashboardLayout>
-              </SubscriptionGate>
               </FullscreenProvider>
-              </EntitlementsProvider>
               </MaintenanceGate>
               <MaintenanceBanner />
               <Toaster position="top-center" reverseOrder={false} />

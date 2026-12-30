@@ -38,12 +38,7 @@ class House(Base):
     dms_pass = Column(String, nullable=True)
     dms_house_id = Column(String, nullable=True)
 
-    subscription_date = Column(DateTime)
     is_active = Column(Boolean, default=True, nullable=False)
-    # True when the billing lifecycle auto-deactivated this house (expired
-    # plan). Distinguishes automatic locks from manual admin deactivation so a
-    # renewal only re-enables houses that were locked by billing.
-    deactivated_for_billing = Column(Boolean, default=False, nullable=False)
     is_sync_enabled = Column(Boolean, default=False, nullable=False)
     is_live_sync_enabled = Column(Boolean, default=False, nullable=False)
     # Show the PULL badge next to iTopUp on this house's lifting records.
@@ -78,7 +73,6 @@ class House(Base):
     
     retailers = relationship("Retailer", back_populates="house")
     documents = relationship("HouseDocument", back_populates="house")
-    subscriptions = relationship("HouseSubscription", back_populates="house", order_by="desc(HouseSubscription.end_date)")
 
     @property
     def display_name(self):

@@ -50,7 +50,6 @@ interface NotificationsState {
 
 // Nav routes whose sidebar entry shows the unread count as a badge.
 export const SIDEBAR_BADGE_ROUTES: Record<string, true> = {
-  "/admin/payments": true,
 };
 
 const NotificationsContext = createContext<NotificationsState | undefined>(undefined);

@@ -8,8 +8,6 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file='.env', env_file_encoding='utf-8', extra='ignore')
 
     # Runtime environment: development | staging | production (prod accepted).
-    # Drives safety rails for security-critical billing flags — see
-    # `_enforce_billing_safety` below.
     ENVIRONMENT: str = "development"
 
     # Note: Telegram Bot settings are deprecated for web-only mode
@@ -85,40 +83,6 @@ class Settings(BaseSettings):
     WA_GATEWAY_JWT_KEY: str = ""
     WA_GATEWAY_ENABLED: bool = True
 
-    # ---- Subscription & Billing ----
-    # Payments are received offline (cash / bank / mobile banking) and recorded
-    # by an authorised admin (billing.cash_payment / billing.manage). There is
-    # no hosted payment gateway and no webhook listener in this deployment.
-    CASH_PAYMENTS_ENABLED: bool = True
-
-    # Billing policy
-    BILLING_ENABLED: bool = True
-    BILLING_GRACE_DAYS: int = 7          # past_due -> expired after this many days
-    BILLING_RENEWAL_REMINDER_DAYS: int = 5  # issue renewal invoice N days before period end
-    BILLING_TRIAL_END_REMINDER_DAYS: int = 3
-    BILLING_TAX_PERCENT: int = 0
-    DEFAULT_SUBSCRIPTION_PLAN_SLUG: str = "basic"  # assigned when a house subscribes without explicit plan
-
-    # ---- Plan access policy (deny-by-default) ----
-    # A house with NO subscription record, or one whose plan is no longer
-    # entitled (expired / cancelled / paused / past grace), is blocked for every
-    # user of that house except super admins. Billing, plans, profile and
-    # read-only house routes stay reachable so the tenant can renew or pick a
-    # plan. Set False only for a staged rollout (restores the legacy fail-open
-    # behaviour where a plan-less house had full access).
-    BILLING_REQUIRE_PLAN: bool = True
-    # One-time safety net for the switch to fail-closed: on startup, houses that
-    # existed before plan enforcement are granted an explicit "legacy unlimited"
-    # plan instead of being locked out. Logged loudly so operators can replace
-    # it with a real plan. Idempotent; safe to leave enabled.
-    BILLING_LEGACY_BACKFILL: bool = True
-    # Slug of the plan used for that legacy grant (created on demand).
-    BILLING_LEGACY_PLAN_SLUG: str = "legacy-unlimited"
-    # Slug of the plan auto-assigned when a new house is created. Empty string
-    # disables auto-provisioning (the house then starts unsubscribed and its
-    # employees see the "no plan" gate until an admin assigns one).
-    BILLING_DEFAULT_PLAN_SLUG: str = ""
-
     # ---- Multi-tenant isolation ----
     # When True (default), EVERY non-super-admin user must belong to the house
     # they select via X-House-ID. An "admin"/"manager"/"house manager" role is
@@ -126,10 +90,6 @@ class Settings(BaseSettings):
     # header names it. Set False only for a single-company deployment where
     # those roles are deliberately platform-wide.
     TENANT_STRICT_HOUSE_ISOLATION: bool = True
-    # Report-only pass of the legacy backfill: logs exactly which houses would
-    # receive the legacy plan and what would be attached, without writing.
-    # Use for the staging / production migration dry run.
-    BILLING_LEGACY_BACKFILL_DRY_RUN: bool = False
 
     # ---- Restore Points (rollback safety net) ----
     # The backend does not execute snapshots itself; it asks the deploy-service
@@ -154,31 +114,6 @@ class Settings(BaseSettings):
     @property
     def IS_PRODUCTION(self) -> bool:
         return self.ENVIRONMENT.strip().lower() in {"production", "prod"}
-
-    @model_validator(mode="after")
-    def enforce_production_billing_safety(self) -> "Settings":
-        """Refuse to boot production with a security-weakening billing flag.
-
-        ``BILLING_REQUIRE_PLAN=false`` restores the old fail-open policy, so a
-        tenant with no plan (or an expired one) keeps full access. Failing the
-        boot is deliberate: a misconfigured production instance must never
-        serve traffic that leaks access.
-        """
-        if not self.IS_PRODUCTION:
-            return self
-        if not self.BILLING_REQUIRE_PLAN:
-            raise ValueError(
-                "BILLING_REQUIRE_PLAN=false is not allowed when "
-                "ENVIRONMENT=production. It restores the fail-open access policy "
-                "and lets houses without a plan use the product. Remove the flag "
-                "(default is true) or set it to true."
-            )
-        if not self.BILLING_ENABLED:
-            raise ValueError(
-                "BILLING_ENABLED=false is not allowed when ENVIRONMENT=production: "
-                "billing is the only way a blocked tenant can renew."
-            )
-        return self
 
     @computed_field
     @property

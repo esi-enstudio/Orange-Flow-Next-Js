@@ -1,11 +1,8 @@
 """In-app notifications (header bell + sidebar badges).
 
 Notifications are stored per recipient user, so a user only ever sees their own
-rows. Super admins receive a row whenever a house submits a payment request that
-is waiting for approval.
-
-Delivery is best-effort: a notification failure must never roll back the
-business action that produced it (e.g. a submitted payment request).
+rows. Delivery is best-effort: a notification failure must never roll back the
+business action that produced it.
 """
 
 import logging
@@ -22,12 +19,6 @@ from app.utils.timezone import now_naive
 logger = logging.getLogger(__name__)
 
 SUPER_ADMIN_ROLE_NAMES = ("super admin", "super_admin", "superadmin")
-
-TYPE_PAYMENT_REQUEST = "payment_request"
-
-# Where the UI should send the recipient when the notification is clicked.
-LINK_PAYMENT_REVIEW = "/admin/payments"
-
 
 async def _super_admin_user_ids(db: AsyncSession) -> list[int]:
     rows = await db.execute(

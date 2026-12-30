@@ -4,7 +4,7 @@ import { useMaintenanceGate } from "@/context/MaintenanceContext";
 import { MaintenanceScreen } from "@/components/MaintenanceScreen";
 
 /**
- * Replaces the entire app shell (entitlements, sidebar, page content) with the
+ * Replaces the entire app shell (sidebar, page content) with the
  * maintenance screen while maintenance is enforced and the session is not a
  * Super Admin. Server-side proxy redirects handle the initial document load;
  * this gate covers client-side navigation and the grace→enforced flip.

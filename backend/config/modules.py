@@ -1,30 +1,25 @@
-"""Canonical top-level module catalog for plan-based module access control.
+"""Canonical top-level module catalog for API path / nav module mapping.
 
 Every top-level navigation group (see `frontend/src/lib/constants.ts`
-`navItems[].moduleKey`) has a matching key here. Plans store an explicit
-`allowed_modules` list of these keys; when a plan is subscribed to by a house,
-the active house may only access these modules plus the auto-included base
-modules.
+`navItems[].moduleKey`) has a matching key here.
 
 A path-prefix map (`PATH_TO_MODULE`) binds API endpoints to a module. Plugins
 that are not mapped (value None) are always allowed (platform endpoints such as
-auth, billing, plans, webhooks, uploads) or helper endpoints that are not part
-of any restricted module.
+auth, webhooks, uploads).
 
 NEW MODULES: when you add a top-level nav group in `constants.ts`, give it a
 `moduleKey` (or let it auto-derive from `translationKey`) AND add at least one
-route prefix in `PATH_TO_MODULE` here. The parity test
-(`backend/tests/test_plan_modules_parity.py`) fails the build if you forget.
+route prefix in `PATH_TO_MODULE` here.
 """
 
 from typing import Optional, Tuple, List
 
-# Modules automatically granted to every plan. They are never selectable off.
+# Base modules always available to every authenticated user.
 BASE_MODULES: set = {"dashboard", "todos", "administration"}
 
 # Order matters — first matching prefix wins. Use longest prefixes first so
 # specific routes are not swallowed by a shorter sibling.
-# value None => platform/always-allowed (never gated by plans).
+# value None => platform/always-allowed.
 PATH_TO_MODULE: List[Tuple[str, Optional[str]]] = [
     # ---- platform / always-allowed -------------------------------------------------
     ("/api/auth/", None),
@@ -33,13 +28,7 @@ PATH_TO_MODULE: List[Tuple[str, Optional[str]]] = [
     ("/api/v1/admin/", None),
     ("/api/admin/", None),
     ("/api/webhook/", None),
-    ("/api/v1/plans", None),
-    ("/api/v1/subscription", None),
-    ("/api/v1/billing", None),
     ("/api/v1/notifications", None),  # per-user feed (own rows only), platform-wide
-    ("/api/v1/payments", None),
-    ("/api/v1/invoices", None),
-    ("/api/v1/invoice", None),
     ("/uploads/", None),
     ("/api/settings/brand", None),
     ("/api/settings/maintenance", None),  # public maintenance status (always reachable)
@@ -146,19 +135,14 @@ PATH_TO_MODULE: List[Tuple[str, Optional[str]]] = [
     ("/api/todos", "todos"),
 ]
 
-# All module keys that a plan may grant (path map values, excluding None).
+# All module keys in the path map (excluding None).
 MODULE_KEYS: List[str] = sorted({m for _, m in PATH_TO_MODULE if m})
 
-# Modules that are globally/always accessible regardless of plan (platform).
+# Platform paths that are globally accessible.
 PLATFORM_PATHS = tuple(p for p, m in PATH_TO_MODULE if m is None)
 
 # Page-level ("leaf") routes per module, mirroring the top-level nav groups in
-# `frontend/src/lib/constants.ts` (`navItems[].children[].href`). A plan's
-# `allowed_modules` may contain either a top-level module key (whole module) or
-# one of these individual page routes (a single page). When only a leaf of a
-# module is granted, the module's APIs remain reachable (shared API surface) but
-# the un-granted pages are blocked on the frontend route guard. Kept in sync by
-# the parity test (`backend/tests/test_plan_modules_parity.py`).
+# `frontend/src/lib/constants.ts` (`navItems[].children[].href`).
 MODULE_LEAF_ROUTES: dict = {
     "live_monitor": ("/live-monitor", "/admin/monitoring"),
     "data_import": (

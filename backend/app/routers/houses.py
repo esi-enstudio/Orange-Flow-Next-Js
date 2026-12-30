@@ -13,7 +13,7 @@ from app.schemas.pagination import PaginationParams, PaginatedResponse, Paginati
 from app.models.house import House
 from app.models.house_document import HOUSE_DOCUMENT_TYPES, HouseDocument
 from app.models.user import User
-from app.services import entitlement, house_documents
+from app.services import house_documents
 from app.services.house_purge import HousePurgeError, purge_house
 from app.services.transactions_report_cache import invalidate_transactions_report
 from app.utils.access_control import is_admin_user, is_super_admin_user
@@ -145,15 +145,7 @@ async def list_houses(
     query = base_query.order_by(order).offset(offset).limit(pagination.per_page)
     result = await db.execute(query)
     items = result.scalars().all()
-    # Attach the latest plan + days-remaining for every house in one query.
-    latest_subs = await entitlement.get_latest_subscriptions_for_houses(
-        db, [h.id for h in items]
-    )
-    data = []
-    for h in items:
-        row = HouseSchema.model_validate(h).model_dump()
-        row.update(entitlement.subscription_summary(latest_subs.get(h.id)))
-        data.append(row)
+    data = [HouseSchema.model_validate(h).model_dump() for h in items]
 
     total_pages = max(1, (total + pagination.per_page - 1) // pagination.per_page)
 
@@ -179,11 +171,6 @@ async def create_house(house_data: HouseCreate, db: AsyncSession = Depends(get_d
     await db.commit()
     await db.refresh(new_house)
 
-    # Deny-by-default access policy: a brand-new house must not sit in the
-    # "no plan assigned" state where every employee is locked out on day one.
-    from app.services.subscription_service import provision_house_default_plan
-
-    await provision_house_default_plan(db, new_house.id, changed_by=current_user.id)
     return new_house
 
 @router.put("/{house_id}", response_model=HouseSchema)
@@ -234,7 +221,7 @@ async def delete_house(
 
     try:
         # Hard purge: the house and every tenant-scoped row (employees,
-        # retailers, targets, reports, billing, schedules, ...) is
+        # retailers, targets, reports, schedules, ...) is
         # deleted in one transaction. See app/services/house_purge.py.
         deleted = await purge_house(
             db, house_id=house_id, current_user_id=current_user.id

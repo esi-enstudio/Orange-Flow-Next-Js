@@ -7,8 +7,6 @@ import { cn, getProfilePicUrl } from "@/lib/utils";
 import { navItems } from "@/lib/constants";
 import { ChevronLeft, ChevronRight, LogOut, X } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
-import { useEntitlements } from "@/context/EntitlementsContext";
-import { moduleKeyOf } from "@/lib/planModules";
 import { motion, AnimatePresence } from "framer-motion";
 import { useLanguage } from "@/i18n/useLanguage";
 import { SIDEBAR_BADGE_ROUTES, useNotifications } from "@/context/NotificationsContext";
@@ -53,7 +51,6 @@ function navTrail(items: any[], href: string | null): string[] | null {
 export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const pathname = usePathname();
   const { user, logout, hasPermission } = useAuth();
-  const { hasModule, hasPage } = useEntitlements();
   const { t } = useLanguage();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [openNested, setOpenNested] = useState<string | null>(null);
@@ -69,14 +66,12 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
       return true;
     };
 
-function filterChildren(children: any[], parentModuleKey: string): any[] {
+    function filterChildren(children: any[]): any[] {
       return children
-        .filter(child => canShow(child))
-    .filter(child => hasModule(child.moduleKey || parentModuleKey))
-        .filter(child => child.href ? hasPage(child.href) : true)
-        .map(child => {
+        .filter((child) => canShow(child))
+        .map((child) => {
           if (child.children) {
-        const filtered = filterChildren(child.children, child.moduleKey || parentModuleKey);
+            const filtered = filterChildren(child.children);
             return filtered.length > 0 ? { ...child, children: filtered } : { ...child, children: undefined };
           }
           return child;
@@ -89,22 +84,18 @@ function filterChildren(children: any[], parentModuleKey: string): any[] {
         // 0. Hide entries with a direct permission the user does not have.
         if (!canShow(item)) return false;
 
-        // A child may belong to a separate plan module while remaining nested
-        // under this navigation group (e.g. Reports → Report Builder).
         if (item.children) {
-          const visibleChildren = filterChildren(item.children, moduleKeyOf(item));
+          const visibleChildren = filterChildren(item.children);
           // If no children are visible, hide the parent
           if (visibleChildren.length === 0) return false;
 
           // Assign cloned children
           item.children = visibleChildren;
-        } else if (!hasModule(moduleKeyOf(item))) {
-          return false;
         }
 
         return true;
       });
-  }, [hasPermission, hasModule, hasPage]);
+  }, [hasPermission]);
 
   const activeHref = React.useMemo(
     () => activeNavHref(filteredNavItems, pathname),

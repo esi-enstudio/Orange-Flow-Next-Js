@@ -83,13 +83,10 @@ apiClient.interceptors.response.use(
 
     error.message = message;
 
-    // Locked houses: broadcast the backend 403 so the global SubscriptionGate
     // can explain the block instead of showing repeated failed-request toasts.
     // Covers all three deny-by-default codes (no plan / expired / deactivated).
     const errorCode = data?.error_code;
     const houseBlockCodes = [
-      "SUBSCRIPTION_REQUIRED",
-      "SUBSCRIPTION_EXPIRED",
       "HOUSE_INACTIVE",
     ];
     if (error.response?.status === 403 && errorCode && houseBlockCodes.includes(errorCode)) {

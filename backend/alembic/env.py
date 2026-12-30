@@ -29,7 +29,6 @@ from app.models.ga_filter import GAProductFilter, FilterTag, RetailerFilter
 from app.models.scratch_card_issue import ScratchCardIssue
 from app.models.scratch_card_serial import ScratchCardSerial
 from app.models.sim_issue import SimIssue
-from app.models.subscription import HouseSubscription
 from app.models.sync_history import SyncHistory
 from app.models.mela import Mela, MelaActivity, MelaType, MelaEligibleBTS, MelaAssignment
 from app.models.product import Product
@@ -46,10 +45,6 @@ from app.models.zoom_in import (
     ZoomInAllocation, ZoomInEvent,
     ZoomInEventBTS, ZoomInEventRSO, ZoomInEventBP, ZoomInEventRetailer,
 )
-from app.models.invoice import Invoice
-from app.models.payment import Payment, Refund
-from app.models.payment_method import PaymentMethod
-from app.models.subscription_change_log import SubscriptionChangeLog
 from app.models.retailer_replacement import RetailerReplacementRequest
 
 # this is the Alembic Config object, which provides

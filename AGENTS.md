@@ -23,9 +23,7 @@ This file holds only what applies to **every** task: precedence, language, skill
 | If the task touches... | Read first |
 |---|---|
 | Permissions, roles, sidebar/menu, route guards | [permissions.md](docs/agents/permissions.md) |
-| New module / page registration, `allowed_modules` | [plan-modules.md](docs/agents/plan-modules.md) |
 | Any data model, `house_id`, `X-House-ID`, query scoping | [multi-tenancy.md](docs/agents/multi-tenancy.md) |
-| Subscription / expiry / billing gate | [house-access-policy.md](docs/agents/house-access-policy.md) |
 | API routes, versioning, pagination, error shapes | [api-conventions.md](docs/agents/api-conventions.md) |
 | Forms, input types, validation, error handling | [forms-validation.md](docs/agents/forms-validation.md) |
 | Tables, models, migrations, soft delete | [database.md](docs/agents/database.md) |
@@ -171,7 +169,6 @@ A module is only complete as a full feature, never a subset. The rules for each 
 | Validation, forms, field-level errors | [forms-validation.md](docs/agents/forms-validation.md) |
 | Activity log for every mutation | [audit-log.md](docs/agents/audit-log.md) |
 | Bulk actions, select-all, ID payload limits | [bulk-operations.md](docs/agents/bulk-operations.md) |
-| Page/nav registration, `allowed_modules` | [plan-modules.md](docs/agents/plan-modules.md) |
 | UI standards (selects, filters, tables) | [ui-ux.md](docs/agents/ui-ux.md) |
 | Page title, page guide, table accordion | [ui-components.md](docs/agents/ui-components.md) |
 | `en` + `bn` copy | [i18n.md](docs/agents/i18n.md) |
@@ -265,12 +262,10 @@ Run these before claiming any task is complete, and report the actual output. A 
 | Frontend lint | `cd frontend && npm run lint` | Any frontend change |
 | Frontend types | `cd frontend && npx tsc --noEmit` | Any frontend change (no `tsc` npm script exists — run it directly) |
 | Backend tests | `cd backend && python -m pytest -q` | Any backend change |
-| Tenancy / billing guard | `cd backend && python -m pytest -q tests/test_entitlement.py tests/test_house_access_guard.py tests/test_tenant_isolation.py` | Touching billing, entitlements, `X-House-ID` or house scoping |
-| Plan-module wiring | `cd backend && python -m pytest -q tests/test_plan_modules_parity.py tests/test_module_coverage.py` | Adding a route, nav item, module key or leaf route |
+| Tenancy guard | `cd backend && python -m pytest -q tests/test_tenant_isolation.py` | Touching `X-House-ID` or house scoping |
 
 Never create a new test runner, test framework or CI job to satisfy a skill. If a verification command is missing, say so instead of inventing one.
 
-This table owns the **commands**. What each guard test covers is documented once, in [house-access-policy.md → Regression tests](docs/agents/house-access-policy.md#regression-tests--coverage-notes); do not duplicate that inventory here.
 
 ---
 

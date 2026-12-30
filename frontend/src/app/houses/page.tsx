@@ -47,12 +47,6 @@ interface House {
   dms_house_id: string;
   show_pull_button: boolean;
   is_active: boolean;
-  plan_name?: string | null;
-  plan_slug?: string | null;
-  plan_status?: string | null;
-  plan_end_date?: string | null;
-  plan_days_remaining?: number | null;
-  plan_billing_interval?: string | null;
   plan_is_valid?: boolean | null;
 }
 

@@ -28,8 +28,6 @@ import {
 import { motion, AnimatePresence } from "framer-motion";
 import { useLanguage } from "@/i18n/useLanguage";
 import { useAuth } from "@/context/AuthContext";
-import { useEntitlements } from "@/context/EntitlementsContext";
-import { moduleKeyOf } from "@/lib/planModules";
 import { useTheme } from "@/components/ThemeProvider";
 import { navItems } from "@/lib/constants";
 
@@ -49,7 +47,6 @@ export function MoreSheet({ open, onClose }: MoreSheetProps) {
   const pathname = usePathname();
   const { t, language, setLanguage } = useLanguage();
   const { hasPermission, user, logout } = useAuth();
-  const { hasModule, hasPage } = useEntitlements();
   const { theme, setTheme } = useTheme();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [openNested, setOpenNested] = useState<string | null>(null);
@@ -62,14 +59,12 @@ export function MoreSheet({ open, onClose }: MoreSheetProps) {
     return true;
   };
 
-  const filterChildren = (children: any[], parentModuleKey: string): any[] =>
+  const filterChildren = (children: any[]): any[] =>
     children
       .filter(canShow)
-      .filter(child => hasModule(child.moduleKey || parentModuleKey))
-      .filter(child => child.href ? hasPage(child.href) : true)
-      .map(child => {
+      .map((child) => {
         if (child.children) {
-          const visibleChildren = filterChildren(child.children, child.moduleKey || parentModuleKey);
+          const visibleChildren = filterChildren(child.children);
           return visibleChildren.length > 0
             ? { ...child, children: visibleChildren }
             : { ...child, children: undefined };
@@ -85,11 +80,9 @@ export function MoreSheet({ open, onClose }: MoreSheetProps) {
     if (!canShow(item)) return false;
 
     if (item.children) {
-      const visibleChildren = filterChildren(item.children, moduleKeyOf(item));
+      const visibleChildren = filterChildren(item.children);
       if (visibleChildren.length === 0) return false;
       item.children = visibleChildren;
-    } else if (!hasModule(moduleKeyOf(item))) {
-      return false;
     }
 
     return true;

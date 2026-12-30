@@ -5,7 +5,6 @@ import logging
 from tqdm import tqdm
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy import select, func
-from datetime import datetime, timedelta
 
 from app.models.house import House
 from app.services.db_service import async_session
@@ -72,7 +71,6 @@ async def process_house_excel(file_path, progress_callback=None):
                     "dms_user": clean(row.get('DMS_USER')),
                     "dms_pass": clean(row.get('DMS_PASS')),
                     "dms_house_id": clean(row.get('DMS_HOUSE_ID')),
-                    "subscription_date": datetime.now() + timedelta(days=365),
                     "is_active": True
                 }
                 
